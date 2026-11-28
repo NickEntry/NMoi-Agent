@@ -302,6 +302,24 @@ impl Storage {
         })
     }
 
+    /// 按块体检（D451）：界面「库错误」那一页用它。
+    pub fn scan_blocks(
+        &self,
+        scope: validate::Scope<'_>,
+        blocks: &[validate::Block],
+    ) -> Result<validate::SemanticReport, StorageError> {
+        validate::scan_blocks(&self.conn, scope, blocks).map_err(StorageError::Sqlite)
+    }
+
+    /// 修一份报告里的可修复项（D451）。**只修报告里那些**——
+    /// 调用方按块筛过，所以"点设置项只清设置项"这件事由调用方决定。
+    pub fn repair_issues(
+        &mut self,
+        report: &validate::SemanticReport,
+    ) -> Result<heal::RecoveryReport, StorageError> {
+        heal::restore_defaults(&mut self.conn, report, None)
+    }
+
     /// 备份并验证。
     pub fn backup(&self, dest: impl AsRef<Path>) -> Result<backup::BackupReport, StorageError> {
         backup::backup_to(&self.conn, dest.as_ref())

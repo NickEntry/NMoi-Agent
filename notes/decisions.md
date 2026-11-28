@@ -5949,3 +5949,64 @@ ffi 72 条全绿；clippy `-D warnings` 干净。
 
 **载入只做一次**：进空白会话时读一次；之后由 `LaunchedEffect(draft, pendingImages,
 pendingFiles)` 写回。两者同时跑的话，"刚载入"会把用户刚删掉的附件又写回去。
+
+## D451 校验分块 + 库体检页（2026-11-26）
+
+用户：「建议把不同类型的数据分块校验，比如供应商和模型、设置项、会话什么的。
+设置项甚至可以在错误页面点击简单修复……然后一些结构外的东西需要清可以清掉？」
+
+### 五块
+
+| 块 | 里面是什么 | 修复动作 |
+|---|---|---|
+| `settings` | `settings` 表（供应商、助手、角色、预设…） | **逐份重置**：那一份回到默认，同 scope 别的文档一个不动 |
+| `sessions` | `conversations` + `messages` + `message_parts` 的结构 | 隔离坏行 / 坏单元 |
+| `dividers` | `dividers` | 删掉越界那条线 |
+| `archive` | `archive` 与指向它的消息 | 隔离引用了不存在归档的消息 |
+| `attachments` | `attachments` 的行 | 删掉指向不存在文件的孤儿行 |
+
+**块由 `code` 推**（`block_of`），不由调用点传——一处维护；调用点各传一个的话，
+迟早有一处写错，而那种错只在界面上"分错组"，很难发现。
+
+### 补了两条检查
+
+- **`check_settings`**：`payload` 不是合法 JSON、或 `doc_version` 高于程序支持的。
+  判据与 `settings::load_setting` **完全一致**——两处各写一套的话，
+  "体检说没事、读的时候重置了"这种矛盾会反复出现。字段对不对不在这里管
+  （那有 `serde(default)` 兜底，不算坏数据）。
+- **`check_attachments`**：行还在、盘上文件没了。**只报行不报文件**——
+  盘上有、库里没有的是"AI 写的输出"，不是垃圾。
+
+### 库体检页
+
+`StorageIssuesScreen`，从「设置 → 调试 → 库体检」进。一页一块，每块一行：
+`设置项 3 处问题 [修复] [清空]`，点一行展开逐条。
+
+**复制 / 导出**：两者用**同一份** `renderReport`。两处各拼一遍，迟早一处漏字段，
+而用户会拿着两份不一样的报告来问。
+
+### 两个按钮都带确认卡
+
+用户点名要的。确认卡里用**内嵌长页**（`heightIn(max=360).verticalScroll`）——
+十几条问题铺在对话框里会把窗口撑出屏幕。为此 `ConfirmDialog` 加了一个可选
+`extra: (@Composable () -> Unit)?`。
+
+**设置项的确认卡要说清默认值是什么**（用户原话）。`resetHint` 按 `row_key` 前缀分：
+`provider/` → 端点与模型名清空、**密钥不在这份里不会丢**；`assistant/` → 回到默认助手那一份；
+`roles/` → 采样与提示词回默认；`preset/` → 回到包内原文。
+
+那句"密钥不会丢"必须写：不写的话用户会以为"修一下把密钥也清了"，
+于是宁愿不修。
+
+### 两个动作的区别
+
+- **修复**：按每条问题自己的 `Repair` 做。原值进隔离区，**能撤销**。
+- **清空**：整块清掉，**收不回来**。只在"这些我确实不要了"时用。
+
+### FFI
+
+两个新入口：`nmoi_storage_issues_json(handle, blocks, session)`、
+`nmoi_storage_repair_block_json(handle, spec)`。JNI 82 → 84。
+
+**一个踩到的坑**：`Scope::Session(&id.to_string())` 借到的是当场释放的临时值。
+先 `let session_text = session_id.map(|id| id.to_string())` 再 `as_deref()`。

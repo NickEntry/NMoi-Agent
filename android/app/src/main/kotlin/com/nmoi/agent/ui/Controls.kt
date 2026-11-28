@@ -720,6 +720,13 @@ internal fun ConfirmDialog(
     confirmLabel: String,
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
+    /**
+     * 卡片正文下面的**内嵌长页**（D451）。
+     *
+     * 有些确认卡要说清"具体哪几条会变、变成什么"——十几条铺开会把窗口撑出屏幕。
+     * 所以给一块自带滚动的区域，高度封顶，内容自己滚。
+     */
+    extra: (@Composable () -> Unit)? = null,
 ) {
     // 这一层现在也是 `Dialog`（D420）：它以前就地铺在页面里，遮罩只盖到页面容器，
     // 而且从侧边栏里调用时宽度被父布局卡住。窗口化之后遮罩与别的浮层一致。
@@ -741,6 +748,15 @@ internal fun ConfirmDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp),
                 )
+                if (extra != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    ) {
+                        Box(modifier = Modifier.padding(10.dp)) { extra() }
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
                     horizontalArrangement = Arrangement.End,

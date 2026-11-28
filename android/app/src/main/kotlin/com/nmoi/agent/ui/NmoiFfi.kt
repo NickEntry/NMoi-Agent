@@ -445,6 +445,21 @@ internal object NmoiFfi {
     /** 注册表里的全部工具名（0.17e）。面板按它渲染，不在 Kotlin 里另列一份。 */
     suspend fun toolNames(): Result<JSONObject> = call("tool_names") { NativeBridge.toolNamesJson() }
 
+    /** 按块列库里的问题（D451）。 */
+    suspend fun storageIssues(
+        handle: Long,
+        blocks: String = "",
+        session: String = "",
+    ): Result<JSONObject> = call("storage_issues") {
+        NativeBridge.storageIssuesJson(handle, blocks, session)
+    }
+
+    /** 清掉某一块的坏数据（D451）。 */
+    suspend fun repairBlock(handle: Long, block: String): Result<JSONObject> =
+        call("repair_block") {
+            NativeBridge.repairBlockJson(handle, JSONObject().put("block", block).toString())
+        }
+
     /** **只摘掉库里那一行**，不动盘上的文件（D446）。 */
     suspend fun detachAttachment(handle: Long, id: String): Result<JSONObject> =
         call("attachment_detach") { NativeBridge.detachAttachmentJson(handle, id) }

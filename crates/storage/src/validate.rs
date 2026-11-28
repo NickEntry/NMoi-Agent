@@ -45,6 +45,10 @@ pub enum IssueCode {
     DividerOutOfRange,
     DividerSplitsUnit,
     DividerNothingBelow,
+    /// `settings` 里那一份文档读不出来（payload 不是合法 JSON、或版本号高于程序支持）。
+    BrokenSetting,
+    /// `attachments` 的行指向一个盘上不存在的文件（工作区模式下模型可能清过）。
+    MissingAttachmentFile,
 }
 
 impl IssueCode {
@@ -64,6 +68,8 @@ impl IssueCode {
             IssueCode::DividerOutOfRange => "divider_out_of_range",
             IssueCode::DividerSplitsUnit => "divider_splits_unit",
             IssueCode::DividerNothingBelow => "divider_nothing_below",
+            IssueCode::BrokenSetting => "broken_setting",
+            IssueCode::MissingAttachmentFile => "missing_attachment_file",
         }
     }
 }
@@ -88,6 +94,8 @@ pub enum Repair {
 pub struct Issue {
     /// 稳定 ID：`{code}:{table}:{row_key}`，恢复流程与 undo 都用它。
     pub id: String,
+    /// 这条属于哪一块（D451）：界面上按块分组，用户可以**只清一块**。
+    pub block: Block,
     pub code: IssueCode,
     pub severity: Severity,
     pub table: &'static str,
@@ -109,6 +117,9 @@ impl Issue {
     ) -> Self {
         Self {
             id: format!("{}:{}:{}", code.as_str(), table, row_key),
+            // 块由 `code` 推出来：**一处维护**，不给每个调用点再传一个参数
+            // （传了就会有一处写错，而那种错只在界面上"分错组"，很难发现）。
+            block: block_of(code),
             code,
             severity,
             table,
@@ -159,6 +170,79 @@ impl SemanticReport {
     }
 }
 
+/// 校验的**块**（D451）。
+///
+/// 用户 2026-11-26：「建议把不同类型的数据分块校验——比如供应商和模型、设置项、
+/// 会话什么的。设置项甚至可以在错误页面点击简单修复，就是把那些异常值清掉用默认值，
+/// 然后一些结构外的东西需要清可以清掉」。
+///
+/// 所以除了"扫多少"（[`Scope`]），还要分"扫哪一块"（本枚举）。
+/// 两块的交集决定查什么；界面上按块列出来，用户可以**只清一块**。
+///
+/// | 块 | 里面是什么 | 能怎么修 |
+/// |---|---|---|
+/// | [`Block::Settings`] | `settings` 表（供应商、助手、角色、预设…） | **逐份重置**：那一份回到默认，别的文档不动 |
+/// | [`Block::Sessions`] | `conversations` + `messages` + `message_parts` 的结构 | 隔离坏行 / 坏单元 |
+/// | [`Block::Dividers`] | `dividers` | 删掉越界的那条线 |
+/// | [`Block::Archive`] | `archive` 与指向它的消息 | 隔离引用了不存在归档的消息 |
+/// | [`Block::Attachments`] | `attachments` 的行与盘上文件 | 删掉指向不存在文件的孤儿行 |
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Block {
+    Settings,
+    Sessions,
+    Dividers,
+    Archive,
+    Attachments,
+}
+
+impl Block {
+    pub const ALL: [Block; 5] = [
+        Block::Settings,
+        Block::Sessions,
+        Block::Dividers,
+        Block::Archive,
+        Block::Attachments,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Block::Settings => "settings",
+            Block::Sessions => "sessions",
+            Block::Dividers => "dividers",
+            Block::Archive => "archive",
+            Block::Attachments => "attachments",
+        }
+    }
+
+    /// 中文名。与 `Segment::label` 同一条理由：一处维护，界面不另抄。
+    pub fn label(self) -> &'static str {
+        match self {
+            Block::Settings => "设置项",
+            Block::Sessions => "会话结构",
+            Block::Dividers => "上下文分界线",
+            Block::Archive => "归档",
+            Block::Attachments => "附件",
+        }
+    }
+
+    /// 这一块**能不能一键清理**，以及清理时做什么。
+    pub fn repairable(self) -> bool {
+        match self {
+            // 设置可以逐份重置（清掉坏的那一份，别的文档不动）。
+            Block::Settings => true,
+            // 会话结构能隔离坏行/坏单元。
+            Block::Sessions => true,
+            // 越界的分界线删掉就行。
+            Block::Dividers => true,
+            // 引用了不存在归档的消息只能隔离（原文已经没了）。
+            Block::Archive => true,
+            // 孤儿附件行删掉；盘上文件不动（可能是用户自己的）。
+            Block::Attachments => true,
+        }
+    }
+}
+
 /// 校验的范围（D449）。
 ///
 /// 用户 2026-11-26：「不要整体检验，用哪部分校验哪部分」。
@@ -197,6 +281,29 @@ impl Scope<'_> {
     }
 }
 
+/// 这条问题属于哪一块（D451）。**由 code 推**，不由调用点传——
+/// 一处维护；调用点各传一个的话，迟早有一处写错，而那种错只在界面上"分错组"。
+fn block_of(code: IssueCode) -> Block {
+    match code {
+        IssueCode::BrokenSetting => Block::Settings,
+        IssueCode::DividerOutOfRange
+        | IssueCode::DividerSplitsUnit
+        | IssueCode::DividerNothingBelow => Block::Dividers,
+        IssueCode::MissingArchiveRef | IssueCode::ArchiveHashMismatch => Block::Archive,
+        IssueCode::MissingAttachmentFile => Block::Attachments,
+        // 其余都是消息/单元层面的结构问题。
+        IssueCode::OrphanMessage
+        | IssueCode::MalformedToolCalls
+        | IssueCode::ToolResultInTurnUnit
+        | IssueCode::UnpairedToolCall
+        | IssueCode::UnpairedToolResult
+        | IssueCode::NonMonotonicClock
+        | IssueCode::DuplicateMessageSeq
+        | IssueCode::ForeignUnitId
+        | IssueCode::SuspiciousTimestamp => Block::Sessions,
+    }
+}
+
 /// `Scope::Session` 的那一条会话；其余范围给 `None`（SQL 里 `?1 IS NULL` = 不过滤）。
 fn session_of(scope: Scope<'_>) -> Option<&str> {
     match scope {
@@ -212,21 +319,48 @@ pub fn scan(conn: &Connection) -> Result<SemanticReport, rusqlite::Error> {
 
 /// 按范围校验（D449）。
 pub fn scan_scoped(conn: &Connection, scope: Scope<'_>) -> Result<SemanticReport, rusqlite::Error> {
+    scan_blocks(conn, scope, &Block::ALL)
+}
+
+/// 按**块**校验（D451）：只查 `blocks` 里那几块。
+///
+/// 与 [`scan_scoped`] 的关系：那个是"全查、按范围缩"，这个是"按块挑"。
+/// 界面上「库体检」一页一页展开时用这个——用户点了「设置项」就只查设置项。
+pub fn scan_blocks(
+    conn: &Connection,
+    scope: Scope<'_>,
+    blocks: &[Block],
+) -> Result<SemanticReport, rusqlite::Error> {
     let started = Instant::now();
     let mut issues = Vec::new();
+    let want = |block: Block| blocks.contains(&block);
 
     // 结构级三项：**任何范围都查**。它们坏了，后面读出来的东西都是错乱的。
-    issues.extend(check_orphans(conn, scope)?);
-    issues.extend(check_duplicate_seq(conn, scope)?);
-    issues.extend(check_foreign_unit_ids(conn, scope)?);
+    // 但它们都属于 `Sessions` 块——用户只想清设置项时，不该被这三项拦住。
+    if want(Block::Sessions) {
+        issues.extend(check_orphans(conn, scope)?);
+        issues.extend(check_duplicate_seq(conn, scope)?);
+        issues.extend(check_foreign_unit_ids(conn, scope)?);
+    }
 
-    if scope.deep() {
+    if want(Block::Settings) {
+        issues.extend(check_settings(conn)?);
+    }
+    if want(Block::Attachments) {
+        issues.extend(check_attachments(conn, scope)?);
+    }
+
+    if scope.deep() && want(Block::Sessions) {
         issues.extend(check_malformed_tool_calls(conn, scope)?);
         issues.extend(check_tool_result_in_turn_unit(conn, scope)?);
         issues.extend(check_unpaired_calls(conn, scope)?);
-        issues.extend(check_missing_refs(conn, scope)?);
         issues.extend(check_clock_monotonic(conn, scope)?);
         issues.extend(check_timestamps(conn, now_ms(), scope)?);
+    }
+    if scope.deep() && want(Block::Archive) {
+        issues.extend(check_missing_refs(conn, scope)?);
+    }
+    if scope.deep() && want(Block::Dividers) {
         issues.extend(check_dividers(conn, scope)?);
     }
 
@@ -244,6 +378,102 @@ pub fn scan_scoped(conn: &Connection, scope: Scope<'_>) -> Result<SemanticReport
         scanned,
         elapsed_ms: started.elapsed().as_millis(),
     })
+}
+
+/// `settings` 里读不出来的那几份文档（D451）。
+///
+/// 判据只有两条，与 `settings::load_setting` 完全一致：
+///
+/// 1. `payload` 不是合法 JSON；
+/// 2. `doc_version` 高于程序支持的（`DOC_VERSION`）——那一份**不硬读**，
+///    因为新版本客户端写的字段旧版本不认，读进来再写回去会静默丢字段。
+///
+/// 这两条之外**不猜**：字段对不对由各处的 `Deserialize` 管，而那一层有
+/// `serde(default)` 兜底，不算"坏数据"。
+///
+/// 修复方式与别处不同：**逐份重置**。那一份回到默认（删掉那一行），
+/// 同一 scope 里别的文档一个不动。这是唯一允许"回退默认值"的场合（D79），
+/// 而且会记一笔 `settings_repair`。
+fn check_settings(conn: &Connection) -> Result<Vec<Issue>, rusqlite::Error> {
+    use nmoi_core::settings::DOC_VERSION;
+    let mut stmt = conn.prepare(
+        "SELECT scope, doc_key, doc_version, payload FROM settings ORDER BY scope, doc_key",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+    let mut issues = Vec::new();
+    for row in rows {
+        let (scope, key, version, payload) = row?;
+        let problem = if version > DOC_VERSION {
+            Some(format!(
+                "文档版本 {version} 高于程序支持的 {DOC_VERSION}，不硬读（会丢字段）"
+            ))
+        } else if serde_json::from_str::<serde_json::Value>(&payload).is_err() {
+            Some("payload 不是合法 JSON".to_string())
+        } else {
+            None
+        };
+        let Some(problem) = problem else { continue };
+        issues.push(Issue::new(
+            IssueCode::BrokenSetting,
+            Severity::Warning,
+            "settings",
+            format!("{scope}/{key}"),
+            None,
+            format!("设置项 `{scope}/{key}`：{problem}"),
+            // 逐份重置：删掉那一行 = 回到默认。
+            Repair::QuarantineRow,
+        ));
+    }
+    Ok(issues)
+}
+
+/// `attachments` 的行指向一个盘上不存在的文件（D451）。
+///
+/// 为什么会出现：工作区模式下模型可以用工具直接删文件。那种情况下库里那一行
+/// 就成了"界面上有芯片、点开什么都没有"——正是铁律②要挡的那种。
+///
+/// **只报行，不报文件**：盘上有、库里没有的文件是"AI 写的输出"，不是垃圾
+/// （`notes/design/storage-management.md` §4 那条）。
+///
+/// 老库的 BLOB 行（`path` 为 NULL）不算：它的字节在库里，没有盘上文件是正常的。
+fn check_attachments(conn: &Connection, scope: Scope<'_>) -> Result<Vec<Issue>, rusqlite::Error> {
+    let conv = session_of(scope);
+    let mut stmt = conn.prepare(
+        "SELECT id, message_id, path FROM attachments
+          WHERE path IS NOT NULL AND (?1 IS NULL OR conv_id = ?1)",
+    )?;
+    let rows = stmt.query_map([conv], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut issues = Vec::new();
+    for row in rows {
+        let (id, message, path) = row?;
+        if std::path::Path::new(&path).is_file() {
+            continue;
+        }
+        issues.push(Issue::new(
+            IssueCode::MissingAttachmentFile,
+            Severity::Warning,
+            "attachments",
+            id.clone(),
+            None,
+            format!("附件 {id}（消息 {message}）指向的文件不在了：{path}"),
+            // 删掉那一行；**不动盘上任何东西**（那里本来就没东西）。
+            Repair::QuarantineRow,
+        ));
+    }
+    Ok(issues)
 }
 
 fn check_orphans(conn: &Connection, scope: Scope<'_>) -> Result<Vec<Issue>, rusqlite::Error> {

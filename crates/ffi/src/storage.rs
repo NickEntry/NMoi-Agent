@@ -102,6 +102,144 @@ pub extern "C" fn nmoi_storage_health_json(handle: u64) -> *mut c_char {
     })
 }
 
+/// 库体检：**按块**列问题（D451）。界面「库错误」那一页用它。
+///
+/// 入参：`blocks` 逗号分隔的块名（`settings,sessions,dividers,archive,attachments`），
+/// 空串 = 全部。`session` 可选（只查某一条会话）。
+///
+/// 出参：
+/// ```json
+/// {"ok":true,"blocks":[{"key":"settings","label":"设置项","issues":3,"repairable":true}],
+///  "issues":[{"id":"broken_setting:settings:provider/p1","block":"settings",
+///             "code":"broken_setting","severity":"warning","table":"settings",
+///             "row_key":"provider/p1","detail":"…","repair":"quarantine_row"}],
+///  "total":3}
+/// ```
+///
+/// 为什么按块：用户要的是"点『设置项』只清设置项"——一块一块修，
+/// 别为了修一个坏供应商把所有会话都隔离掉。
+#[no_mangle]
+pub extern "C" fn nmoi_storage_issues_json(
+    handle: u64,
+    blocks: *const c_char,
+    session: *const c_char,
+) -> *mut c_char {
+    use nmoi_storage::validate::Block;
+    run_json(|| {
+        let wanted: Vec<Block> = match read_opt_str(blocks, "blocks")? {
+            None | Some("") => Block::ALL.to_vec(),
+            Some(text) => {
+                let mut out = Vec::new();
+                for part in text.split(',') {
+                    let name = part.trim();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    let block = Block::ALL
+                        .into_iter()
+                        .find(|block| block.as_str() == name)
+                        .ok_or_else(|| {
+                            FfiError::new(
+                                "bad_argument",
+                                format!(
+                                    "认不出的块 `{name}`；只收 {}",
+                                    Block::ALL.map(|b| b.as_str()).join(" / ")
+                                ),
+                            )
+                        })?;
+                    out.push(block);
+                }
+                out
+            }
+        };
+        let session_id = match read_opt_str(session, "session")? {
+            None | Some("") => None,
+            Some(text) => Some(parse_session(text)?),
+        };
+        // 先把 id 转成字符串再借出去：`Scope::Session` 借的是 `&str`，
+        // 直接写 `&id.to_string()` 会借到一个当场就释放的临时值。
+        let session_text = session_id.map(|id| id.to_string());
+        with_storage(handle, |storage| {
+            let scope = match session_text.as_deref() {
+                Some(text) => nmoi_storage::validate::Scope::Session(text),
+                None => nmoi_storage::validate::Scope::All,
+            };
+            let report = storage.scan_blocks(scope, &wanted).map_err(storage_error)?;
+            // 按块汇总：界面上一行一块，点开才是逐条。
+            let rows: Vec<Value> = wanted
+                .iter()
+                .map(|block| {
+                    let count = report.issues.iter().filter(|i| i.block == *block).count();
+                    json!({
+                        "key": block.as_str(),
+                        "label": block.label(),
+                        "issues": count,
+                        "repairable": block.repairable(),
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "blocks": rows,
+                "issues": serde_json::to_value(&report.issues).unwrap_or(Value::Null),
+                "total": report.issues.len(),
+                "scanned": report.scanned,
+            }))
+        })
+    })
+}
+
+/// 清掉某一块的坏数据（D451）。**按块**，不是全库。
+///
+/// 入参：`{"block":"settings"}`。出参：`{"recovered":N,"undone":false}`。
+///
+/// 与 `restore_defaults` 的关系：那个修"全部阻塞项"，这个只修一块。
+/// 判据：清完之后**再查那一块**应该是干净的；别的块一个都没动。
+///
+/// # 设置项的重置
+///
+/// `settings` 那一块走的是 `Repair::QuarantineRow`——**删掉那一行**等于回到默认。
+/// 原值进隔离区（`settings_repair` 只记哈希，`heal` 的隔离表存原文），
+/// 所以能撤销。别的文档一个不动。
+#[no_mangle]
+pub extern "C" fn nmoi_storage_repair_block_json(handle: u64, spec: *const c_char) -> *mut c_char {
+    use nmoi_storage::validate::Block;
+    run_json(|| {
+        let text = read_str(spec, "spec")?;
+        let root: Value = serde_json::from_str(text).map_err(|error| {
+            FfiError::new("bad_argument", format!("spec 不是合法 JSON：{error}"))
+        })?;
+        let name = root
+            .get("block")
+            .and_then(Value::as_str)
+            .ok_or_else(|| FfiError::new("bad_argument", "缺少 block"))?;
+        let block = Block::ALL
+            .into_iter()
+            .find(|block| block.as_str() == name)
+            .ok_or_else(|| {
+                FfiError::new(
+                    "bad_argument",
+                    format!(
+                        "认不出的块 `{name}`；只收 {}",
+                        Block::ALL.map(|b| b.as_str()).join(" / ")
+                    ),
+                )
+            })?;
+        with_storage(handle, |storage| {
+            let report = storage
+                .scan_blocks(nmoi_storage::validate::Scope::All, &[block])
+                .map_err(storage_error)?;
+            if report.issues.is_empty() {
+                return Ok(json!({ "recovered": 0, "block": block.as_str() }));
+            }
+            let outcome = storage.repair_issues(&report).map_err(storage_error)?;
+            Ok(json!({
+                "block": block.as_str(),
+                "recovered": outcome.recovered_count(),
+            }))
+        })
+    })
+}
+
 /// 启动收口：**只报告，不猜**（D47）。
 ///
 /// 报三类：以 user/tool 结尾、没等到回复的会话；未闭合的工具单元；已有 `incomplete` 计数。

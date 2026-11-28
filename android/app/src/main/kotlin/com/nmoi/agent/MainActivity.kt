@@ -64,6 +64,7 @@ import com.nmoi.agent.ui.SkillsScreen
 import com.nmoi.agent.ui.StartupCheck
 import com.nmoi.agent.ui.TokenizerProfilesScreen
 import com.nmoi.agent.ui.StorageDetailScreen
+import com.nmoi.agent.ui.StorageIssuesScreen
 import com.nmoi.agent.ui.StorageKind
 import com.nmoi.agent.ui.StorageScreen
 import com.nmoi.agent.ui.SecurityScreen
@@ -113,6 +114,9 @@ private sealed interface Route {
 
     /** 技能（D444）：从「设置 → 应用设置 → 上下文」旁边那一行进。 */
     data object Skills : Route
+
+    /** 库体检（D451）：从「设置 → 调试」进。按块列问题、能修能清。 */
+    data object StorageIssues : Route
 
     /** 隔离环境（D165）：安装 / 状态 / 删除 / 自检。入口在「工具与工作区」里。 */
     data object Envir : Route
@@ -852,6 +856,11 @@ class MainActivity : ComponentActivity() {
                             onBack = { backStack = backStack.dropLast(1) },
                         )
 
+                        Route.StorageIssues -> StorageIssuesScreen(
+                            databasePath = databasePath,
+                            onBack = { backStack = backStack.dropLast(1) },
+                        )
+
                         Route.Skills -> SkillsScreen(
                             onBack = { backStack = backStack.dropLast(1) },
                         )
@@ -925,6 +934,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenLogs = { backStack = backStack + Route.Logs },
                                 onBack = { backStack = backStack.dropLast(1) },
                                 startupReport = startupReport,
+                                onOpenIssues = { backStack = backStack + Route.StorageIssues },
                             )
 
                             else -> GroupScreen(
@@ -987,7 +997,7 @@ private fun waitsForData(route: Route): Boolean = when (route) {
     is Route.SettingsGroupRoute -> route.group == SettingsGroup.Storage
     is Route.StorageDetail -> true
     // 读一次索引（很小，但它在盘上）。
-    Route.Tokenizers, Route.Skills -> true
+    Route.Tokenizers, Route.Skills, Route.StorageIssues -> true
 
     else -> false
 }

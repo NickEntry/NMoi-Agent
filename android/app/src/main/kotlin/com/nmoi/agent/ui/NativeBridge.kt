@@ -337,6 +337,16 @@ internal object NativeBridge {
     external fun toolNamesJson(): String
 
     /**
+     * 按块列库里的问题（D451）：`{blocks:[{key,label,issues,repairable}], issues:[…], total}`。
+     *
+     * `blocks` 逗号分隔（空串 = 全部）；`session` 空串 = 全库。
+     */
+    external fun storageIssuesJson(handle: Long, blocks: String, session: String): String
+
+    /** 清掉某一块的坏数据（D451）：`{block, recovered}`。 */
+    external fun repairBlockJson(handle: Long, spec: String): String
+
+    /**
      * **只摘掉库里那一行，不动盘上的文件**（D446）。
      *
      * 用在"编辑消息时删附件"：`allow_new_version` 开着时旧版本还引用着这份文件，

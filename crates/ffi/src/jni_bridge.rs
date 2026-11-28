@@ -196,6 +196,64 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_listAllConversationsJ
     to_jstring(&mut env, text)
 }
 
+/// `Native.storageIssuesJson(handle, blocks, session)`：按块列库里的问题（D451）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_storageIssuesJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    blocks: JString<'local>,
+    session: JString<'local>,
+) -> jstring {
+    let blocks = read_string(&mut env, &blocks);
+    let session = read_string(&mut env, &session);
+    let text = guarded(move || {
+        let Ok(c_blocks) = CString::new(blocks.unwrap_or_default()) else {
+            return take_json(crate::json::err_json(
+                "bad_argument",
+                "参数 `blocks` 含 NUL 字节",
+            ));
+        };
+        let Ok(c_session) = CString::new(session.unwrap_or_default()) else {
+            return take_json(crate::json::err_json(
+                "bad_argument",
+                "参数 `session` 含 NUL 字节",
+            ));
+        };
+        take_json(crate::storage::nmoi_storage_issues_json(
+            handle as u64,
+            c_blocks.as_ptr(),
+            c_session.as_ptr(),
+        ))
+    });
+    to_jstring(&mut env, text)
+}
+
+/// `Native.repairBlockJson(handle, spec)`：清掉某一块的坏数据（D451）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_repairBlockJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match CString::new(spec) {
+            Ok(c_spec) => take_json(crate::storage::nmoi_storage_repair_block_json(
+                handle as u64,
+                c_spec.as_ptr(),
+            )),
+            Err(_) => take_json(crate::json::err_json(
+                "bad_argument",
+                "参数 `spec` 含 NUL 字节",
+            )),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
 /// `Native.detachAttachmentJson(handle, id)`：只摘掉库里那一行，不动盘上的文件（D446）。
 #[no_mangle]
 pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_detachAttachmentJson<'local>(
