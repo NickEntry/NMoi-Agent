@@ -237,7 +237,17 @@ impl Storage {
         migrate::migrate(&mut conn, SCHEMA_VERSION)?;
         let device = ensure_device_id(&conn)?;
 
-        let report = validate::scan(&conn)?;
+        // **开库不再跑全量 L3**（D449）。
+        //
+        // 以前这里无条件 `scan()`：库大一点几百毫秒，而且任何一条陈年坏记录
+        // 都会把整库锁成 `blocked`——供应商页、设置、连草稿都打不开。
+        // 那种设计把"一条消息坏了"放大成"应用打不开"。
+        //
+        // 现在只查**结构级**的（孤儿消息、重复 seq、unit_id 串会话）：
+        // 这三样坏了任何一处，后面的读写都会给出错乱的结果，所以必须当场拦。
+        // 其余（工具配对、归档引用、时钟、时间戳）留到**用那一条会话时**再查，
+        // 或者由「调试 → 库体检」显式跑。
+        let report = validate::scan_scoped(&conn, validate::Scope::Structure)?;
         if report.has_blocking() {
             return Ok(OpenOutcome::Blocked(Blocked {
                 conn,
@@ -542,19 +552,35 @@ mod tests {
         assert!(health.semantic.has_blocking(), "引用失效必须阻塞");
         drop(storage);
 
-        // 重新打开 → 被拦下，而不是被静默修掉。
+        // 重新打开 → **不再被拦下**（D449）：开库只查结构级三项，
+        // 归档引用失效属于"逐条"那一类，留到真读那一条会话时再查。
+        //
+        // 这一条是行为变更，不是测试妥协：以前一条陈年坏引用会把整库锁住，
+        // 供应商页、设置、草稿全都打不开——那是把"一条消息坏了"放大成"应用打不开"。
         let outcome = Storage::open(&path).expect("打开本身不该报错");
-        let blocked = match outcome {
-            OpenOutcome::Blocked(blocked) => blocked,
-            OpenOutcome::Ready(_) => panic!("坏数据必须阻塞启动"),
+        let mut storage = match outcome {
+            OpenOutcome::Ready(storage) => storage,
+            OpenOutcome::Blocked(blocked) => panic!(
+                "开库只查结构级，不该被归档引用拦住：{:?}",
+                blocked.report().summary()
+            ),
         };
-        assert!(blocked
-            .report()
-            .summary()
-            .contains_key("missing_archive_ref"));
-
+        // 但**全量**体检仍然要报出来（「调试 → 库体检」走这条）。
+        let health = storage.health().unwrap();
+        assert!(
+            health
+                .semantic
+                .summary()
+                .contains_key("missing_archive_ref"),
+            "全量体检必须报出来：{:?}",
+            health.semantic.summary()
+        );
         // 显式恢复默认：原值先进隔离区，再删除坏行。
-        let (mut storage, recovery) = blocked.restore_defaults().expect("修复后应可打开");
+        // D449 之后开库不再拦，所以这里直接拿全量报告去修——判据没变，
+        // 变的只是"谁先发现这条坏记录"。
+        let report = validate::scan(&storage.conn).unwrap();
+        assert!(report.has_blocking(), "全量体检要能看见它");
+        let recovery = heal::restore_defaults(&mut storage.conn, &report, None).unwrap();
         assert_eq!(recovery.recovered_count(), 1);
         assert!(!storage.health().unwrap().semantic.has_blocking());
         assert_eq!(heal::quarantine_count(&storage.conn).unwrap(), 1);
@@ -592,7 +618,9 @@ mod tests {
         let report = validate::scan(&storage.conn).unwrap();
         let codes = report.summary();
         assert!(codes.contains_key("divider_out_of_range"), "{codes:?}");
-        assert!(codes.contains_key("divider_nothing_below"), "{codes:?}");
+        // `divider_nothing_below` 已经不再报了（D448）：线插在末尾是「清空上下文」
+        // 的正常形状，不是坏数据。这条断言反过来钉住"它不该出现"。
+        assert!(!codes.contains_key("divider_nothing_below"), "{codes:?}");
     }
 
     /// 备份必须"在副本上"验证：主库正常、副本损坏时要能看出来。

@@ -195,6 +195,7 @@ internal fun ChatScreen(
     // 打一个字存一次（`apply()` 是异步落盘，不卡输入）。空草稿会被 `save` 删键，
     // 抽屉里那一行"草稿"标记才不会一直亮着。
     LaunchedEffect(draft, draftKey) { DraftStore.save(context, draftKey, draft) }
+
     val scope = rememberCoroutineScope()
     // 存完一条要重读：`produceState` 只有 key 变了才会重跑，所以用它当"刷新一下"。
     var reloadKey by remember { mutableStateOf(0) }
@@ -432,6 +433,30 @@ internal fun ChatScreen(
      * 界面上看到的就是发出去的那段字——不是另存一份、显示时再叠上去。
      */
     var pendingFiles by remember { mutableStateOf(listOf<PendingFile>()) }
+    // 新会话草稿（D450）：**只有空白会话**才有这一份，且它比 DraftStore 多存附件。
+    //
+    // 为什么单独存：切到别的会话再点「新会话」时，输入框里的字与待发附件都该回来。
+    // 而 `DraftStore` 只存文字（它每开一次抽屉都要整份读，混进几 MB base64 会拖慢）。
+    //
+    // 载入只在**进空白会话时**做一次：之后附件增删由下面那条 `LaunchedEffect` 写回，
+    // 两者不能同时跑，否则"刚载入"会把用户刚删掉的那个附件又写回去。
+    LaunchedEffect(draftKey) {
+        if (sessionId != null) return@LaunchedEffect
+        val saved = withContext(Dispatchers.IO) { NewChatDraft.load(context) }
+        if (saved.text.isNotBlank() && draft.isBlank()) draft = saved.text
+        if (saved.images.isNotEmpty() && pendingImages.isEmpty()) pendingImages = saved.images
+        if (saved.files.isNotEmpty() && pendingFiles.isEmpty()) pendingFiles = saved.files
+    }
+    LaunchedEffect(draft, pendingImages, pendingFiles, sessionId) {
+        if (sessionId != null) return@LaunchedEffect
+        delay(100)
+        withContext(Dispatchers.IO) {
+            NewChatDraft.save(
+                context,
+                NewChatDraft.Snapshot(text = draft, images = pendingImages, files = pendingFiles),
+            )
+        }
+    }
     var compressOpen by remember { mutableStateOf(false) }
     /**
      * 面板要递进去的世界书 JSON 与技能块（D445）。
@@ -1493,6 +1518,9 @@ internal fun ChatScreen(
                 // 同步落一次空草稿：只靠 `draft = ""` 的话，`LaunchedEffect` 要下一帧才存，
                 // 而新建会话那条路是先建会话、再回来重新装载草稿——那一下会把刚发出去的字读回来。
                 DraftStore.save(context, draftKey, "")
+                // 新会话草稿也要**同步清掉**（D450）：它已经落成一条真会话了。
+                // 不清的话，下一次点「新会话」会把刚发出去的字与附件又摆回输入框。
+                NewChatDraft.clear(context)
                 pendingImages = emptyList()
                 pendingFiles = emptyList()
                 notice = null
@@ -1503,6 +1531,11 @@ internal fun ChatScreen(
                         draft = text
                         pendingImages = images
                         pendingFiles = files
+                        // 回填之后草稿也要跟上，否则切走再回来会丢掉它们。
+                        NewChatDraft.save(
+                            context,
+                            NewChatDraft.Snapshot(text = text, images = images, files = files),
+                        )
                         notice = "建会话失败：原因在 设置 → 调试 → 日志"
                         return@launch
                     }
