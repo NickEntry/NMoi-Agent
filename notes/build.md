@@ -72,16 +72,17 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      20,052,357
-sha256   e62096965f4359485e28af6668ff4a6a（前 32）
-commit   813eb6a（D445–D447：附件改算路径、清空上下文插线、附件删除三语义、面板刷新）
-CI run   46140298749（七 job 全绿）
-JNI      82 个（+insertDividerJson / +detachAttachmentJson）
+字节      20,057,265
+sha256   b052106298c1977b36fa295defe365a4（前 32）
+commit   f4cf727（D448–D450：末尾分界线不再锁库、校验分区、新会话草稿）
+CI run   46181649260（七 job 全绿）
+JNI      82 个（未变）
 schema   v22（+usage_prompt / usage_completion / usage_cached / usage_end）
 JNI      76 个（未变）
 四样      字节 / sha256 / arm64 .so 里 76 个 Java_ 符号 / assets/presets 五份在
 
-上一份      20,027,189 / 4fd92de7def5c78c8ae451c1ec0151d1 / 23df69b（run 46121809029，D444）
+上一份      20,052,357 / e62096965f4359485e28af6668ff4a6a / 813eb6a（run 46140298749，D445–D447）
+再上一份    20,027,189 / 4fd92de7def5c78c8ae451c1ec0151d1 / 23df69b（run 46121809029，D444）
 再上一份    19,981,281 / 1af5d5786955742965c3d452f79422b2 / 2598f80（run 46105128692，D443）
 再上一份    19,951,513 / 774be6f8c421950eef2cd419c5ecb816 / f930949（run 46096659911，D442）
 再上一份    19,948,029 / 821c938fd761ca3c4171d42a224c2548 / 6529298（run 46088617949，D441）
