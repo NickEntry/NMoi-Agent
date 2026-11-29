@@ -2289,6 +2289,63 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_sevenzWriteJson<'loca
     to_jstring(&mut env, text)
 }
 
+/// `NativeBridge.sevenzListJson(spec)`：只读清单（D470）。
+///
+/// 三个解包动词形状一样（一个 JSON 文本进出），所以这里只做转发；
+/// 真正判断"能解什么"的是 `nmoi_core::sevenz::read`。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_sevenzListJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match c_string(spec, "spec") {
+            Ok(c_spec) => take_json(crate::sevenz::nmoi_sevenz_list_json(c_spec.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
+/// `NativeBridge.sevenzReadJson(spec)`：读包里一条条目的文本（D470）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_sevenzReadJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match c_string(spec, "spec") {
+            Ok(c_spec) => take_json(crate::sevenz::nmoi_sevenz_read_json(c_spec.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
+/// `NativeBridge.sevenzExtractJson(spec)`：整份解到目录（D470）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_sevenzExtractJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match c_string(spec, "spec") {
+            Ok(c_spec) => take_json(crate::sevenz::nmoi_sevenz_extract_json(c_spec.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
 /// `NativeBridge.storageBackupJson(handle, dest)`：备份到 `dest`，验证通过才发布（D48）。
 ///
 /// 提速的判据在 `crates/storage/src/backup.rs`（D424）：步长与 `journal_mode` 两处，

@@ -93,6 +93,30 @@ internal object NativeBridge {
     external fun sevenzWriteJson(spec: String): String
 
     /**
+     * 7z 的清单（D470）：`{"src":"<包路径>"}` → `{src,bytes,count,entries:[{name,is_dir,size}]}`。
+     *
+     * 不解压。导入前先拿它把"包里有什么"摆出来——那比"解完再看"省得多，
+     * 而且解到一半才发现没有 `backup.json` 时，临时目录里已经落了一堆东西。
+     */
+    external fun sevenzListJson(spec: String): String
+
+    /**
+     * 读包里**一条**条目的文本（D470）：`{"src":…,"entry":"backup.json"}`。
+     *
+     * 缺那一条时 `kind=missing`，超过 1 MiB 时 `kind=too_big`。
+     * 两种都不是"包坏了"，界面要分开说。
+     */
+    external fun sevenzReadJson(spec: String): String
+
+    /**
+     * 整份解到目录（D470）：`{"src":…,"dest":"<目录>"}`。
+     *
+     * 条目名过与打包同一套安全检查。中途失败时已经解出来的**留在盘上**——
+     * 那一半是有用的，删掉等于让用户再等一遍。
+     */
+    external fun sevenzExtractJson(spec: String): String
+
+    /**
      * 把世界书导成三种外部格式之一（D464）：`{format, files:[{name,text}], books}`。
      *
      * 返回**文件列表**而不是一个字符串：ST 一个文件只有一册，多册导出必然是多个文件。

@@ -194,7 +194,10 @@ internal object BackupContent {
     fun dirsOf(context: Context, kind: Kind): List<File> {
         val root = context.filesDir
         return when (kind) {
-            Kind.Lorebook, Kind.Chat, Kind.Vault, Kind.Drafts -> emptyList()
+            Kind.Lorebook, Kind.Chat, Kind.Drafts -> emptyList()
+            // `vault/` 必须在这里：清单上写着「密钥 · 默认开」，而 `filesOf` 里没有它——
+            // 少这一行，用户勾着"密钥"导出，包里一个密钥都没有，换机之后才发现要重填。
+            Kind.Vault -> listOf(File(root, "vault"))
             Kind.Skills -> listOf(File(root, "skills"))
             Kind.Workspace -> workspaceDirs(context)
             Kind.SessionFiles, Kind.SessionTemp -> listOf(File(root, "sessions"))
@@ -283,4 +286,47 @@ internal object BackupContent {
 
     private fun rel(root: File, file: File): String =
         file.absolutePath.removePrefix(root.absolutePath).trimStart('/')
+
+    // ------------------------------------------------------------ 反查
+    //
+    // 导入时包里的条目名是相对路径，要靠它决定"这一条属于哪一项"。
+    // 与上面 `dirsOf` / `filesOf` 必须对得上——两处各写一份就会漏项，
+    // 表现是"导回来少了技能目录"这种要换机才发现的事。
+
+    /** 一条相对路径属于哪一项；认不出返回 null（不属于任何一项，导入时跳过并点名）。 */
+    fun kindOf(path: String): Kind? {
+        // 单文件先判：`lorebook.json` 不能被 `lorebook/` 那条前缀抢走。
+        when (path) {
+            "nmoi.db", "nmoi.db-wal", "nmoi.db-shm" -> return Kind.Chat
+            "lorebook.json" -> return Kind.Lorebook
+            "new-draft.json" -> return Kind.Drafts
+        }
+        val head = path.substringBefore('/')
+        return when (head) {
+            "skills" -> Kind.Skills
+            "workspace", "workspaces" -> Kind.Workspace
+            "voice" -> Kind.Voice
+            "envir" -> Kind.Envir
+            "logs" -> Kind.Logs
+            "vault" -> Kind.Vault
+            "sessions" -> if (path.contains("/tmp/")) Kind.SessionTemp else Kind.SessionFiles
+            else -> null
+        }
+    }
+
+    /**
+     * 一条工作区路径属于哪个工作区（黑名单拿它比）。
+     *
+     * `workspace/a.txt` → `workspace`；`workspaces/<id>/a.txt` → `<id>`。
+     * 其余路径返回 null。
+     */
+    fun workspaceIdOf(path: String): String? {
+        val parts = path.split('/')
+        if (parts.size < 2) return null
+        return when (parts[0]) {
+            "workspace" -> "workspace"
+            "workspaces" -> parts[1].takeIf { it.isNotEmpty() }
+            else -> null
+        }
+    }
 }

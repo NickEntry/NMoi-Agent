@@ -392,6 +392,33 @@ char *nmoi_icons_resolve_json(uint64_t handle, const char *rules_json, const cha
  */
 char *nmoi_sevenz_write_json(const char *spec);
 
+/* ---- 7z 解包（D470）------------------------------------------------------ */
+
+/*
+ * 只读清单：spec {"src":"<包路径>"} → {src, bytes, count, entries:[{name,is_dir,size}]}。
+ *
+ * 认得出我们写的包，也认得出 `7z` 命令行默认写的包（压缩头、固实、目录、空文件）。
+ * 加密包与 BCJ / Delta 滤镜一律报错（kind=sevenz），**不猜**——猜错的表现是
+ * "解出来一堆乱码"，比一句"不支持"糟得多。
+ */
+char *nmoi_sevenz_list_json(const char *spec);
+
+/*
+ * 读一条条目的文本：spec {"src":"<包路径>","entry":"backup.json"} → {name,text,bytes}。
+ *
+ * 包里没有那一条时 kind=missing（不是空串）：调用方据此判断"这不是本应用的备份包"。
+ * 超过 1 MiB 的条目 kind=too_big——那是把库文件当文本读的形状。
+ */
+char *nmoi_sevenz_read_json(const char *spec);
+
+/*
+ * 整份解到目录：spec {"src":"<包路径>","dest":"<目录>"} → {dest,count,entries:[...]}。
+ *
+ * 条目名过与打包同一套安全检查（`..`、绝对路径、控制字符拒绝）。中途失败时
+ * **已经解出来的留在盘上**：那一半是有用的，删掉等于让用户再等一遍。
+ */
+char *nmoi_sevenz_extract_json(const char *spec);
+
 /* ---- 文本 ---------------------------------------------------------------- */
 
 /* 脱敏。命中记录只给 kind 与 matched_len，**不回显原文**。 */

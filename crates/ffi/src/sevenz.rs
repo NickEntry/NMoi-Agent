@@ -10,6 +10,10 @@
 //! （`scripts/check_sevenz.sh`）。Kotlin 侧再写一份，两份判据迟早分叉——
 //! 那时用户拿到的包"有时能开、有时不能开"，而那种故障最难查。
 
+mod read;
+
+pub use read::{nmoi_sevenz_extract_json, nmoi_sevenz_list_json, nmoi_sevenz_read_json};
+
 use std::ffi::c_char;
 use std::io::Write;
 

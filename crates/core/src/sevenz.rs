@@ -21,6 +21,15 @@
 //! 两个都是"字节层的容器"，各管一种格式：`zip` 给图标包（store，不压缩），
 //! `sevenz` 给备份与导出（LZMA2）。判据不同所以不合并——合并之后每个调用点都要多传一个
 //! "用哪种"，而那种参数迟早会被抄错。
+//!
+//! # 读的那一半
+//!
+//! 在 [`read`]（D470）：备份导入要解包，只写不读的话导入永远落不了盘。
+//! 那一半只认几种编码器（Copy / LZMA / LZMA2），遇到滤镜就报"不支持"而不是猜。
+
+mod read;
+
+pub use read::{extract, extract_to_path, list, read_bytes, EntryInfo, MAX_TOTAL_BYTES};
 
 use std::io::Write;
 
@@ -52,6 +61,12 @@ pub enum SevenZError {
     Compress(String),
     #[error("写不进去：{0}")]
     Io(String),
+    #[error("7z 结构不对：{0}")]
+    Bad(String),
+    #[error("7z 里有还不支持的东西：{0}")]
+    Unsupported(String),
+    #[error("7z 校验不过：{0}")]
+    Corrupt(String),
 }
 
 /// 一条要进包的文件。`name` 是包内路径（`a/b.txt`），调用方负责先规范化。
@@ -522,6 +537,12 @@ fn build_header(written: &[Written], pack_sizes: &[u64]) -> Result<Vec<u8>, Seve
 /// 而它跟 zip 的格式没有关系）。
 fn crc32(data: &[u8]) -> u32 {
     crc32_update(0xffff_ffff, data) ^ 0xffff_ffff
+}
+
+/// 给 [`read`] 那一侧用的同一份 CRC。它是 `crc32` 的别名：读的时候从签名头与头里
+/// 拿出的是"已经取反过的值"，直接用整段算法更不容易写错，所以那边要一个 pub 的入口。
+pub(crate) fn crc32_bytes(data: &[u8]) -> u32 {
+    crc32(data)
 }
 
 /// 增量版：给流式写包用（一次只过一块缓冲，不能等整份文件读完再算）。

@@ -1046,6 +1046,56 @@ int main(void) {
         FILE *leaked_tmp = fopen(evil_tmp, "rb");
         check(leaked_tmp == NULL, "被拒绝的那一次没有留下 .tmp", evil_tmp);
         if (leaked_tmp) fclose(leaked_tmp);
+
+        /* 读回来（D470）：清单、单条文本、整份解到目录。三样都要，
+         * 因为导入的每一步用的是不同的那个动词。 */
+        char list_spec[1024];
+        snprintf(list_spec, sizeof(list_spec), "{\"src\":\"%s\"}", archive_path);
+        char *listed = take(nmoi_sevenz_list_json(list_spec), "sevenz_list");
+        check(contains(listed, "\"count\":2"), "清单回了条数", listed);
+        check(contains(listed, "\"a.txt\""), "清单里有 a.txt", listed);
+        check(contains(listed, "\"sub/empty.txt\""), "清单里有 sub/empty.txt", listed);
+        nmoi_string_free(listed);
+
+        char read_spec[1024];
+        snprintf(read_spec, sizeof(read_spec),
+                 "{\"src\":\"%s\",\"entry\":\"a.txt\"}", archive_path);
+        char *read_back = take(nmoi_sevenz_read_json(read_spec), "sevenz_read");
+        check(contains(read_back, "\"bytes\":6000"), "读回来的字节数对得上", read_back);
+        check(contains(read_back, "hello world"), "读回来的内容对得上", NULL);
+        nmoi_string_free(read_back);
+
+        /* 没有那一条：kind=missing，不是空串。 */
+        char missing_spec[1024];
+        snprintf(missing_spec, sizeof(missing_spec),
+                 "{\"src\":\"%s\",\"entry\":\"nope.txt\"}", archive_path);
+        char *missing = take_error(nmoi_sevenz_read_json(missing_spec), "sevenz_read(缺条目)");
+        check(contains(missing, "\"kind\":\"missing\""), "缺条目回 missing", missing);
+        nmoi_string_free(missing);
+
+        char out_dir[512];
+        join_path(out_dir, sizeof(out_dir), work_dir, "sz-out");
+        char extract_spec[1024];
+        snprintf(extract_spec, sizeof(extract_spec),
+                 "{\"src\":\"%s\",\"dest\":\"%s\"}", archive_path, out_dir);
+        char *extracted = take(nmoi_sevenz_extract_json(extract_spec), "sevenz_extract");
+        check(contains(extracted, "\"count\":2"), "解出来的条数对得上", extracted);
+        nmoi_string_free(extracted);
+        char back_path[600];
+        join_path(back_path, sizeof(back_path), out_dir, "sub/empty.txt");
+        FILE *back = fopen(back_path, "rb");
+        check(back != NULL, "空文件也落在盘上（目录跟着建出来）", back_path);
+        if (back) fclose(back);
+        char body_back[600];
+        join_path(body_back, sizeof(body_back), out_dir, "a.txt");
+        FILE *body_file = fopen(body_back, "rb");
+        long body_size = -1;
+        if (body_file) {
+            fseek(body_file, 0, SEEK_END);
+            body_size = ftell(body_file);
+            fclose(body_file);
+        }
+        check(body_size == 6000, "解出来的内容字节数对得上", NULL);
     }
 
     printf("[handles]\n");

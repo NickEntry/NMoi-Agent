@@ -64,6 +64,7 @@ import com.nmoi.agent.ui.SkillsScreen
 import com.nmoi.agent.ui.StartupCheck
 import com.nmoi.agent.ui.TokenizerProfilesScreen
 import com.nmoi.agent.ui.BackupContentScreen
+import com.nmoi.agent.ui.BackupImport
 import com.nmoi.agent.ui.StorageDetailScreen
 import com.nmoi.agent.ui.StorageBlockedScreen
 import com.nmoi.agent.ui.StorageGate
@@ -238,6 +239,11 @@ class MainActivity : ComponentActivity() {
         // 它们各自 `open` 一次，谁先谁后不确定。等某个页面发现"打不开"再弹窗，
         // 那时屏幕上的已经是"列表是空的"——用户会以为数据没了。
         // 这里在 `setContent` 之前就起，第一条查询要等它的结论（`StorageGate.ensure` 那把锁）。
+        // 导入的数据库要在这里换进去（D471）：**必须在开库闸之前**，因为那一刻
+        // 还没有任何人打开库，删旧库 + rename 是最干净的。晚一步就会碰上正在写的
+        // `-wal` / `-shm`，换出来的库读的是另一份页。
+        val restored = BackupImport.applyPendingDatabase(filesDir)
+        if (restored != null) NLog.i("Storage", restored)
         val databaseFile = File(filesDir, "nmoi.db").absolutePath
         val gateStart = Start.now()
         CoroutineScope(Dispatchers.IO).launch {
