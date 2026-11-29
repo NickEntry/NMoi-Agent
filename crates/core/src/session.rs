@@ -477,6 +477,14 @@ pub struct SessionConfig<'a> {
     /// 注入的消息 `SourceTag::WorldBook`——**档位不碰它**（`routable` 白名单），
     /// 它是"模型该看到的设定"，不是可以省的对话历史。
     pub lorebook: Option<&'a crate::lorebook::LorebookData>,
+    /// 作者注释与示例消息（D472）。`None` = 没配。
+    ///
+    /// 与世界书分开传：它们是**这个会话**的设置（跟着角色走），
+    /// 而世界书是一批可勾选的册。混成一个参数会让调用点分不清"哪些是勾选的"。
+    ///
+    /// 用引用而不是内嵌值：`SessionConfig` 是 `Copy` 的，调用点到处在按值传；
+    /// 内嵌一个带 `String` 的结构体会让它不再 `Copy`，而那会牵动几十个调用点。
+    pub annotations: Option<&'a crate::annotations::Annotations>,
     /// 这个会话用哪个模型写**索引摘要**（D322）。`None` = 这一轮不做摘要，
     /// 降级之后标记就只是一行标记（原文照样在 `/archive` 里）。
     ///
@@ -535,6 +543,7 @@ impl Default for SessionConfig<'_> {
             envir: None,
             form_level: crate::message::FormLevel::Full,
             router: crate::router::RouterConfig::default(),
+            annotations: None,
             lorebook: None,
             summary: None,
             voice: None,
@@ -968,7 +977,66 @@ fn apply_lorebook(
     session: SessionId,
     now: i64,
 ) {
-    apply_lorebook_at(history, book, session, now, 0);
+    apply_lorebook_at(history, book, session, now, 0, None);
+}
+
+/// 作者注释与示例消息（D472）：按锚点插进历史。
+///
+/// 与世界书那条路分开写，因为两者的"条目"概念不一样：世界书有册、有条目、
+/// 有优先级与预算；这两样只有"一段内容 + 一个位置"。合在一起写的话，
+/// 预算与概率那些判断会顺带作用到它们身上——而它们不是可勾选的条目。
+///
+/// 注入的消息带 `SourceTag::InstructionInjection`：它们是**运行时指令**，
+/// 不是世界设定（世界书那一条用 `WorldBook`）。档位不碰这一类（白名单里），
+/// 上下文面板按来源分得开。
+fn apply_annotations_at(
+    history: &mut Vec<Message>,
+    annotations: &crate::annotations::Annotations,
+    session: SessionId,
+    now: i64,
+) {
+    use crate::lorebook::Anchor;
+    if !annotations.is_set() {
+        return;
+    }
+    // 深度是从**对话**里数的，系统提示不算——数进去的话，系统提示多一段
+    // 就会把作者注释推后一条，而用户改的是系统提示、不是深度。
+    let system_end = history
+        .iter()
+        .take_while(|message| message.role == Role::System)
+        .count();
+    let turns = history.len().saturating_sub(system_end);
+    let plan = crate::annotations::plan(&annotations.note, &annotations.examples, turns);
+    if plan.is_empty() {
+        return;
+    }
+    let mut placed: Vec<(usize, Message)> = Vec::with_capacity(plan.len());
+    for item in plan {
+        let at = match item.anchor {
+            Anchor::First => 0,
+            Anchor::AfterSystem => system_end,
+            Anchor::FromEnd => history
+                .len()
+                .saturating_sub(item.depth.unwrap_or(0))
+                .max(system_end),
+            Anchor::Last => history.len(),
+        };
+        let message = Message::text(
+            MessageId::new(session, 0),
+            item.role.as_role(),
+            SourceTag::InstructionInjection,
+            &item.content,
+            estimate_tokens(&item.content),
+            now,
+            LogicalClock::new(0),
+        );
+        placed.push((at, message));
+    }
+    // 从后往前插：后面的下标先落位，前面那些就不受影响（与世界书那条同一个理由）。
+    placed.sort_by_key(|(at, _)| *at);
+    for (at, message) in placed.into_iter().rev() {
+        history.insert(at.min(history.len()), message);
+    }
 }
 
 /// 带**轮次种子**的那一版（D458）。
@@ -981,6 +1049,7 @@ fn apply_lorebook_at(
     session: SessionId,
     now: i64,
     turn_seed: u64,
+    note: Option<&crate::annotations::AuthorNote>,
 ) {
     use crate::lorebook::{Anchor, HistoryLine, PlanContext};
     if !book.enabled || book.entries.is_empty() {
@@ -1011,13 +1080,16 @@ fn apply_lorebook_at(
         .count();
     let mut placed: Vec<(usize, Message)> = Vec::with_capacity(injections.len());
     for injection in injections {
-        // 锚点由 `Position::anchor()` 一处决定（D459）：这里不再各写一份 match。
-        let at = match injection.position.anchor() {
+        // 落位由 `Position::place()` 一处决定（D459 / D472）：这里不再各写一份 match。
+        // 传 `note`：AN 那两种位置跟着作者注释走（用户导进来一条 `ANTop`，
+        // 要的是"跟作者注释放一起"，不是"在系统提示后面再单独摆一条"）。
+        let (anchor, note_depth) = injection.position.place(note);
+        let at = match anchor {
             Anchor::First => 0,
             Anchor::AfterSystem => system_end,
             Anchor::FromEnd => history
                 .len()
-                .saturating_sub(injection.depth.unwrap_or(0))
+                .saturating_sub(note_depth.or(injection.depth).unwrap_or(0))
                 .max(system_end),
             Anchor::Last => history.len(),
         };
@@ -1392,12 +1464,28 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
     history.extend(crate::repair::normalize(&units_before));
     history.push(user.clone());
 
+    // 作者注释与示例消息（D472）：**先于世界书插**，所以在同一个锚点上
+    // 它们排在后面（后插的会落在先插的前面）。
+    //
+    // 顺序有讲究：世界书是"这个世界的设定"，作者注释是"这一段场景的当前提醒"，
+    // 提醒压在设定之后更符合它的用途。
+    if let Some(annotations) = config.annotations {
+        apply_annotations_at(&mut history, annotations, session, now);
+    }
+
     // 世界书（D279）：按关键词激活、按位置插进去。放在档位之前——
     // 插进来的那几条 `SourceTag::WorldBook` 不在档位的白名单里，不会被降级。
     if let Some(book) = config.lorebook {
         // 种子用 `next_seq`（这一轮的序号）：同一轮里重算多次结果一致，
         // 下一轮才换一次。`probability` 靠它才有"每轮抽一次"的语义（D458）。
-        apply_lorebook_at(&mut history, book, session, now, next_seq + 1);
+        apply_lorebook_at(
+            &mut history,
+            book,
+            session,
+            now,
+            next_seq + 1,
+            config.annotations.map(|annotations| &annotations.note),
+        );
     }
 
     // 档位（D275）：历史里的大块工具结果按 F2–F4 换形态，原文进归档。
@@ -1723,7 +1811,14 @@ pub fn regenerate_turn<T: Transport, S: HistoryStore>(
     if let Some(book) = config.lorebook {
         // 重试是**另一次抽签**：种子用 `now`（重试发生的时刻），
         // 这样"再试一次"真的可能抽到另一条——那正是 probability 的用处。
-        apply_lorebook_at(&mut history, book, session, now, now as u64);
+        apply_lorebook_at(
+            &mut history,
+            book,
+            session,
+            now,
+            now as u64,
+            config.annotations.map(|annotations| &annotations.note),
+        );
     }
 
     // 档位（D275）：重试也走同一套——不然"重试一次"就把省下的 token 全补回来了。
@@ -5076,6 +5171,238 @@ mod tests {
         assert_eq!(history[1].source, SourceTag::WorldBook);
         assert!(history[1].content().contains("Neko"));
         assert_eq!(history[2].content(), "猫娘在吗");
+    }
+
+    /// AN 位置跟着作者注释走（D472）：`AnTop` 的条目落到作者注释的位置，
+    /// 不是"系统提示后面再单独摆一条"。
+    #[test]
+    fn an_position_follows_the_author_note() {
+        let session = SessionId::new();
+        let book = crate::lorebook::Lorebook::import(
+            r#"{"version":1,"type":"lorebook","data":{"enabled":true,"entries":[
+                {"id":"e1","name":"场景提醒","position":"AN_BOTTOM","role":"system",
+                 "content":"这一条跟作者注释放一起","keywords":["提醒"]}]}}"#,
+        )
+        .expect("导入该过");
+        let note = crate::annotations::AuthorNote {
+            content: "作者注释".into(),
+            at_top: false,
+            ..Default::default()
+        };
+        let mut history = vec![
+            Message::text(
+                MessageId::new(session, 1),
+                Role::System,
+                SourceTag::System,
+                "你是助手",
+                4,
+                0,
+                LogicalClock::new(1),
+            ),
+            Message::text(
+                MessageId::new(session, 2),
+                Role::User,
+                SourceTag::History,
+                "提醒一下",
+                4,
+                0,
+                LogicalClock::new(2),
+            ),
+        ];
+        // `AnBottom` + 作者注释在底部 → 两条都落在最后。
+        apply_lorebook_at(&mut history, &book.data, session, 1_000, 1, Some(&note));
+        let texts: Vec<String> = history.iter().map(|message| message.content()).collect();
+        assert_eq!(texts[0], "你是助手");
+        assert!(
+            texts.last().unwrap().contains("跟作者注释放一起"),
+            "AnBottom 该落到最后：{texts:?}"
+        );
+    }
+
+    /// 没有作者注释时，AN 位置的条目退回系统提示之后（而不是凭空落到别处）。
+    #[test]
+    fn an_position_without_a_note_falls_back_after_system() {
+        let session = SessionId::new();
+        let book = crate::lorebook::Lorebook::import(
+            r#"{"version":1,"type":"lorebook","data":{"enabled":true,"entries":[
+                {"id":"e1","name":"场景提醒","position":"AN_TOP","role":"system",
+                 "content":"没有作者注释时的落点","keywords":["提醒"]}]}}"#,
+        )
+        .expect("导入该过");
+        let mut history = vec![
+            Message::text(
+                MessageId::new(session, 1),
+                Role::System,
+                SourceTag::System,
+                "你是助手",
+                4,
+                0,
+                LogicalClock::new(1),
+            ),
+            Message::text(
+                MessageId::new(session, 2),
+                Role::User,
+                SourceTag::History,
+                "提醒一下",
+                4,
+                0,
+                LogicalClock::new(2),
+            ),
+        ];
+        apply_lorebook_at(&mut history, &book.data, session, 1_000, 1, None);
+        assert_eq!(
+            history[1].source,
+            SourceTag::WorldBook,
+            "该落在系统提示之后"
+        );
+        assert!(history[1].content().contains("没有作者注释时的落点"));
+    }
+
+    /// 作者注释（D472）：插在系统提示之后，深度按**对话**数、不把系统提示算进去。
+    #[test]
+    fn author_note_lands_after_the_system_prompt() {
+        let session = SessionId::new();
+        let annotations = crate::annotations::Annotations {
+            note: crate::annotations::AuthorNote {
+                content: "记得保持语气".into(),
+                at_top: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut history = vec![
+            Message::text(
+                MessageId::new(session, 1),
+                Role::System,
+                SourceTag::System,
+                "你是助手",
+                4,
+                0,
+                LogicalClock::new(1),
+            ),
+            Message::text(
+                MessageId::new(session, 2),
+                Role::User,
+                SourceTag::History,
+                "在吗",
+                2,
+                0,
+                LogicalClock::new(2),
+            ),
+        ];
+        apply_annotations_at(&mut history, &annotations, session, 1_000);
+        assert_eq!(history.len(), 3);
+        assert_eq!(history[0].content(), "你是助手");
+        assert_eq!(history[1].source, SourceTag::InstructionInjection);
+        assert_eq!(history[1].content(), "记得保持语气");
+        assert_eq!(history[2].content(), "在吗");
+    }
+
+    /// 作者注释按深度插：**系统提示不算在条数里**。
+    ///
+    /// 这一条是这一层最容易错的地方：把 system 数进去，用户改一次系统提示
+    /// 就会让作者注释往后挪一条，而他改的是系统提示、不是深度。
+    #[test]
+    fn author_note_depth_counts_only_the_dialogue() {
+        let session = SessionId::new();
+        let annotations = crate::annotations::Annotations {
+            note: crate::annotations::AuthorNote {
+                content: "提醒".into(),
+                depth: Some(2),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut history = vec![Message::text(
+            MessageId::new(session, 1),
+            Role::System,
+            SourceTag::System,
+            "系统提示",
+            4,
+            0,
+            LogicalClock::new(1),
+        )];
+        for index in 0..4 {
+            history.push(Message::text(
+                MessageId::new(session, 10 + index),
+                Role::User,
+                SourceTag::History,
+                &format!("第{index}条"),
+                2,
+                0,
+                LogicalClock::new(10 + index),
+            ));
+        }
+        apply_annotations_at(&mut history, &annotations, session, 1_000);
+        // 4 条对话、深度 2 → 落在倒数第二条之前，也就是系统提示之后的第 3 位
+        // （下标 3：system, 第0条, 第1条, 提醒, 第2条, 第3条）。
+        let texts: Vec<String> = history.iter().map(|message| message.content()).collect();
+        assert_eq!(texts[0], "系统提示");
+        assert_eq!(texts[3], "提醒", "实际：{texts:?}");
+        assert_eq!(texts[4], "第2条");
+    }
+
+    /// 示例消息（D472）：整体落在系统提示之后，user/assistant 交替不被拆散。
+    #[test]
+    fn example_messages_land_after_the_system_prompt_as_one_block() {
+        let session = SessionId::new();
+        let annotations = crate::annotations::Annotations {
+            examples: crate::annotations::ExampleMessages {
+                messages: vec![
+                    crate::annotations::ExampleMessage::user("你好"),
+                    crate::annotations::ExampleMessage::assistant("你好呀"),
+                ],
+            },
+            ..Default::default()
+        };
+        let mut history = vec![
+            Message::text(
+                MessageId::new(session, 1),
+                Role::System,
+                SourceTag::System,
+                "你是助手",
+                4,
+                0,
+                LogicalClock::new(1),
+            ),
+            Message::text(
+                MessageId::new(session, 2),
+                Role::User,
+                SourceTag::History,
+                "在吗",
+                2,
+                0,
+                LogicalClock::new(2),
+            ),
+        ];
+        apply_annotations_at(&mut history, &annotations, session, 1_000);
+        assert_eq!(history.len(), 3);
+        assert_eq!(history[1].source, SourceTag::InstructionInjection);
+        assert_eq!(history[1].content(), "user: 你好\nassistant: 你好呀");
+        assert_eq!(history[2].content(), "在吗");
+    }
+
+    /// 没配就一条都不插：老会话（没有这两样）行为不变。
+    #[test]
+    fn empty_annotations_change_nothing() {
+        let session = SessionId::new();
+        let mut history = vec![Message::text(
+            MessageId::new(session, 1),
+            Role::User,
+            SourceTag::History,
+            "在吗",
+            2,
+            0,
+            LogicalClock::new(1),
+        )];
+        let before = history.len();
+        apply_annotations_at(
+            &mut history,
+            &crate::annotations::Annotations::default(),
+            session,
+            1_000,
+        );
+        assert_eq!(history.len(), before);
     }
 
     /// 图片（D208）：这一轮带的图必须真的进请求体——`content` 变成多模态数组。

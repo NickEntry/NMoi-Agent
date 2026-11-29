@@ -152,26 +152,51 @@ impl Position {
     ///
     /// 现在两处都调这个函数，新增位置只改这里。
     ///
-    /// # 还没有真实落点的三种（D459）
+    /// # AN / EM 现在有真实落点了（D472）
     ///
-    /// `AnTop` / `AnBottom` 要「作者注释」、`ExampleTop` / `ExampleBottom` 要「示例消息」，
-    /// 这两个概念本应用还没有。它们先落到**系统提示之后**——那是离它们最近的位置，
-    /// 也是 ST 里 AN 默认待的地方。界面上标「本应用暂无作者注释，已插在系统提示后」，
-    /// 不假装对上了。第 3 批做完之后这三行各自换到真位置。
+    /// 以前 `AnTop` / `AnBottom` / `ExampleTop` / `ExampleBottom` 都落到"系统提示之后"，
+    /// 因为本应用没有作者注释与示例消息这两个概念。现在有了（`crate::annotations`），
+    /// 但它们**不是世界书条目**——那两样是会话级的一份内容，不是可勾选的条目。
+    ///
+    /// 所以这四个位置的含义变成：**这一条按 AN / EM 的位置走**，
+    /// 也就是跟会话里配的那份作者注释/示例消息落在同一处。`AnTop` → 作者注释的位置，
+    /// `ExampleTop` / `ExampleBottom` → 示例消息之后（示例消息是一整块，不拆）。
+    ///
+    /// 这么定而不是"另建一套位置"，是因为 ST 文件里那四个数字就是那个意思：
+    /// 用户导进来一条 `ANTop` 的条目，他要的是"跟作者注释放一起"，
+    /// 不是"在系统提示后面再单独摆一条"。
     pub fn anchor(self) -> Anchor {
+        self.place(None).0
+    }
+
+    /// 真正落位：锚点 + 深度。
+    ///
+    /// `note` 是会话里那份作者注释（没有就传 `None`）。四种 AN / EM 位置
+    /// **跟着它走**——用户导进来一条 `ANTop` 的条目，要的是"跟作者注释放一起"，
+    /// 而不是"在系统提示后面再单独摆一条"。
+    ///
+    /// - `AnTop` / `AnBottom`：用作者注释的锚点与深度（没有注释时落到系统提示之后）。
+    /// - `ExampleTop` / `ExampleBottom`：示例消息是一整块、落在系统提示之后，
+    ///   所以这两条也落那里；`ExampleBottom` 比 `ExampleTop` 晚一位（排在示例消息之后）。
+    ///
+    /// 深度只在 `Anchor::FromEnd` 时有意义。
+    pub fn place(self, note: Option<&crate::annotations::AuthorNote>) -> (Anchor, Option<usize>) {
         match self {
-            Position::BeforeSystemPrompt => Anchor::First,
-            Position::AfterSystemPrompt
-            | Position::AnTop
-            | Position::AnBottom
-            | Position::ExampleTop
-            | Position::ExampleBottom
-            | Position::TopOfChat => Anchor::AfterSystem,
-            Position::AtDepth => Anchor::FromEnd,
-            Position::BottomOfChat => Anchor::Last,
+            Position::BeforeSystemPrompt => (Anchor::First, None),
+            Position::AfterSystemPrompt | Position::TopOfChat => (Anchor::AfterSystem, None),
+            Position::AnTop | Position::AnBottom => match note.filter(|note| note.is_set()) {
+                Some(note) => (note.anchor(), note.depth),
+                // 没有作者注释：落到系统提示之后。这是最接近的位置，
+                // 也是 ST 里 AN 默认待的地方——但界面上要说清"本会话没有作者注释"。
+                None => (Anchor::AfterSystem, None),
+            },
+            Position::ExampleTop => (Anchor::AfterSystem, None),
+            Position::ExampleBottom => (Anchor::AfterSystem, None),
+            Position::AtDepth => (Anchor::FromEnd, None),
+            Position::BottomOfChat => (Anchor::Last, None),
             // `Outlet` 不该走到这里（`auto_injects()` 已经挡掉）。真走到了，
             // 落到最后比"悄悄塞进系统提示"更容易被看见。
-            Position::Outlet => Anchor::Last,
+            Position::Outlet => (Anchor::Last, None),
         }
     }
 }
@@ -889,12 +914,22 @@ fn normalize_entries(entries: &mut [serde_json::Value], book: &str) -> Result<()
     Ok(())
 }
 
+/// 认得出的位置名。**必须与 [`Position`] 的变体一一对上**。
+///
+/// 这一张表漏一种，那一类条目在导入时就被整份拒绝（不是"跳过这一条"）——
+/// D454 把位置从五种扩到十种时漏了这里，于是含 `AN_TOP` / `EXAMPLE_*` / `OUTLET`
+/// 的文件全都导不进来。加变体的时候先看这张表。
 const POSITION_NAMES: &[&str] = &[
     "BEFORE_SYSTEM_PROMPT",
     "AFTER_SYSTEM_PROMPT",
+    "AN_TOP",
+    "AN_BOTTOM",
     "TOP_OF_CHAT",
+    "EXAMPLE_TOP",
+    "EXAMPLE_BOTTOM",
     "AT_DEPTH",
     "BOTTOM_OF_CHAT",
+    "OUTLET",
 ];
 
 const ROLE_NAMES: &[&str] = &["SYSTEM", "USER", "ASSISTANT"];
@@ -2465,6 +2500,39 @@ mod plan_tests {
             .collect();
         assert!(ids.iter().any(|id| id == "keep"), "ignoreBudget 必须进");
         assert_eq!(ids.len(), 2, "预算里再放一条普通条目");
+    }
+
+    /// `POSITION_NAMES` 必须与 `Position` 的变体一一对上（D472）。
+    ///
+    /// D454 把位置从五种扩到十种时漏了这张表，结果是含 `AN_TOP` / `EXAMPLE_*` /
+    /// `OUTLET` 的文件**整份**导不进来。这条用例让下次加变体时当场红。
+    #[test]
+    fn position_names_cover_every_variant() {
+        use Position::*;
+        let all = [
+            BeforeSystemPrompt,
+            AfterSystemPrompt,
+            AnTop,
+            AnBottom,
+            TopOfChat,
+            ExampleTop,
+            ExampleBottom,
+            AtDepth,
+            BottomOfChat,
+            Outlet,
+        ];
+        for position in all {
+            let name = position.as_str();
+            assert!(
+                POSITION_NAMES.contains(&name),
+                "{name} 在枚举里，但 POSITION_NAMES 里没有——那一类条目会被整份拒绝"
+            );
+        }
+        assert_eq!(
+            POSITION_NAMES.len(),
+            all.len(),
+            "两边条数不同：表里多出来的是认不出的名字"
+        );
     }
 
     /// `Outlet` 不自动注入；`outlets()` 能按名字取出来。

@@ -269,6 +269,11 @@ struct TurnInput {
     /// 世界书（D279 / D281）：整份 JSON 解析后**合并成一册**再往下走。
     /// 多册与单册在这一层看不出差别，`plan` 只认条目。
     lorebook: Option<nmoi_core::lorebook::LorebookData>,
+    /// 作者注释与示例消息（D472）：整份 JSON，缺省 = 没配。
+    ///
+    /// 解析失败**点名报错**（与世界书同一条理由）：静默当成没配的话，
+    /// 用户配好的那一段话不进请求，而他改的是"内容"、不是"开关"。
+    annotations: Option<nmoi_core::annotations::Annotations>,
     /// 内容形态阈值（D275）：小 / 大 / 超大 + 头尾保留量。
     router: nmoi_core::router::RouterConfig,
     /// 索引摘要用哪个模型（D322）。`None` = 这一轮不写摘要，降级之后标记就只是一行标记。
@@ -618,6 +623,13 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
                 nmoi_core::lorebook::Library::import(&text)
                     .map_err(|error| bad("lorebook", &error.to_string()))?
                     .merged(),
+            ),
+            _ => None,
+        },
+        annotations: match optional_str(&root, "annotations")? {
+            Some(text) if !text.trim().is_empty() => Some(
+                serde_json::from_str(&text)
+                    .map_err(|error| bad("annotations", &format!("读不出来：{error}")))?,
             ),
             _ => None,
         },
@@ -1479,6 +1491,7 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
             form_level: input.form_level,
             router: input.router,
             lorebook: input.lorebook.as_ref(),
+            annotations: input.annotations.as_ref(),
             summary: input.summary.as_ref(),
             voice: input.voice.as_ref(),
             transport: Some(&voice_transport),
@@ -1854,6 +1867,7 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
             form_level: input.form_level,
             router: input.router,
             lorebook: input.lorebook.as_ref(),
+            annotations: input.annotations.as_ref(),
             summary: input.summary.as_ref(),
             voice: input.voice.as_ref(),
             transport: Some(&voice_transport),
@@ -2501,6 +2515,55 @@ mod tests {
             "user_text": "在吗",
         })
         .to_string()
+    }
+
+    /// 往 `minimal()` 上叠一块 `annotations`（D472）。
+    fn with_annotations(annotations: &str) -> String {
+        let mut root: Value = serde_json::from_str(&minimal()).unwrap();
+        root["annotations"] = Value::String(annotations.to_string());
+        root.to_string()
+    }
+
+    /// 作者注释与示例消息（D472）：那一份 JSON 要真的解析出来。
+    ///
+    /// 只验"解析成功"不够——解析出来忘了往下传，症状是"配了但不生效"，
+    /// 而那与"没配"在界面上长得一模一样。往下传那一段由 core 的
+    /// `author_note_lands_after_the_system_prompt` 那组用例钉住。
+    #[test]
+    fn annotations_reach_the_request() {
+        let raw = with_annotations(
+            &serde_json::json!({
+                "note": {"content": "记得保持语气", "at_top": true},
+                "examples": {"messages": [
+                    {"from_user": true, "text": "你好"},
+                    {"from_user": false, "text": "你好呀"}
+                ]}
+            })
+            .to_string(),
+        );
+        let input = parse(&raw).expect("该解析得过");
+        let annotations = input.annotations.as_ref().expect("annotations 该在");
+        assert!(annotations.is_set());
+        assert_eq!(annotations.note.content, "记得保持语气");
+        assert_eq!(annotations.examples.messages.len(), 2);
+    }
+
+    /// 没传 `annotations`：老客户端行为不变（`None`，一条都不插）。
+    #[test]
+    fn missing_annotations_is_none() {
+        let input = parse(&minimal()).expect("该解析得过");
+        assert!(input.annotations.is_none());
+    }
+
+    /// 坏 JSON 要点名报错，不静默当成"没配"。
+    ///
+    /// `kind` 与别的字段解析错一样是 `bad_argument`（那是绑定层 switch 的稳定词表）；
+    /// **字段名在 message 里**——用户看到的是一句人话，不是"配置不对"。
+    #[test]
+    fn broken_annotations_are_refused_by_name() {
+        let error = parse(&with_annotations("{不是 JSON")).expect_err("坏 JSON 该被拒");
+        assert_eq!(error.kind, "bad_argument");
+        assert!(error.message.contains("annotations"), "{}", error.message);
     }
 
     /// 配置解析的错必须**指明字段**：UI 那边拿到的是一句人话，不是"配置不对"。

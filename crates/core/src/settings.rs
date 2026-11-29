@@ -37,6 +37,16 @@ pub struct ChatSettings {
     pub world_books: Vec<String>,
     /// 视觉覆盖（原 OCR）是否开启。
     pub vision_override: bool,
+    /// 作者注释（D472）。空内容 = 没有。
+    ///
+    /// 挂在会话/助手上而不是全局：它跟着角色与场景走，全局一份的话
+    /// 换个角色就忘了改，而那一段话会一直跟着每个对话。
+    pub author_note: crate::annotations::AuthorNote,
+    /// 示例消息（D472）。空 = 没有。
+    ///
+    /// **不进消息表**：它只在组装请求时插进去。进了消息表就会在界面上
+    /// 长成两条真正的对话，而那正是 ST 用户最讨厌的那种错。
+    pub example_messages: crate::annotations::ExampleMessages,
 }
 
 /// 一个模型绑定。`provider` 是供应商条目 id，不是类型——同名模型挂在不同网关上是两回事。

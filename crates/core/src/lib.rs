@@ -5,6 +5,7 @@
 
 pub mod agent;
 pub mod anchor;
+pub mod annotations;
 pub mod archive;
 pub mod attribution;
 pub mod audio;
