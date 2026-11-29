@@ -126,6 +126,35 @@ internal object BackupImport {
     fun hasPendingDatabase(context: Context): Boolean =
         File(context.filesDir, PENDING_DB).isFile
 
+    /**
+     * 包里收了哪几项。
+     *
+     * `inspect` 与 `restore` 都要它，而**必须同一份**：`inspect` 拿它算"包里没有哪几项"，
+     * `restore` 拿它算"覆盖时清哪几项"。两处各解析一遍，一处认错就变成
+     * "卡上说有、实际没清"或者反过来。
+     */
+    private fun kindsOf(manifest: JSONObject): Set<BackupContent.Kind> {
+        val content = manifest.optJSONObject("content")
+        val array = content?.optJSONArray("on") ?: JSONArray()
+        return buildSet {
+            for (index in 0 until array.length()) {
+                BackupContent.Kind.of(array.optString(index))?.let { add(it) }
+            }
+        }
+    }
+
+    /** 包里排除过的工作区。 */
+    private fun workspaceExcludeOf(manifest: JSONObject): Set<String> {
+        val content = manifest.optJSONObject("content")
+        val array = content?.optJSONArray("workspace_exclude") ?: JSONArray()
+        return buildSet {
+            for (index in 0 until array.length()) {
+                val id = array.optString(index)
+                if (id.isNotBlank()) add(id)
+            }
+        }
+    }
+
     /** 打开一个备份包，读它的说明与清单。不解压正文。 */
     suspend fun inspect(context: Context, source: File): Result<Inspection> = runCatching {
         if (!NativeBridge.loaded) error("原生层没加载（${NativeBridge.failureMessage ?: "未知原因"}）")
@@ -136,20 +165,8 @@ internal object BackupImport {
         if (format > FORMAT) {
             error("这份备份是更新版本的应用打的（格式 $format），当前只认到 $FORMAT")
         }
-        val content = manifest.optJSONObject("content")
-        val kinds = buildSet {
-            val array = content?.optJSONArray("on") ?: JSONArray()
-            for (index in 0 until array.length()) {
-                BackupContent.Kind.of(array.optString(index))?.let { add(it) }
-            }
-        }
-        val excluded = buildSet {
-            val array = content?.optJSONArray("workspace_exclude") ?: JSONArray()
-            for (index in 0 until array.length()) {
-                val id = array.optString(index)
-                if (id.isNotBlank()) add(id)
-            }
-        }
+        val kinds = kindsOf(manifest)
+        val excluded = workspaceExcludeOf(manifest)
         // 条目清单：只数"能落到盘上的文件"，目录不算。有了它才能在按下去之前说清
         // "会收 312 个文件、48 MB"，而不是解完再发现。
         val entries = listEntries(source)
@@ -227,8 +244,12 @@ internal object BackupImport {
             var cleared = 0
             if (mode == Mode.Overwrite) {
                 onProgress("正在清空选中的项…")
+                // 包里收了哪几项：从**同一个 manifest** 现算，与 `inspect` 用的是同一份解析。
+                // 用界面上那份 `Inspection` 也行，但它是打开包那一刻的快照——
+                // 而这一刀是删东西，宁可再读一遍。
+                val inBackup = kindsOf(manifest)
                 val targets = BackupContent.Kind.entries.filter {
-                    selection.has(it) && it in kinds && it != BackupContent.Kind.Chat
+                    selection.has(it) && it in inBackup && it != BackupContent.Kind.Chat
                 }
                 for (kind in targets) {
                     cleared += clearKind(context, kind, selection)
