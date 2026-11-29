@@ -6447,3 +6447,74 @@ blocked，`open()` 会悄悄走 forced——等于用户没点过继续却已经
 - 导入不校验库本身（`integrity_check`）：解开就换。备份包里那份是 `BackupExport`
   在副本上验过的，但用户可能拿一个手改过的包来。
 - `-mhc=off` 之外的头形态（多段编码头）没测。
+
+## D472 作者注释与示例消息（2026-11-29）
+
+以前 `AN_TOP` / `AN_BOTTOM` / `EXAMPLE_TOP` / `EXAMPLE_BOTTOM` 四种世界书位置
+一律落到「系统提示之后」，因为本应用**没有这两个概念**（D459 的未做项）。
+这一轮把它们建出来，新模块 `crates/core/src/annotations.rs`。
+
+### 为什么挂在会话上，不是全局
+
+作者注释跟着角色与场景走。全局一份的话，换个角色就忘了改，而那段话会一直跟着每个对话。
+所以放在 `ChatSettings` 里——助手到会话是复制语义（D83），新建会话时带过去、
+之后各改各的。
+
+### 示例消息存成对，不存整段
+
+ST 的角色卡里示例消息是 `user/assistant` 交替的一串。存成整段文本的话，
+没法判断谁说的——而"谁说的"决定了它在请求里怎么排。
+所以 `ExampleMessage { from_user, text }`，注入时合成**一条**
+（`user: …\nassistant: …`）：逐条插会被别的注入点插到中间去，交替顺序就散了。
+
+### 重复频率按绝对条数数
+
+`every = 4` 表示第 4、8、12… 条各插一份，不是"从 depth 往后每 4 条"。
+后者改一下深度就会连带改重复次数，而用户改的是"插在哪"、不是"多常重复"。
+`every = 0` 是"只在 depth 插一次"（ST 的语义）。
+
+### 深度从对话数，系统提示不算
+
+`apply_annotations_at` 先算 `system_end`，`turns = history.len() - system_end`。
+数进去的话，用户改一次系统提示就会让作者注释往后挪一条——他改的是系统提示，
+不是深度。
+
+### AN / EM 位置跟着这两样走
+
+`Position::place(note)` 取代了 `anchor()`：
+
+- `AnTop` / `AnBottom` 用作者注释的锚点与**深度**（`ANTop` + `depth = 4` 表示
+  "从末尾数第 4 条之前"，不是"顶部"——ST 的 `position` 与 `depth` 是两个独立设置）。
+- 没有作者注释时退回系统提示之后：最接近的位置，界面上说清。
+- `ExampleTop` / `ExampleBottom` 都落到示例消息那一块（示例消息不拆）。
+
+用户导进来一条 `ANTop` 的条目，要的是"跟作者注释放一起"，不是"在系统提示后面
+再单独摆一条"。
+
+### 注入来源用 InstructionInjection
+
+世界书那条用 `WorldBook`（"这个世界的设定"），这两样用 `InstructionInjection`
+（"运行时指令"）。档位不碰这一类（白名单里），上下文面板按来源分得开。
+
+### 顺带修的真 bug：`POSITION_NAMES` 漏了五种
+
+D454 把 `Position` 从五种扩到十种，而导入时的白名单 `POSITION_NAMES` 只列了五种。
+结果：**含 `AN_TOP` / `EXAMPLE_*` / `OUTLET` 的文件整份导不进来**——
+不是"跳过那一条"，是整份拒绝。
+
+补全十种，并加 `position_names_cover_every_variant`：遍历枚举、逐个查表，
+再比条数。下次加变体漏了这张表会当场红。
+
+### 验证
+
+- core 967 条（+18：annotations 11 条、session 5 条、lorebook 2 条）
+- ffi 75 条（+3：annotations 解析）
+- storage 162 条；clippy `-D warnings` 干净（CI 的 clippy 比本地新，
+  `&format!` 那条 needless_borrow 是 CI 抓到的——本地版本不报）
+- **未实测**：Kotlin 侧的编辑界面（这一轮只到 core 与 FFI）
+- **未实测**：真 ST 文件里 `ANTop` + `depth` 的组合
+
+### 还没做的
+
+- 界面上编作者注释与示例消息（`ChatSettings` 有字段了，还没有页面）
+- `{{outlet::名字}}` 宏（D459 的未做项，仍没接）
