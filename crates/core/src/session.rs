@@ -5327,7 +5327,7 @@ mod tests {
                 MessageId::new(session, 10 + index),
                 Role::User,
                 SourceTag::History,
-                &format!("第{index}条"),
+                format!("第{index}条"),
                 2,
                 0,
                 LogicalClock::new(10 + index),
