@@ -40,6 +40,9 @@ internal object BackupImport {
     /** 等下一次冷启动换进去的那一份库。 */
     private const val PENDING_DB = "nmoi.db.restore-pending"
 
+    /** 换库时旧库先挪到这里；新库确认能开之后才删（见 [confirmRestoredDatabase]）。 */
+    private const val PREVIOUS_DB = "nmoi.db.restore-previous"
+
     /**
      * 冷启动时把待换的库换进去。返回一句给日志/界面用的话；没有待换的返回 null。
      *
@@ -50,18 +53,51 @@ internal object BackupImport {
         val pending = File(filesDir, PENDING_DB)
         if (!pending.isFile) return null
         val target = File(filesDir, "nmoi.db")
-        // 两个旁路文件必须一起删：它们属于旧的那一份库，留着会让新库读到旧页。
-        for (suffix in listOf("", "-wal", "-shm")) {
+        val previous = File(filesDir, PREVIOUS_DB)
+        // 顺序不能反：**先把旧库挪开，再把新库换上，最后才删旁路**。
+        //
+        // 反过来写（先删库再 rename）看起来更"干净"，但 rename 一旦失败——目标被占着、
+        // 权限不对——用户就没有库了，而他什么都没做错。
+        // 按这个顺序，任何一步失败都只会停在"旧库还在原处"或"旧库在 .restore-previous"。
+        //
+        // 旧库**不直接删**，先改名留着：导入的那一份可能是坏的（用户从别处捡来的包），
+        // 真坏了还能换回去。它在下一次确认新库能开之后才删（[confirmRestoredDatabase]）。
+        val hadOld = target.isFile
+        if (hadOld) {
+            runCatching { previous.delete() }
+            if (!runCatching { target.renameTo(previous) }.getOrDefault(false)) {
+                return "旧库挪不开（${target.absolutePath}），这次不换，下次启动再试"
+            }
+        }
+        val moved = runCatching { pending.renameTo(target) }.getOrDefault(false)
+        if (!moved) {
+            // 换不进去：把旧库放回原位，pending 留着下次再试——**不要**删它，
+            // 那是用户刚导入的那一份，删掉等于把导入悄悄取消。
+            if (hadOld) runCatching { previous.renameTo(target) }
+            return "导入的数据库换不进去（${target.absolutePath}），下次启动再试"
+        }
+        // 新库已经就位，旧库的两个旁路必须清掉：它们描述的是**另一份库**的页，
+        // 留着会让新库读到旧页。这一步失败也不要紧（SQLite 会按 header 判废），
+        // 所以不因为它把整次换库算失败。
+        for (suffix in listOf("-wal", "-shm")) {
             runCatching { File(filesDir, "nmoi.db$suffix").delete() }
         }
-        return if (pending.renameTo(target)) {
-            "已换入导入的数据库（${target.length()} 字节）"
-        } else {
-            // 换不动就把 pending 留着，下一次冷启动再试——**不要**把它删掉：
-            // 那是用户刚导入的那一份，删掉等于把导入悄悄取消。
-            "导入的数据库换不进去（${target.absolutePath}），下次启动再试"
-        }
+        return "已换入导入的数据库（${target.length()} 字节）" +
+            if (hadOld) "；旧库留在 ${previous.name}" else ""
     }
+
+    /**
+     * 新库确认能开之后，删掉留着的那份旧库。由 `MainActivity` 在开库闸放行之后调。
+     *
+     * 没放行（`Blocked` / `Failed`）就**不调**：那时候旧库是唯一能回去的那一份。
+     */
+    fun confirmRestoredDatabase(filesDir: File) {
+        runCatching { File(filesDir, PREVIOUS_DB).delete() }
+    }
+
+    /** 有一份旧库留着（上一次导入换库之后还没确认过）。 */
+    fun hasPreviousDatabase(context: Context): Boolean =
+        File(context.filesDir, PREVIOUS_DB).isFile
 
     /** 有没有等着换的库。界面据此说"重启后生效"。 */
     fun hasPendingDatabase(context: Context): Boolean =
@@ -196,6 +232,13 @@ internal object BackupImport {
                     pendingDb = true
                     bytes += file.length()
                     touched.add(kind)
+                    return@forEach
+                }
+                if (rel == "nmoi.db-wal" || rel == "nmoi.db-shm") {
+                    // 我们自己的包不含这两个（`filesOf(Chat)` 只有 `nmoi.db`，库走备份 API）。
+                    // 手改过的包里可能有——**绝不能写进正在用的库旁边**：
+                    // 那两个文件描述的是别的库的页，写下去等于当场把当前库搅坏。
+                    skipped += 1
                     return@forEach
                 }
                 val target = File(filesDir, rel)

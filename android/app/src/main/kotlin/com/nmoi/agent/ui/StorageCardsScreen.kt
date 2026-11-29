@@ -307,6 +307,7 @@ internal fun StorageCardsScreen(
                         },
                         onRestore = { importLauncher.launch(arrayOf("*/*")) },
                         pendingRestore = BackupImport.hasPendingDatabase(context),
+                        previousRestore = BackupImport.hasPreviousDatabase(context),
                     )
 
                     else -> Unit
@@ -378,6 +379,8 @@ private fun ChatCards(
     onRestore: () -> Unit,
     /** 有一份导入的库等着下次启动换进去。 */
     pendingRestore: Boolean,
+    /** 上一次导入换下来的旧库还留着（新库还没被确认能开）。 */
+    previousRestore: Boolean,
 ) {
     val rows = listOf(
         Triple("聊天数据库", "nmoi.db", bytes.getOrElse(0) { 0L }),
@@ -450,6 +453,17 @@ private fun ChatCards(
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
+            if (previousRestore) {
+                // 新库刚换进来、还没被确认能开时才会看到这一行：旧库还在盘上，
+                // 说清它在哪儿，用户想换回去的时候不用猜。
+                Text(
+                    text = "上一次导入之前的库还留着（nmoi.db.restore-previous）。" +
+                        "新库能正常打开之后会自动删掉。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
         }
     }
 }

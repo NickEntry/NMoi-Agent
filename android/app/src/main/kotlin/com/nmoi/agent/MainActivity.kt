@@ -249,6 +249,11 @@ class MainActivity : ComponentActivity() {
         CoroutineScope(Dispatchers.IO).launch {
             StorageGate.ensure(databaseFile)
             Start.mark("开库闸", gateStart)
+            // 导入换库之后，旧库先留在 `nmoi.db.restore-previous`（D471）。
+            // **只有闸放行才删**：新库打不开时（Blocked / Failed）那一份是唯一能回去的。
+            if (StorageGate.phase == StorageGate.Phase.Ready) {
+                BackupImport.confirmRestoredDatabase(filesDir)
+            }
         }
 
         setContent {

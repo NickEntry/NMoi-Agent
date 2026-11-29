@@ -6361,3 +6361,89 @@ blocked，`open()` 会悄悄走 forced——等于用户没点过继续却已经
   （要作者注释与示例消息这两个概念，是独立的一批）。
 - `{{outlet::名字}}` 宏（现在 `outlets()` 有了，但没接进提示词替换）。
 - 递归扫描（`recursiveScanning` / 三个 recursion 字段）。
+
+## D470 7z 读取器：只认三种编码器，不认就报错（2026-11-29）
+
+`nmoi_core::sevenz` 以前只有写。备份导入要解包，所以这一轮长出读的那一半
+（`crates/core/src/sevenz/read.rs`）。
+
+### 为什么自己写而不是引 crate
+
+`NMoi-Notes/constraints.md` 那条禁令（不用 Rust 的 zip 系 crate，要打包解包就自己写
+最小实现）对 7z 一样成立。而且这一版只需要**读我们写得出的那种包，外加 `7z` 默认那种包**，
+不需要一个完整的 7z 库。
+
+### 能解什么、不解什么
+
+能解：签名头 + 头 + `kEncodedHeader`（`7z` 默认压头）；Copy / LZMA / LZMA2；
+固实与非固实（一个 folder 多条子流）；空文件与目录。
+
+不解：多段滤镜（BCJ / BCJ2 / Delta / AES）、加密、文件名放外部流。
+**一个 folder 里叠两段以上直接拒绝**——猜错的表现是"解出来一堆乱码"，
+比报一句"不支持"糟得多。
+
+### 三个只在真 7z 包上才暴露的坑
+
+1. **`PackPos` 是相对签名头尾巴的偏移**，不是文件的第 0 字节。少加那 32 就在签名头里
+   读压缩流，LZMA2 报 `Corrupted input data`——看着像压缩器坏了，其实差的是 32 字节。
+2. **`SubStreamsInfo` 的 `Size` 只写前 n-1 条**，最后一条由 `folder 解开的大小 - 前面那些`
+   算出来（`7zIn.cpp` 的 `ReadSubStreamsInfo`）。按 n 条去读会多吃一个字节，
+   接着把后面的段标记读成数据，报的是"段 0x01 不认识"。
+3. **sink 只读一半时，剩下的也要过 CRC**。从 `Take` 直接丢进 `sink()` 的话，
+   这条的 CRC 永远是初值，"没读"被报成"CRC 不对"——两种错长得一样，原因完全不同。
+   这一条是 C ABI 冒烟抓到的（`nmoi_sevenz_read_json` 只找 `backup.json`，别的条目只读一半）。
+
+### 验收
+
+- `crates/core/tests/sevenz_external.rs`：真 `7z` 打四种包（默认 / `-ms=off` /
+  `-mhc=off` / `-mx=0`）+ 加密包必须被拒。
+- `scripts/check_sevenz_read.sh`：**反方向**验收——`7z` 写的包我们能开，逐字节一致，
+  空目录也在；名字带 `..` 的包必须被拒且不写出目标目录。
+  这一条进 CI：只验写等于只验一半。
+
+## D471 备份导入：库要等下一次冷启动才换（2026-11-29）
+
+`BackupImport` 以前只能读 `backup.json` 校验格式（D464 的未做项）。现在真能落盘。
+
+### 数据库不能就地覆盖
+
+库是 WAL 模式，`-wal` / `-shm` 还挂着。覆盖主文件之后那两个旁路文件描述的是**另一份库**
+的页——读出来是错乱数据，而界面上只表现为"会话乱了"。
+
+所以走两段：导入时把库落成 `nmoi.db.restore-pending`；下一次冷启动、
+**在任何读库之前**（`MainActivity.onCreate` 里紧挨着开库闸）由
+`applyPendingDatabase` 换进去：删主文件与两个旁路 → rename。
+
+换不动时把 pending 留着，下次再试——**不删**：那是用户刚导入的那一份，
+删掉等于把导入悄悄取消。
+
+### 其余文件就地覆盖，别的不删
+
+导入是"把这些东西带回来"，不是"把别的东西删掉"。要清空是另一件事（存储管理里那一页）。
+
+### 认不出的路径要点名
+
+包里多出来的东西进 `Report.unknown`（最多留 20 条），确认卡与结果话术里都写。
+静默跳过的话，"导入完了少了一个目录"没人知道是从哪儿少的。
+
+### 顺手修的真漏洞：`vault` 从来没被收过
+
+清单上写着「密钥 · 默认开」，`dirsOf` 里却没有 `vault`——用户勾着"密钥"导出，
+包里一个密钥都没有，换机之后才发现要重填。
+
+补上 `Kind.Vault -> listOf(File(root, "vault"))`，并加
+`android/app/src/test/.../BackupContentTest.kt` 钉住"路径 → 项"与"项 → 路径"两边对得上。
+那个测试在 CI 的 `gradle :app:testDebugUnitTest` 里跑——本机跑不动 gradle，也不该跑。
+
+### 验证
+
+- core 949 条 / storage 162 条 / ffi 72 条；clippy `-D warnings` 干净。
+- C ABI 冒烟 394 项（原 377，+17 条读包）。
+- **未实测**：真机上从 SAF 选一个几百 MB 的包、解到缓存时的耗时与空间；
+  导入之后冷启动换库那一段（要真机才有 `filesDir` 与 WAL 旁路）。
+
+### 还没做的
+
+- 导入不校验库本身（`integrity_check`）：解开就换。备份包里那份是 `BackupExport`
+  在副本上验过的，但用户可能拿一个手改过的包来。
+- `-mhc=off` 之外的头形态（多段编码头）没测。

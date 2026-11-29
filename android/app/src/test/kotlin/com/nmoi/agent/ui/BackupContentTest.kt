@@ -17,7 +17,7 @@ import org.junit.Test
 class BackupContentTest {
 
     @Test
-    fun 单文件按名字归项() {
+    fun `单文件按名字归项`() {
         assertEquals(BackupContent.Kind.Chat, BackupContent.kindOf("nmoi.db"))
         assertEquals(BackupContent.Kind.Chat, BackupContent.kindOf("nmoi.db-wal"))
         assertEquals(BackupContent.Kind.Chat, BackupContent.kindOf("nmoi.db-shm"))
@@ -26,7 +26,7 @@ class BackupContentTest {
     }
 
     @Test
-    fun 目录按第一段归项() {
+    fun `目录按第一段归项`() {
         assertEquals(BackupContent.Kind.Skills, BackupContent.kindOf("skills/foo/SKILL.md"))
         assertEquals(BackupContent.Kind.Vault, BackupContent.kindOf("vault/keys.json"))
         assertEquals(BackupContent.Kind.Voice, BackupContent.kindOf("voice/a.bin"))
@@ -40,7 +40,7 @@ class BackupContentTest {
 
     /** 会话目录里两件事共用一棵树，靠 `/tmp/` 分开。 */
     @Test
-    fun 会话的临时文件与附件分开() {
+    fun `会话的临时文件与附件分开`() {
         assertEquals(
             BackupContent.Kind.SessionFiles,
             BackupContent.kindOf("sessions/s1/images/a.png"),
@@ -53,7 +53,7 @@ class BackupContentTest {
 
     /** 认不出的不猜：导入时它会进 `unknown` 被点名，而不是悄悄落到某一项里。 */
     @Test
-    fun 认不出的返回空() {
+    fun `认不出的返回空`() {
         assertNull(BackupContent.kindOf("something-else.txt"))
         assertNull(BackupContent.kindOf(""))
         assertNull(BackupContent.kindOf("security.json"))
@@ -63,7 +63,7 @@ class BackupContentTest {
 
     /** 工作区路径的第一段就是它的名字（黑名单拿它比）。 */
     @Test
-    fun 工作区路径的第一段就是它的名字() {
+    fun `工作区路径的第一段就是它的名字`() {
         assertEquals("workspace", BackupContent.workspaceIdOf("workspace/a.txt"))
         assertEquals("w1", BackupContent.workspaceIdOf("workspaces/w1/a/b.txt"))
         assertNull(BackupContent.workspaceIdOf("skills/a.md"))
