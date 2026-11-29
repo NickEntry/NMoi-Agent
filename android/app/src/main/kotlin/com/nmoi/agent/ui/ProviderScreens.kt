@@ -735,7 +735,11 @@ internal fun ProviderEditScreen(
                             when {
                                 keyHint != null -> "已存：$keyHint。要换就在上面重填，留空不动它。"
                                 keyOnDisk -> "存过但解不开（换机或清了数据），要重填一次。"
-                                else -> "存在 vault/provider-<id>.bin，Keystore 加密，不进库、不进备份。"
+                                // 文案改了（D471）：`vault/` 现在**会**进备份（清单里那一项默认开）。
+                                // 但密文用本机 Keystore 里不可导出的主密钥加密，所以换机之后
+                                // 解不开——这件事必须在这里说，不然用户以为带过去就能用。
+                                else -> "存在 vault/provider-<id>.bin，Keystore 加密。" +
+                                    "会进备份，但只有这台机器解得开；换机之后要重填。"
                             },
                         )
                         // 「清空」（D465）：有些端点（本地 relay、免鉴权的自建服务）**没有密钥**。

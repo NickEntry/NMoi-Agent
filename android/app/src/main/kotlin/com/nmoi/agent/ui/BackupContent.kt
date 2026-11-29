@@ -90,7 +90,7 @@ internal object BackupContent {
         Vault(
             key = "vault",
             label = "密钥",
-            note = "供应商 API Key；不带的话换机要重新填",
+            note = "API Key 的密文；同一台设备恢复能直接用，换机会解不开、要重填",
             default = true,
         ),
         Voice(
