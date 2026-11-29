@@ -23,13 +23,36 @@ import java.io.File
  * 读库之前**由 [applyPendingDatabase] 换进去（删主文件与两个旁路 → rename）。
  * 换的时候还没有人打开库，那是最干净的一刻。
  *
- * # 其余文件就地覆盖
+ * # 两种方式（D474）
  *
- * 技能、世界书、草稿、会话附件、工作区那些不是"一个数据库"，按条目逐条写回
- * `filesDir`，同名覆盖、不同名保留。**保留**是有意的：导入是"把这些东西带回来"，
- * 不是"把别的东西删掉"。要清空是另一件事，那一页在存储管理里。
+ * - **合并**：按条目逐条写回，同名覆盖、不同名保留。导入是"把这些东西带回来"，
+ *   不是"把别的东西删掉"。
+ * - **完全覆盖**：先把选中的那几项**清空**，再把备份写上去。用户 2026-11-30 定的：
+ *   「完全覆盖的话，校验完成后会把选择项全清然后把备份加载上」。
+ *
+ * 覆盖只清**备份里真有**的项。备份里没有的项清掉等于"删了却什么都没换回来"，
+ * 那是纯损失——用户勾着十项、包里只有三项，清十项是灾难。
+ *
+ * 顺序也是死的：**先解包、再清空、最后写入**。解包放在最前，是因为它是唯一
+ * 会因文件损坏而失败的一步；失败时本机一个字节都还没动。反过来（先清再解）
+ * 一旦包是坏的，用户既没了本机数据、也没拿到备份。
  */
 internal object BackupImport {
+
+    /**
+     * 恢复方式（D474）。
+     *
+     * 两种都要有：合并适合"只补回几项"，完全覆盖适合"这台机器上的东西不要了，
+     * 整个换回备份那一刻的样子"。少一个，另一种就得靠用户手动去存储管理里清，
+     * 而那一步会连带清掉他没打算清的东西。
+     */
+    enum class Mode {
+        /** 同名覆盖，别的不删。 */
+        Merge,
+
+        /** 先清空备份里真有的那几项，再写入。 */
+        Overwrite,
+    }
 
     /** 包里那份说明文件的名字（与 [BackupExport.MANIFEST] 同一个）。 */
     private const val MANIFEST = BackupExport.MANIFEST
@@ -169,6 +192,7 @@ internal object BackupImport {
         context: Context,
         source: File,
         selection: BackupContent.Selection,
+        mode: Mode = Mode.Merge,
         onProgress: (String) -> Unit = {},
     ): Result<Report> = runCatching {
         if (!NativeBridge.loaded) error("原生层没加载")
@@ -190,6 +214,25 @@ internal object BackupImport {
                 if (!staging.isDirectory) error("建不出临时目录：${staging.absolutePath}")
                 extract(source, staging)
                 staging
+            }
+
+            // 覆盖模式：**解包成功之后**才清。清的是"备份里真有、而且这次勾了"的项。
+            //
+            // 两处都满足才清，少一个都是纯损失：
+            // - 没勾：用户没要它，凭什么删；
+            // - 备份里没有：删了就换不回来。
+            //
+            // 库不在这里删——它在 `pending` 上等着冷启动换（见文件头），
+            // 换的那一步自己会把旧的挪开。在这里删等于把正在用的库抽走。
+            var cleared = 0
+            if (mode == Mode.Overwrite) {
+                onProgress("正在清空选中的项…")
+                val targets = BackupContent.Kind.entries.filter {
+                    selection.has(it) && it in kinds && it != BackupContent.Kind.Chat
+                }
+                for (kind in targets) {
+                    cleared += clearKind(context, kind, selection)
+                }
             }
 
             onProgress("正在写回…")
@@ -253,6 +296,7 @@ internal object BackupImport {
                 kinds = touched,
                 files = written,
                 skipped = skipped,
+                cleared = cleared,
                 bytes = bytes,
                 databasePending = pendingDb,
                 unknown = unknown,
@@ -267,12 +311,68 @@ internal object BackupImport {
         val kinds: Set<BackupContent.Kind>,
         val files: Int,
         val skipped: Int,
+        /** 覆盖模式下清掉了多少个文件（合并模式恒为 0）。 */
+        val cleared: Int,
         val bytes: Long,
         /** 库落在 pending 上，要重启才生效。 */
         val databasePending: Boolean,
         /** 包里认不出的路径（最多留 20 条，够说明问题）。 */
         val unknown: List<String>,
     )
+
+    // ------------------------------------------------------------ 清空
+
+    /**
+     * 覆盖模式下清掉一项。返回删掉的文件数。
+     *
+     * 范围**只能**从 [BackupContent.dirsOf] / [BackupContent.filesOf] 来：
+     * 另写一份路径表就等于有了两套"这一项是什么"，而它们迟早对不上——
+     * 那一次对不上的表现是"覆盖恢复之后某个目录还在"，最难发现。
+     *
+     * 三处例外，都是"清的时候要更窄"：
+     * - **工作区**：黑名单里的不动（用户明确排除过）；
+     * - **会话附件 / 临时文件**：共用 `sessions/`，按 `/tmp/` 分开清——
+     *   只勾了附件却把临时文件也清了，等于多删了他没要求删的东西；
+     * - **聊天记录**：不在这里清（库在 `pending` 上等冷启动换，见文件头）。
+     */
+    private fun clearKind(
+        context: Context,
+        kind: BackupContent.Kind,
+        selection: BackupContent.Selection,
+    ): Int {
+        val filesDir = context.filesDir
+        var removed = 0
+        for (file in BackupContent.filesOf(context, kind)) {
+            if (file.isFile && file.delete()) removed += 1
+        }
+        for (dir in BackupContent.dirsOf(context, kind)) {
+            if (!dir.isDirectory) continue
+            dir.walkTopDown()
+                .filter { it.isFile }
+                .forEach { file ->
+                    val rel = file.absolutePath
+                        .removePrefix(filesDir.absolutePath)
+                        .trimStart('/')
+                    // 工作区黑名单：勾掉的那几个不动。
+                    if (kind == BackupContent.Kind.Workspace) {
+                        val id = BackupContent.workspaceIdOf(rel)
+                        if (id != null && id in selection.workspaceExclude) return@forEach
+                    }
+                    // 会话目录按 `/tmp/` 拆：附件与临时文件是两个开关。
+                    if (rel.startsWith("sessions/")) {
+                        val isTemp = rel.contains("/tmp/")
+                        val wanted = if (isTemp) {
+                            selection.has(BackupContent.Kind.SessionTemp)
+                        } else {
+                            selection.has(BackupContent.Kind.SessionFiles)
+                        }
+                        if (!wanted) return@forEach
+                    }
+                    if (file.delete()) removed += 1
+                }
+        }
+        return removed
+    }
 
     // ------------------------------------------------------------ 读包
 

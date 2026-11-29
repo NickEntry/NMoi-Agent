@@ -60,6 +60,9 @@ internal fun StorageCardsScreen(
     // 让用户在按下去之前看见"会写回什么、包里缺什么"。
     var pending by remember(kind) { mutableStateOf<Pair<File, BackupImport.Inspection>?>(null) }
     var restoring by remember(kind) { mutableStateOf(false) }
+    // 恢复方式（D474）：默认合并。覆盖会删东西，所以**不记上次的选择**——
+    // 每次打开都回到"不删任何东西"的那一档，用户要删得自己再选一次。
+    var restoreMode by remember(kind) { mutableStateOf(BackupImport.Mode.Merge) }
     /** 三项尺寸：缓存是 1 个，日志是 3 个，聊天记录是 3 个。按行号对上。 */
     var sizes by remember(kind) { mutableStateOf(List(3) { 0L }) }
 
@@ -163,7 +166,9 @@ internal fun StorageCardsScreen(
         BackupRestoreConfirm(
             inspection = inspection,
             selection = BackupContent.load(context),
+            mode = restoreMode,
             busy = restoring,
+            onMode = { if (!restoring) restoreMode = it },
             onCancel = {
                 if (!restoring) {
                     file.delete()
@@ -176,7 +181,12 @@ internal fun StorageCardsScreen(
                     val selection = BackupContent.load(context)
                     val result = withContext(Dispatchers.IO) {
                         runCatching {
-                            BackupImport.restore(context, file, selection) { step ->
+                            BackupImport.restore(
+                                context = context,
+                                source = file,
+                                selection = selection,
+                                mode = restoreMode,
+                            ) { step ->
                                 busy = step
                             }.getOrElse { error(it.message ?: "恢复失败") }
                         }
@@ -184,6 +194,8 @@ internal fun StorageCardsScreen(
                     restoring = false
                     busy = null
                     pending = null
+                    // 下一次打开回到"合并"：覆盖是一次性的决定，不该被记住。
+                    restoreMode = BackupImport.Mode.Merge
                     runCatching { file.delete() }
                     notice = result.fold(
                         onSuccess = { restoreNotice(it) },

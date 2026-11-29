@@ -1,5 +1,6 @@
 package com.nmoi.agent.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,7 +33,9 @@ import androidx.compose.ui.unit.dp
 internal fun BackupRestoreConfirm(
     inspection: BackupImport.Inspection,
     selection: BackupContent.Selection,
+    mode: BackupImport.Mode,
     busy: Boolean,
+    onMode: (BackupImport.Mode) -> Unit,
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -49,6 +52,48 @@ internal fun BackupRestoreConfirm(
                     text = "从这个备份恢复？",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
+                )
+                // 方式选择（D474）：两段式，一个动作只有一颗能按。
+                //
+                // 为什么不用 switch：这两个是"二选一的方式"，不是"开或关"。
+                // 用开关的话，"关"是什么意思没人说得清——是合并还是什么都不做？
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (item in BackupImport.Mode.entries) {
+                        val picked = item == mode
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (picked) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier
+                                .background(
+                                    color = if (picked) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHighest
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                )
+                                .clickable(enabled = !busy) { onMode(item) }
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = mode.note,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (mode == BackupImport.Mode.Overwrite) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(top = 6.dp),
                 )
                 Text(
                     text = "会写回 ${included.size} 项 · ${inspection.fileCount} 个文件 · " +
@@ -106,12 +151,14 @@ internal fun BackupRestoreConfirm(
                     )
                     Spacer(Modifier.size(8.dp))
                     Text(
-                        text = "恢复",
+                        // 按钮文案跟着方式变：按下去会删东西的时候，
+                        // 写"恢复"会让人以为它只是把东西放回来。
+                        text = if (mode == BackupImport.Mode.Overwrite) "清空并覆盖" else "恢复",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (busy) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                        } else {
-                            MaterialTheme.colorScheme.primary
+                        color = when {
+                            busy -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                            mode == BackupImport.Mode.Overwrite -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.primary
                         },
                         modifier = Modifier
                             .clickable(enabled = !busy, onClick = onConfirm)
@@ -123,6 +170,22 @@ internal fun BackupRestoreConfirm(
     }
 }
 
+/** 恢复方式在界面上的名字与一句说明（D474）。 */
+internal val BackupImport.Mode.label: String
+    get() = when (this) {
+        BackupImport.Mode.Merge -> "合并"
+        BackupImport.Mode.Overwrite -> "完全覆盖"
+    }
+
+internal val BackupImport.Mode.note: String
+    get() = when (this) {
+        BackupImport.Mode.Merge ->
+            "同名文件覆盖，备份里没有的不动。"
+        BackupImport.Mode.Overwrite ->
+            "先把这几项清空，再把备份写上去。备份里没有的项不动；" +
+                "聊天记录仍然是下次启动才换。"
+    }
+
 /**
  * 导入结果的收尾话术（D471）。
  *
@@ -132,6 +195,7 @@ internal fun BackupRestoreConfirm(
  */
 internal fun restoreNotice(report: BackupImport.Report): String {
     val parts = mutableListOf<String>()
+    if (report.cleared > 0) parts.add("先清掉 ${report.cleared} 个旧文件")
     parts.add("写回 ${report.files} 个文件 · ${formatBytes(report.bytes)}")
     if (report.skipped > 0) parts.add("跳过 ${report.skipped} 个（没勾或者包里认不出）")
     if (report.databasePending) parts.add("聊天记录下次启动生效")
