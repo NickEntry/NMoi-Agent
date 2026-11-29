@@ -69,7 +69,10 @@ internal fun LorebookScreen(context: Context, databasePath: String, onBack: () -
     var deleting by remember { mutableStateOf<DeleteTarget?>(null) }
     var creating by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<List<JSONObject>?>(null) }
-    var exportTarget by remember { mutableStateOf<JSONObject?>(null) }
+    // 导出（D464）：先选格式，再写文件。`exportPending` 是"这次要导哪几册"。
+    // 原来是直接写一份 JSON 出去，没有格式选择——用户拿到的永远是我们的形状，
+    // 拿去 ST 那边读不了。
+    var exportPending by remember { mutableStateOf<List<String>?>(null) }
     // 内置册的条目来自预设包（§10.1）：不复制数据，这一册是那份词条的视图。
     var presetReload by remember { mutableStateOf(0) }
     val presets by produceState(initialValue = emptyList<PresetView>(), presetReload) {
@@ -160,56 +163,125 @@ internal fun LorebookScreen(context: Context, databasePath: String, onBack: () -
         }
     }
 
-    val exportLauncher = rememberLauncherForActivityResult(
+    val books = LorebookStore.books(root)
+
+    /**
+     * 写一份文件到用户选的位置。
+     *
+     * 单个文件一个 launcher：SAF 的 `CreateDocument` 一次只给一个 `uri`，
+     * 多文件要连着调——所以这一层写成"给一个文件名、拿到 uri、写、回调"。
+     */
+    var pendingFile by remember { mutableStateOf<ExportFile?>(null) }
+    var pendingRest by remember { mutableStateOf<List<ExportFile>>(emptyList()) }
+    var writtenCount by remember { mutableStateOf(0) }
+
+    /**
+     * 取下一个待写的文件；没有就收尾。
+     *
+     * # 为什么要绕一层 `pendingLaunch`
+     *
+     * launcher 的回调里要调"取下一个"，而"取下一个"要调 launcher——两者互相引用。
+     * Kotlin 的局部函数只能引用**先声明**的东西，所以拿一个 `var` 中转：
+     * launcher 声明时它还是空的，等 launcher 建好之后再赋进去。
+     */
+    var pendingLaunch: ((String) -> Unit)? = null
+
+    fun nextExportFile() {
+        val next = pendingRest.firstOrNull()
+        if (next == null) {
+            val done = writtenCount
+            writtenCount = 0
+            notice = "已导出 $done 个文件"
+            return
+        }
+        pendingRest = pendingRest.drop(1)
+        pendingFile = next
+        pendingLaunch?.invoke(next.name)
+    }
+
+    val writeLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
-        val target = exportTarget
-        exportTarget = null
-        if (uri == null || target == null) {
-            notice = "已取消导出"
+        val file = pendingFile
+        pendingFile = null
+        if (uri == null || file == null) {
+            // 用户取消了一个：剩下的不再问，直接收尾。已经写成的那些留着。
+            val done = writtenCount
+            writtenCount = 0
+            pendingRest = emptyList()
+            notice = if (done == 0) "已取消导出" else "已导出 $done 个文件（后面的取消了）"
             return@rememberLauncherForActivityResult
         }
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     context.contentResolver.openOutputStream(uri)?.use { stream ->
-                        stream.write(target.toString(2).toByteArray(Charsets.UTF_8))
+                        stream.write(file.text.toByteArray(Charsets.UTF_8))
                     } ?: error("打不开目标文件")
                 }
             }
-            notice = result.fold(
-                onSuccess = { "已导出 ${target.toString(2).length} 字符" },
-                onFailure = { "导出失败：${it.message ?: it.javaClass.simpleName}" },
+            result.fold(
+                onSuccess = {
+                    writtenCount += 1
+                    nextExportFile()
+                },
+                onFailure = {
+                    val done = writtenCount
+                    writtenCount = 0
+                    pendingRest = emptyList()
+                    notice = "导出失败：${it.message}（已写成 $done 个）"
+                },
             )
         }
     }
 
-    val books = LorebookStore.books(root)
+    // launcher 建好之后把"怎么启动"接上：见 `pendingLaunch` 的说明。
+    pendingLaunch = { name -> writeLauncher.launch(name) }
 
-    fun exportBooks(ids: Set<String>) {
-        val rows = ArrayList<JSONObject>()
-        for (index in 0 until books.length()) {
-            val book = books.optJSONObject(index) ?: continue
-            if (book.optString("id") in ids) rows.add(JSONObject(book.toString()))
-        }
-        if (rows.isEmpty()) {
-            notice = "勾的那几册不在了"
+    /**
+     * 按格式导出一组册。
+     *
+     * 真正的转换在 core 里（`nmoi_lorebook_export_json`）：界面只管"给哪些册、要哪种格式"。
+     * 在 Kotlin 里再写一遍三种格式的映射，迟早与 core 那份分叉——
+     * 而那种分叉只在"导出去的文件别的应用读不了"时才暴露。
+     */
+    fun exportBooks(ids: Set<String>, format: String) {
+        val picked = ids.filter { !LorebookStore.isBuiltin(it) }
+        if (picked.isEmpty()) {
+            notice = "没有可导出的册（内置册不能导出）"
             return
         }
-        exportTarget = if (rows.size == 1) {
-            singleBookDocument(rows[0])
-        } else {
-            JSONObject()
-                .put("version", 1)
-                .put("type", "lorebook")
-                .put("books", JSONArray().also { array -> rows.forEach { array.put(it) } })
+        scope.launch {
+            val files = withContext(Dispatchers.IO) {
+                runCatching {
+                    NmoiFfi.lorebookExport(root.toString(), format, picked).getOrThrow()
+                }
+            }
+            files.fold(
+                onSuccess = { envelope ->
+                    val list = parseExportFiles(envelope)
+                    if (list.isEmpty()) {
+                        notice = "没有生成任何文件"
+                        return@fold
+                    }
+                    writtenCount = 0
+                    pendingRest = list.drop(1)
+                    pendingFile = list.first()
+                    pendingLaunch?.invoke(list.first().name)
+                },
+                onFailure = { notice = "导出失败：${it.message}" },
+            )
         }
-        val name = if (rows.size == 1) {
-            "${rows[0].optString("name").ifBlank { "lorebook" }}.json"
-        } else {
-            "世界书-${rows.size}册.json"
+    }
+
+    /** 现在库里已有的册 id：导入预览用它判"同 id"。 */
+    fun existingIds(root: JSONObject): Set<String> {
+        val rows = LorebookStore.books(root)
+        return buildSet {
+            for (index in 0 until rows.length()) {
+                rows.optJSONObject(index)?.optString("id")?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }
         }
-        exportLauncher.launch(name)
     }
 
     val pickableBooks = (0 until books.length()).mapNotNull { index ->
@@ -391,10 +463,7 @@ internal fun LorebookScreen(context: Context, databasePath: String, onBack: () -
                         commit { LorebookStore.addEntry(it, bookId) }
                         expanded = expanded + bookId
                     },
-                    onExport = {
-                        exportTarget = singleBookDocument(book)
-                        exportLauncher.launch("${book.optString("name").ifBlank { "lorebook" }}.json")
-                    },
+                    onExport = { exportPending = listOf(bookId) },
                     onDelete = { deleting = DeleteTarget(bookId, null) },
                     onEditEntry = { entryId -> editing = EditTarget(bookId, entryId) },
                     onToggleEntry = { entryId, on ->
@@ -451,7 +520,17 @@ internal fun LorebookScreen(context: Context, databasePath: String, onBack: () -
                     emptyLabel = if (bookPicked != null) "还没勾：长按一册开始" else "还没勾：点一条开始",
                 ) {
                     if (bookPicked != null) {
-                        BulkText(label = "导出", onClick = { exportBooks(bookPicked ?: emptySet<String>()) })
+                        BulkText(
+                            label = "导出",
+                            onClick = {
+                                val ids = bookPicked ?: emptySet<String>()
+                                if (ids.isEmpty()) {
+                                    notice = "还没勾：先选几册"
+                                } else {
+                                    exportPending = ids.toList()
+                                }
+                            },
+                        )
                         Spacer(Modifier.weight(1f))
                         BulkText(
                             label = "删除",
@@ -482,6 +561,20 @@ internal fun LorebookScreen(context: Context, databasePath: String, onBack: () -
                     }
                 }
             }
+        }
+
+        // 导出格式面板（D464）：先选格式再写文件。
+        exportPending?.let { ids ->
+            val names = ids.mapNotNull { id -> book(id)?.optString("name") }
+            LorebookExportSheet(
+                bookCount = ids.size,
+                bookNames = names,
+                onExport = { format ->
+                    exportPending = null
+                    exportBooks(ids.toSet(), format)
+                },
+                onDismiss = { exportPending = null },
+            )
         }
 
         val target = editing
@@ -774,20 +867,6 @@ private data class BulkDelete(
 
 private data class MoveTarget(val pick: EntryPick, val move: Boolean)
 
-/** 一册导出去用 kelivo 的单册形状：导回 kelivo 不会变样。 */
-private fun singleBookDocument(book: JSONObject): JSONObject = JSONObject()
-    .put("version", 1)
-    .put("type", "lorebook")
-    .put("data", JSONObject(book.toString()))
-
-private fun existingIds(root: JSONObject): Set<String> {
-    val books = LorebookStore.books(root)
-    val ids = LinkedHashSet<String>()
-    for (index in 0 until books.length()) {
-        books.optJSONObject(index)?.optString("id")?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
-    }
-    return ids
-}
 
 /**
  * 内置提示词册（§10.1）：条目来自 `assets/presets`，**不复制数据**。
@@ -1203,11 +1282,28 @@ private fun EntrySheet(
     var sticky by remember { mutableStateOf(entry.optInt("sticky", 0).toString()) }
     var cooldown by remember { mutableStateOf(entry.optInt("cooldown", 0).toString()) }
     var delay by remember { mutableStateOf(entry.optInt("delay", 0).toString()) }
+    // ---- ST 的第 2 批字段（D458 / D464）----
+    var outletName by remember { mutableStateOf(entry.optString("outletName")) }
+    var probability by remember { mutableStateOf(entry.optInt("probability", 100).toString()) }
+    var useProbability by remember { mutableStateOf(entry.optBoolean("useProbability", false)) }
+    var group by remember { mutableStateOf(entry.optString("group")) }
+    var groupOverride by remember { mutableStateOf(entry.optBoolean("groupOverride", false)) }
+    var groupWeight by remember { mutableStateOf(entry.optInt("groupWeight", 100).toString()) }
+    var useGroupScoring by remember { mutableStateOf(entry.optBoolean("useGroupScoring", false)) }
+    var ignoreBudget by remember { mutableStateOf(entry.optBoolean("ignoreBudget", false)) }
+    var filterNames by remember { mutableStateOf(LorebookStore.joinKeywords(entry, "characterFilterNames")) }
+    var filterTags by remember { mutableStateOf(LorebookStore.joinKeywords(entry, "characterFilterTags")) }
+    var filterExclude by remember { mutableStateOf(entry.optBoolean("characterFilterExclude", false)) }
+    var triggers by remember { mutableStateOf(LorebookStore.joinKeywords(entry, "triggers")) }
+    var selective by remember { mutableStateOf(entry.optBoolean("selective", true)) }
 
     val key = listOf(
         name, content, position, role, keywords, secondary, logic, wholeWords,
         useRegex, caseSensitive, constant, injectDepth, scanDepth, priority,
         sticky, cooldown, delay,
+        outletName, probability, useProbability, group, groupOverride, groupWeight,
+        useGroupScoring, ignoreBudget, filterNames, filterTags, filterExclude, triggers,
+        selective,
     )
     LaunchedEffect(key) {
         delay(100)
@@ -1229,7 +1325,21 @@ private fun EntrySheet(
                 .put("priority", priority.trim().toIntOrNull()?.coerceIn(0, 9999) ?: 0)
                 .put("sticky", sticky.trim().toIntOrNull()?.coerceIn(0, 99) ?: 0)
                 .put("cooldown", cooldown.trim().toIntOrNull()?.coerceIn(0, 99) ?: 0)
-                .put("delay", delay.trim().toIntOrNull()?.coerceIn(0, 99) ?: 0),
+                .put("delay", delay.trim().toIntOrNull()?.coerceIn(0, 99) ?: 0)
+                // ---- ST 的字段 ----
+                .put("outletName", outletName.trim())
+                .put("probability", probability.trim().toIntOrNull()?.coerceIn(0, 100) ?: 100)
+                .put("useProbability", useProbability)
+                .put("group", group.trim())
+                .put("groupOverride", groupOverride)
+                .put("groupWeight", groupWeight.trim().toIntOrNull()?.coerceIn(0, 9999) ?: 100)
+                .put("useGroupScoring", useGroupScoring)
+                .put("ignoreBudget", ignoreBudget)
+                .put("characterFilterNames", LorebookStore.splitKeywords(filterNames))
+                .put("characterFilterTags", LorebookStore.splitKeywords(filterTags))
+                .put("characterFilterExclude", filterExclude)
+                .put("triggers", LorebookStore.splitKeywords(triggers))
+                .put("selective", selective),
         )
     }
 
@@ -1253,8 +1363,27 @@ private fun EntrySheet(
 
             SheetLabel("位置")
             ChipRows(LorebookStore.POSITIONS, position) { position = it }
+            // 这一句是"不假装对上了"（D459）：这四种位置本应用还没有真实落点，
+            // 它们会插在系统提示之后。不写的话用户会以为自己选错了。
+            if (position.uppercase() in LorebookStore.POSITIONS_WITHOUT_PLACE) {
+                Hint(
+                    "本应用还没有「作者注释」与「示例消息」，这一条会插在系统提示之后。" +
+                        "位置的原值会原样保留，导出时带得回去。",
+                )
+            }
+            if (position.uppercase() == "OUTLET") {
+                Hint(
+                    "具名出口**不会自动注入**：要由提示词里的 {{outlet::名字}} 取。" +
+                        "本应用的变量语法是 <Name>，出口那一层还没接，所以现在它不会进请求。",
+                )
+            }
             SheetLabel("角色")
             ChipRows(LorebookStore.ROLES, role) { role = it }
+
+            if (LorebookStore.needsOutlet(position)) {
+                Spacer(Modifier.height(8.dp))
+                LoreField(outletName, { outletName = it }, "出口名（{{outlet::这个名字}}）")
+            }
 
             Spacer(Modifier.height(8.dp))
             LoreField(keywords, { keywords = it }, "关键词（逗号分隔；空 = 只有常驻时生效）")
@@ -1309,6 +1438,96 @@ private fun EntrySheet(
                 number = true,
             )
 
+            // ---- ST 的第 2 批字段（D458）----
+            //
+            // 分组标题用「ST 兼容」而不是"高级"：这些字段在 ST 里就是那个位置与那个名字，
+            // 用户拿一份 ST 文件过来要能对得上号。
+            Spacer(Modifier.height(10.dp))
+            SheetLabel("触发概率")
+            ToggleLine(
+                "启用概率",
+                "命中之后还要按百分比掷骰；同一轮里只掷一次",
+                useProbability,
+            ) { useProbability = it }
+            if (useProbability) {
+                Spacer(Modifier.height(6.dp))
+                LoreField(
+                    value = probability,
+                    onChange = { probability = it },
+                    placeholder = "概率 0–100（0 = 永不注入）",
+                    number = true,
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            SheetLabel("包含组")
+            LoreField(
+                group,
+                { group = it },
+                "组名（同一组命中多个时只留一个；空 = 不分组）",
+            )
+            if (group.isNotBlank()) {
+                ToggleLine(
+                    "按顺序优先",
+                    "组里取 priority 最大的那个，而不是按权重随机",
+                    groupOverride,
+                ) { groupOverride = it }
+                ToggleLine(
+                    "按命中数选优",
+                    "组里先只留命中关键词最多的那些，再在剩下的里选",
+                    useGroupScoring,
+                ) { useGroupScoring = it }
+                if (!groupOverride) {
+                    Spacer(Modifier.height(6.dp))
+                    LoreField(
+                        value = groupWeight,
+                        onChange = { groupWeight = it },
+                        placeholder = "组内权重（默认 100）",
+                        number = true,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            SheetLabel("角色过滤")
+            LoreField(
+                filterNames,
+                { filterNames = it },
+                "只对这些角色名生效（逗号分隔；空 = 不限）",
+            )
+            Spacer(Modifier.height(6.dp))
+            LoreField(
+                filterTags,
+                { filterTags = it },
+                "只对这些角色标签生效（逗号分隔；空 = 不限）",
+            )
+            ToggleLine(
+                "反过来",
+                "填的那几个**不**生效，其余都生效",
+                filterExclude,
+            ) { filterExclude = it }
+
+            Spacer(Modifier.height(10.dp))
+            SheetLabel("生成类型")
+            LoreField(
+                triggers,
+                { triggers = it },
+                "只在哪些类型下生效：normal / continue / impersonate / swipe / regenerate / quiet（空 = 全部）",
+            )
+
+            Spacer(Modifier.height(10.dp))
+            ToggleLine(
+                "预算不够也进",
+                "世界书预算耗尽时，这一条仍然注入",
+                ignoreBudget,
+            ) { ignoreBudget = it }
+            ToggleLine(
+                "次级关键词这一关开着",
+                "关掉之后次级关键词留着但不用（ST 的 selective）",
+                selective,
+            ) { selective = it }
+
+            Spacer(Modifier.height(10.dp))
             ToggleLine(
                 "整词匹配",
                 "关键词要整词命中；中文没有词边界，勾了对中文等于匹配不到",
@@ -1510,6 +1729,22 @@ private fun BodySheet(
             }
         }
     }
+}
+
+/**
+ * 面板里的一句说明。
+ *
+ * 与 `ProviderScreens` 里那个同名件不是一个东西（那个是文件私有）：
+ * 这里要的是"这一条为什么这么写"，跟在某个控件下面。
+ */
+@Composable
+private fun Hint(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 2.dp),
+    )
 }
 
 @Composable

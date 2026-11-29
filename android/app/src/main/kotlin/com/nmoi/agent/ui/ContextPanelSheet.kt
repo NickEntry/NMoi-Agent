@@ -20,9 +20,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,26 +56,13 @@ import org.json.JSONObject
  */
 @Composable
 internal fun ContextPanelSheet(
-    databasePath: String,
-    sessionId: String,
+    /** 这一份数属于谁（见 [ContextMeter.key]）：会话 + 模型 + 窗口。 */
+    meterKey: String,
     provider: ProviderEntry?,
     modelId: String,
     /** 这一轮会发出去的图（其他模态）：只数张数，字节不进这一页。 */
     imageCount: Int,
     imageLimit: Int,
-    /** 当前上下文窗口（token）。0 = 不知道，那一行「剩余空间」就不出。 */
-    window: Long,
-    /** 输入框里现在打的字：它就是「草稿」那一行。 */
-    draft: String,
-    /**
-     * 这一轮生效的世界书（**已经按助手勾选筛过**，不含内置册）。
-     *
-     * 传整册 JSON 而不是数：哪几条生效要按关键词/常驻现算，而匹配用 core 的
-     * `lorebook::plan`——界面这边没有同一份实现。
-     */
-    lorebookJson: String,
-    /** 这一轮要进上下文的技能块（只有 name + description）。 */
-    skillsBlock: String,
     onCompress: () -> Unit,
     onOpenImages: () -> Unit,
     onClearContext: () -> Unit,
@@ -90,69 +74,17 @@ internal fun ContextPanelSheet(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
 
-    var rows by remember { mutableStateOf<List<ContextRow>>(emptyList()) }
-    var total by remember { mutableStateOf(0L) }
-    var remaining by remember { mutableStateOf<Long?>(null) }
-    var level by remember { mutableStateOf("l0") }
-    var loading by remember { mutableStateOf(true) }
-    var failure by remember { mutableStateOf<String?>(null) }
+    // 数字**只从这一处读**（D453）：算在 [ContextMeter]，面板与顶栏看同一份。
+    // 以前这里自己跑一趟 FFI，于是"顶栏 0%、面板 12.4k"——两个数都对，也都不是当下这个。
+    val usage = ContextMeter.read(meterKey)
+    val computing = ContextMeter.computing(meterKey)
+    val problem = ContextMeter.problem(meterKey)
     var autoCompress by remember { mutableStateOf(AppSettings.autoCompress(context)) }
 
-    /**
-     * 重算的周期（D447）。
-     *
-     * 用户要的是"除了会话之外的那几行实时判断并计算"。全量重算要读盘（世界书文件、
-     * 技能目录）+ 走一次 FFI，几百毫秒到一秒。所以：
-     *
-     * - **草稿**：只受输入框影响，单独一条路，`draft` 变了就重算（不碰盘）。
-     * - **其余几行**：2.5 秒一次，且**只在这张面板开着的时候**跑
-     *   （`LaunchedEffect` 跟着组合走，面板关掉就停）。
-     *
-     * 为什么不做到"每次改动立刻算"：世界书与技能块要读盘，而它们的输入（勾选）
-     * 不会一秒变十次。2.5 秒是"用户改完能看见"与"别把 IO 打满"之间的取舍。
-     */
-    val tick = remember { mutableStateOf(0) }
-    LaunchedEffect(sessionId) {
-        while (true) {
-            kotlinx.coroutines.delay(2_500)
-            tick.value += 1
-        }
-    }
-
-    LaunchedEffect(sessionId, tick.value, draft) {
-        loading = rows.isEmpty()
-        val result = withContext(Dispatchers.IO) {
-            runCatching {
-                val extra = buildExtra(
-                    context = context,
-                    draft = draft,
-                    imageCount = imageCount,
-                    window = window,
-                    lorebookJson = lorebookJson,
-                    skillsBlock = skillsBlock,
-                )
-                withStorageHandle(databasePath) { handle ->
-                    NmoiFfi.contextBreakdown(handle, sessionId, extra)
-                }.getOrThrow()
-            }
-        }
-        result.fold(
-            onSuccess = { envelope ->
-                rows = parseRows(envelope)
-                total = envelope.optLong("total", 0L)
-                remaining = if (envelope.isNull("remaining")) {
-                    null
-                } else {
-                    envelope.optLong("remaining", 0L)
-                }
-                level = envelope.optString("level", "l0")
-                failure = null
-            },
-            onFailure = { failure = "算不出来：${it.message}" },
-        )
-        loading = false
-        PageReady.notifyReadyAfterFrame()
-    }
+    val rows = usage?.rows.orEmpty()
+    val total = usage?.total ?: 0L
+    val level = usage?.level ?: "l0"
+    val remaining = usage?.remaining
 
     SheetFrame(title = "上下文管理", onDismiss = onDismiss) {
         Column(
@@ -163,11 +95,26 @@ internal fun ContextPanelSheet(
                 .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
         ) {
             // ---- 顶部总数 + 分段条 ----
+            //
+            // 没算完就写「计算中」，不摆一个 0 或者上一秒的数（用户 2026-11-29）。
+            // 一个看起来像结果的 0，比一句"还在算"更容易被当真。
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
-                    text = if (loading) "—" else formatTokens(total),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    text = if (usage == null) {
+                        if (problem != null) "—" else "计算中"
+                    } else {
+                        formatTokens(total)
+                    },
+                    style = if (usage == null) {
+                        MaterialTheme.typography.titleMedium
+                    } else {
+                        MaterialTheme.typography.headlineSmall
+                    },
+                    color = if (usage == null) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
                 )
                 Spacer(Modifier.weight(1f))
                 Text(
@@ -200,12 +147,28 @@ internal fun ContextPanelSheet(
             SegmentBar(rows = rows, total = total)
             Spacer(Modifier.height(12.dp))
 
-            // ---- 八行图例 ----
-            if (failure != null) {
+            // ---- 九行图例 ----
+            //
+            // 三态：没数（计算中 / 算不出来）、有数。刷新中**照旧摆旧数**——
+            // 那两秒里盘上什么也没变，把字擦掉只是闪一下。
+            if (usage == null) {
                 Text(
-                    text = failure.orEmpty(),
+                    text = if (problem != null) "算不出来：$problem" else "计算中…",
                     style = MaterialTheme.typography.bodySmall,
+                    color = if (problem != null) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+            } else if (problem != null && !computing) {
+                // 算过、也有一份数，只是这一次没算成：把原因写出来，别装作没发生。
+                Text(
+                    text = "这次没算成：$problem（上面是上一次的结果）",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(bottom = 6.dp),
                 )
             }
             for (row in rows) {
@@ -375,7 +338,7 @@ private fun colorOf(key: String): Color = when (key) {
     else -> Color(0xFF9AA0A6)
 }
 
-private fun parseRows(envelope: JSONObject): List<ContextRow> {
+internal fun parseContextRows(envelope: JSONObject): List<ContextRow> {
     val array = envelope.optJSONArray("rows") ?: return emptyList()
     return buildList {
         for (index in 0 until array.length()) {
@@ -399,16 +362,22 @@ private fun parseRows(envelope: JSONObject): List<ContextRow> {
  * 递原文而不是数：core 那边用同一个估算器算，面板上八行才是同一口径。
  * 界面自己估一遍的话，"系统提示词 3.9k"与"历史 382.1k"会来自两套算法。
  */
-private fun buildExtra(
+internal fun buildExtra(
     context: android.content.Context,
     draft: String,
     imageCount: Int,
     window: Long,
     lorebookJson: String,
     skillsBlock: String,
+    /**
+     * 这个助手自己的系统提示词。三层拼法必须与真正发请求那一处一致
+     * （`TurnRepository`：全局 → 助手 → 技能块，而技能块单独占一行）。
+     * 不传的话「系统提示词」这一行只算全局那段——用户设了助手提示词就会少算。
+     */
+    assistantSystem: String? = null,
 ): JSONObject {
     val doc = JSONObject()
-    val system = PromptVars.compose(null, AppSettings.globalSystem(context), null)
+    val system = PromptVars.compose(null, AppSettings.globalSystem(context), assistantSystem)
     system?.let { doc.put("system_prompt_text", it) }
     if (draft.isNotBlank()) doc.put("draft_text", draft)
     // 世界书与技能块：**递原文**，让 core 用同一个估算器算（D444）。

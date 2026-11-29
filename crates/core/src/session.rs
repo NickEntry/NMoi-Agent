@@ -961,13 +961,28 @@ fn repaint(
 ///
 /// 注入的消息带 `SourceTag::WorldBook`：档位不碰它（`routable` 白名单），
 /// 压缩那边也认得出它是设定、不是对话。
+#[cfg(test)]
 fn apply_lorebook(
     history: &mut Vec<Message>,
     book: &crate::lorebook::LorebookData,
     session: SessionId,
     now: i64,
 ) {
-    use crate::lorebook::{HistoryLine, Position};
+    apply_lorebook_at(history, book, session, now, 0);
+}
+
+/// 带**轮次种子**的那一版（D458）。
+///
+/// `turn_seed` 决定概率掷骰的结果：同一轮里算多少次都一样，换一轮才重新抽。
+/// 传 0（老调用点）等于"每轮都抽到同一个结果"——与以前的固定行为一致。
+fn apply_lorebook_at(
+    history: &mut Vec<Message>,
+    book: &crate::lorebook::LorebookData,
+    session: SessionId,
+    now: i64,
+    turn_seed: u64,
+) {
+    use crate::lorebook::{Anchor, HistoryLine, PlanContext};
     if !book.enabled || book.entries.is_empty() {
         return;
     }
@@ -979,7 +994,13 @@ fn apply_lorebook(
         .zip(texts.iter())
         .map(|(message, text)| HistoryLine::new(message.role, text))
         .collect();
-    let injections = crate::lorebook::plan(book, &lines);
+    let context = PlanContext {
+        turn_seed,
+        budget: book.token_budget as usize,
+        estimate: Some(&|text: &str| estimate_tokens(text) as usize),
+        ..PlanContext::default()
+    };
+    let injections = crate::lorebook::plan_with(book, &lines, &context);
     if injections.is_empty() {
         return;
     }
@@ -990,15 +1011,15 @@ fn apply_lorebook(
         .count();
     let mut placed: Vec<(usize, Message)> = Vec::with_capacity(injections.len());
     for injection in injections {
-        let at = match injection.position {
-            Position::BeforeSystemPrompt => 0,
-            Position::AfterSystemPrompt => system_end,
-            Position::TopOfChat => system_end,
-            Position::AtDepth => history
+        // 锚点由 `Position::anchor()` 一处决定（D459）：这里不再各写一份 match。
+        let at = match injection.position.anchor() {
+            Anchor::First => 0,
+            Anchor::AfterSystem => system_end,
+            Anchor::FromEnd => history
                 .len()
                 .saturating_sub(injection.depth.unwrap_or(0))
                 .max(system_end),
-            Position::BottomOfChat => history.len(),
+            Anchor::Last => history.len(),
         };
         let role = injection.role.as_role();
         let mut message = Message::text(
@@ -1374,7 +1395,9 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
     // 世界书（D279）：按关键词激活、按位置插进去。放在档位之前——
     // 插进来的那几条 `SourceTag::WorldBook` 不在档位的白名单里，不会被降级。
     if let Some(book) = config.lorebook {
-        apply_lorebook(&mut history, book, session, now);
+        // 种子用 `next_seq`（这一轮的序号）：同一轮里重算多次结果一致，
+        // 下一轮才换一次。`probability` 靠它才有"每轮抽一次"的语义（D458）。
+        apply_lorebook_at(&mut history, book, session, now, next_seq + 1);
     }
 
     // 档位（D275）：历史里的大块工具结果按 F2–F4 换形态，原文进归档。
@@ -1698,7 +1721,9 @@ pub fn regenerate_turn<T: Transport, S: HistoryStore>(
     // 重试也要带图：用户重试的往往正是"这张图它没看懂"那一轮。
     // 世界书（D279）：重试也注入，不然"重试一次"设定就没了。
     if let Some(book) = config.lorebook {
-        apply_lorebook(&mut history, book, session, now);
+        // 重试是**另一次抽签**：种子用 `now`（重试发生的时刻），
+        // 这样"再试一次"真的可能抽到另一条——那正是 probability 的用处。
+        apply_lorebook_at(&mut history, book, session, now, now as u64);
     }
 
     // 档位（D275）：重试也走同一套——不然"重试一次"就把省下的 token 全补回来了。

@@ -73,17 +73,40 @@ internal fun StorageCardsScreen(
         PageReady.notifyReadyAfterFrame()
     }
 
-    // 备份：聊天记录那一页唯一的动作（D424 提速之后才放上来）。
+    // 备份（D464）：按「备份与导入内容」那一页的选择打包，不再只备份数据库。
+    //
+    // 名字用 `.7z`：现在是一个包含数据库与其余文件的包，不再是单个 `.db`。
+    // 扩展名同时是给系统文件选择器的提示——用户看到 `.7z` 就知道这不是能直接打开的库。
     val backupLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream"),
+        ActivityResultContracts.CreateDocument("application/x-7z-compressed"),
     ) { uri ->
         if (uri == null) {
             busy = null
             return@rememberLauncherForActivityResult
         }
         scope.launch {
+            val selection = BackupContent.load(context)
             busy = "正在备份…"
-            val result = withContext(Dispatchers.IO) { StorageExport.backupTo(context, uri) }
+            val temp = File(context.cacheDir, "nmoi-backup-${System.currentTimeMillis()}.7z")
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val report = BackupExport.run(
+                        context = context,
+                        dest = temp,
+                        selection = selection,
+                    ) {
+                        // 进度写进 `busy`：这三步各自要几秒，不给字就像卡住了。
+                        busy = it
+                    }.getOrElse { error(it.message ?: "备份失败") }
+                    val out = context.contentResolver.openOutputStream(uri)
+                        ?: error("打不开目标文件")
+                    out.use { stream -> temp.inputStream().use { it.copyTo(stream) } }
+                    "已备份 ${report.kinds} 项 · ${report.entries} 个文件 · " +
+                        formatBytes(report.bytes) + "（数据库已校验）"
+                }.also {
+                    if (temp.exists()) temp.delete()
+                }
+            }
             busy = null
             notice = result.fold(
                 onSuccess = { it },
@@ -194,10 +217,11 @@ internal fun StorageCardsScreen(
 
                     StorageKind.Chat -> ChatCards(
                         bytes = sizes,
-                        busy = busy != null,
+                        busy = busy,
+                        // 唯一的启动点：`ChatCards` 只管举手，不自己开文件选择器。
+                        // 两处都 launch 的话，点一下会弹两次。
                         onBackup = {
-                            busy = "准备备份…"
-                            backupLauncher.launch(StorageExport.suggestedBackupName())
+                            backupLauncher.launch(BackupExport.suggestedName())
                         },
                     )
 
@@ -264,7 +288,8 @@ private fun OtherCards() {
 @Composable
 private fun ChatCards(
     bytes: List<Long>,
-    busy: Boolean,
+    /** 非空 = 正在做，里面是"正在做什么"。按钮文案直接用它。 */
+    busy: String?,
     onBackup: () -> Unit,
 ) {
     val rows = listOf(
@@ -287,20 +312,20 @@ private fun ChatCards(
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                text = "备份",
+                text = busy ?: "备份",
                 style = MaterialTheme.typography.labelLarge,
-                color = if (busy) {
+                color = if (busy != null) {
                     MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                 } else {
                     MaterialTheme.colorScheme.primary
                 },
                 modifier = Modifier
-                    .clickable(enabled = !busy) { onBackup() }
+                    .clickable(enabled = busy == null) { onBackup() }
                     .padding(vertical = 4.dp),
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "删了就没有聊天记录了；要清会话请去侧边栏长按。",
+                text = "按「备份与导入内容」里勾的那几项打包；要清会话请去侧边栏长按。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

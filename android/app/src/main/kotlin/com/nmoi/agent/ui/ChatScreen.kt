@@ -458,15 +458,6 @@ internal fun ChatScreen(
         }
     }
     var compressOpen by remember { mutableStateOf(false) }
-    /**
-     * 面板要递进去的世界书 JSON 与技能块（D445）。
-     *
-     * **打开面板时现读一次**：这两样会随勾选与输入变，而它们各自要读盘
-     * （世界书文件、技能目录），放在每次重组里读就是每秒几十次 IO。
-     * 面板一开就是"此刻的账"，之后改勾选要重开面板才刷新——这比"数字在眼前跳"好。
-     */
-    var panelLorebook by remember { mutableStateOf("") }
-    var panelSkills by remember { mutableStateOf("") }
     /** 真正跑压缩那一层（D443）：面板里按「上下文压缩」才进来。 */
     var compressSheet by remember { mutableStateOf(false) }
     var suggestions by remember(sessionId) { mutableStateOf(listOf<String>()) }
@@ -715,6 +706,12 @@ internal fun ChatScreen(
         }
     }
 
+    // 开库闸放行之后重读一次（D452）：闸拦着的时候这一页读失败过，
+    // 不重读就停在"读不出消息"上，而用户已经点过继续了。
+    LaunchedEffect(StorageGate.epoch) {
+        if (StorageGate.epoch > 0) reloadKey += 1
+    }
+
     // 上下文图片清单（D248）：会话变了、或者这一轮收尾重读之后现问一次。
     // 不在界面里自己维护这份清单——`View-Image` 是 native 那边加的，界面数一遍必然对不上。
     LaunchedEffect(sessionId, reloadKey) {
@@ -837,31 +834,106 @@ internal fun ChatScreen(
         }
     }
 
-    // 上下文占用：**和压缩判据同一个数字**（`TurnRepository` 把窗口交给 core 算绝对线）。
-    // 窗口没填就不显示——显示一个猜出来的百分比比不显示更糟。
+    // 上下文占用（D453）：**一份数，三个地方读**——顶栏、面板、以后的浮窗。
     //
-    // 放在 `allMessages` 之后：它要用这个列表。写在前面会引用到还没声明的变量。
-    val contextPercent = remember(allMessages, snapshot, assistant, choices) {
-        // 和压缩判据同一份分母：模型没填窗口就按应用设置里的默认值算。
-        val window = choices
-            .firstOrNull { it.first.id == assistant.providerId && it.second.id == assistant.modelId }
-            ?.second?.contextWindow
-            ?: AppSettings.defaultContextWindow(context)
-        if (window <= 0) {
-            null
-        } else {
-            // **窗口里的量**，不是全量（D326）：压过之后线上那些不再进请求，
-            // 拿全量算会一直停在 98%——那既不是真占用，也会让自动压缩反复触发。
-            val page = snapshot?.page
-            val used = if (page == null) {
-                allMessages.sumOf { it.tokens }
-            } else {
-                page.units.filter { !it.compacted }
-                    .sumOf { unit -> unit.messages.sumOf { it.tokens } } + page.summaryTokens
-            }
-            ((used * 100.0) / window).toInt()
-        }
+    // 以前这里是"这一页消息的 tokens 之和 ÷ 窗口"，面板里是另一趟 FFI 现算，
+    // 于是新会话顶栏 0%、面板 12.4k（用户 2026-11-29 报的）。
+    // 现在只有 `ContextMeter` 那一处算，这里只负责**什么时候**让它算。
+    //
+    // 分母与压缩判据同一份：模型没填窗口就按应用设置里的默认值。
+    val meterWindow = remember(assistant, choices) {
+        (
+            choices
+                .firstOrNull { it.first.id == assistant.providerId && it.second.id == assistant.modelId }
+                ?.second?.contextWindow
+                ?: AppSettings.defaultContextWindow(context)
+            ).toLong()
     }
+    val meterKey = ContextMeter.key(sessionId, assistant.providerId, assistant.modelId, meterWindow)
+    // 只留当前这一份（D462）：切会话、换模型都会生新 key，旧的留着只会越堆越多。
+    SideEffect { ContextMeter.keep(meterKey) }
+    // 新会话（`sessionId == null`）也算：系统提示词 / 工具 / 世界书 / 技能 / 草稿都在窗口里，
+    // 那不是 0。用户 2026-11-29：「新会话也应该有这个预估」。
+    var meterTick by remember(meterKey) { mutableStateOf(0) }
+    /**
+     * 输入指纹（D461）：这几样变了才值得重算。
+     *
+     * 以前是"每 3 秒无条件重算"，那在新会话里是纯浪费——历史 0 条、草稿没变、
+     * 世界书没变，算出来每次都一样，但每 3 秒还是读一遍盘 + 走一次 FFI。
+     * 用户停在新会话页不动，手机就一直在温着耗电。
+     *
+     * 指纹里放的都是**会让那九行数字变的东西**：
+     * - `sessionId` / 模型 / 窗口：换一个就是另一份账（`meterKey` 已经含了，这里不重复）
+     * - `draft` 长度：草稿那一行
+     * - 附件数：附件那一行
+     * - 世界书 / 技能：那两行（它们要读盘，所以只在勾选变了时读）
+     * - `reloadKey`：一轮结束、压缩、清空之后要重算
+     * - `meterTick`：面板打开时手动催一次
+     */
+    val meterStamp = remember(meterKey, draft.length, pendingImages.size, pendingFiles.size, reloadKey, meterTick, assistant.lorebooks, assistant.system) {
+        listOf(
+            meterKey,
+            draft.length.toString(),
+            pendingImages.size.toString(),
+            pendingFiles.size.toString(),
+            reloadKey.toString(),
+            meterTick.toString(),
+            assistant.lorebooks.joinToString(","),
+            assistant.system.hashCode().toString(),
+        ).joinToString("|")
+    }
+    LaunchedEffect(meterStamp) {
+        // 防抖：打字时每一拍都算一次是白烧 CPU，400ms 之后停下来再算。
+        delay(400)
+        val extra = withContext(Dispatchers.IO) {
+            runCatching {
+                val books = assistant.lorebooks
+                val lorebook = LorebookStore.text(context).let { text ->
+                    if (text.isBlank()) {
+                        ""
+                    } else {
+                        LorebookStore.filterBy(LorebookStore.parse(text), books).toString()
+                    }
+                }
+                val root = java.io.File(context.filesDir, "skills")
+                val skills = if (!root.isDirectory) {
+                    ""
+                } else {
+                    val useAll = ToolingRepository.skillsUseAll(context)
+                    val picked = ToolingRepository.skillsPicked(context).toList()
+                    if (!useAll && picked.isEmpty()) {
+                        ""
+                    } else {
+                        NmoiFfi.skillsBlock(root.absolutePath, useAll, picked)
+                            .getOrNull()?.optString("text").orEmpty()
+                    }
+                }
+                buildExtra(
+                    context = context,
+                    draft = draft,
+                    imageCount = pendingImages.size,
+                    window = meterWindow,
+                    lorebookJson = lorebook,
+                    skillsBlock = skills,
+                    assistantSystem = assistant.system,
+                )
+            }.getOrDefault(JSONObject())
+        }
+        // 指纹相同就什么都不做（`ask` 自己判）。
+        ContextMeter.ask(
+            key = meterKey,
+            stamp = meterStamp,
+            databasePath = databasePath,
+            sessionId = sessionId,
+            extra = extra,
+            window = meterWindow,
+        )
+    }
+    val meterUsage = ContextMeter.read(meterKey)
+    // 判据还是那个百分比（用户看到 56%、线画在 55%，压缩就是他预期的），
+    // 只是数从 `ContextMeter` 来。没算完时是 null——那时**不触发**自动压缩，
+    // 也不在顶栏写 0（写 0 等于说"窗口是空的"）。
+    val contextPercent = meterUsage?.percent
 
     // 自动命名（D306）：**第一轮正常结束之后**，标题还是默认值时才起。
     //
@@ -1760,7 +1832,14 @@ internal fun ChatScreen(
                 missingHint?.let { hint ->
                     MissingFileHint(text = hint, onDone = { missingHint = null })
                 }
-                ModelBar(label = modelLabel, percent = contextPercent, onClick = { modelSheet = true })
+                // 顶栏这一格也读 `ContextMeter`（D453）：没算完写「计算中」，
+                // 不写 0——0 会被当成"窗口是空的"，而真实情况往往是"还没算"。
+                ModelBar(
+                    label = modelLabel,
+                    percentText = ContextMeter.label(meterKey),
+                    percent = contextPercent,
+                    onClick = { modelSheet = true },
+                )
             }
 
             Box(
@@ -1887,6 +1966,21 @@ internal fun ChatScreen(
                             shareOpen = true
                         },
                         onOpenCompacted = { showCompacted = true },
+                        onRemoveDivider = { id ->
+                            scope.launch {
+                                ChatRepository.deleteDivider(databasePath, id).fold(
+                                    onSuccess = { deleted ->
+                                        notice = if (deleted) {
+                                            "已删掉这条分界线：线上那些重新进请求"
+                                        } else {
+                                            "这条线已经不在了"
+                                        }
+                                        reloadKey += 1
+                                    },
+                                    onFailure = { notice = "没删成：${it.message}" },
+                                )
+                            }
+                        },
                         onRemoveCompacted = {
                             // 删线 = 还原：线上那些重新进请求（D324 的判据没变）。
                             val divider = snapshot?.page?.dividerId
@@ -2033,36 +2127,15 @@ internal fun ChatScreen(
                 lorebookValue = lorebookCount(bookOptions, assistant?.lorebooks.orEmpty()),
                 // 「＋」里那一行叫**上下文管理**（D443）：点开是面板，不是直接压缩。
                 // 有会话才出现（没有会话时它没有任何东西可管）。
-                compressLabel = if (sessionId != null) {
-                    contextPercent?.let { "$it%" } ?: "—"
-                } else {
-                    null
-                },
+                // 新会话也出数（D453）：窗口里已经有系统提示词、工具、世界书、草稿了。
+                // 没算完写「计算中」，不写 0——0 会被当成"窗口是空的"。
+                compressLabel = ContextMeter.label(meterKey),
                 onCompress = {
                     plusMenu = false
                     compressOpen = true
-                    // 现读一次世界书与技能块（见 `panelLorebook` 的注释）。
-                    scope.launch {
-                        val books = assistant?.lorebooks.orEmpty()
-                        panelLorebook = withContext(Dispatchers.IO) {
-                            runCatching {
-                                val text = LorebookStore.text(context)
-                                if (text.isBlank()) return@runCatching ""
-                                LorebookStore.filterBy(LorebookStore.parse(text), books).toString()
-                            }.getOrDefault("")
-                        }
-                        panelSkills = withContext(Dispatchers.IO) {
-                            runCatching {
-                                val root = java.io.File(context.filesDir, "skills")
-                                if (!root.isDirectory) return@runCatching ""
-                                val useAll = ToolingRepository.skillsUseAll(context)
-                                val picked = ToolingRepository.skillsPicked(context).toList()
-                                if (!useAll && picked.isEmpty()) return@runCatching ""
-                                NmoiFfi.skillsBlock(root.absolutePath, useAll, picked)
-                                    .getOrNull()?.optString("text").orEmpty()
-                            }.getOrDefault("")
-                        }
-                    }
+                    // 面板里那几行由 `ContextMeter` 定期算（D453），这里不再现读一遍：
+                    // 两处各读一次，就会出现"面板 12.4k、顶栏 11.9k"。
+                    meterTick += 1
                 },
                 onPickFiles = {
                     plusMenu = false
@@ -2085,23 +2158,18 @@ internal fun ChatScreen(
             )
         }
 
-        if (compressOpen && sessionId != null) {
+        if (compressOpen) {
             // 上下文管理（D443）：先看窗口里都是什么，再决定压不压。
+            //
+            // 数字**不在这里算**（D453）：面板读 `ContextMeter` 里那一份，
+            // 与顶栏、与自动压缩判据是同一个数。以前面板自己跑一趟 FFI，
+            // 于是"顶栏 0%、面板 12.4k"——两个数都对，也都不是当下这个。
             ContextPanelSheet(
-                databasePath = databasePath,
-                sessionId = sessionId,
+                meterKey = meterKey,
                 provider = choices.firstOrNull { it.first.id == assistant?.providerId }?.first,
                 modelId = assistant?.modelId.orEmpty(),
                 imageCount = contextImages.size,
                 imageLimit = AppSettings.imageLimit(context),
-                // 窗口与草稿：面板要算「剩余空间」与「草稿」那两行。
-                window = currentModel?.contextWindow?.toLong()
-                    ?: AppSettings.defaultContextWindow(context).toLong(),
-                draft = draft,
-                // 世界书与技能块（D444/D445）：**递原文**，让 core 用同一个估算器算。
-                // 不递的话这两行永远是 0——"世界书明明加载了却显示 0"就是这么来的。
-                lorebookJson = panelLorebook,
-                skillsBlock = panelSkills,
                 compacted = snapshot?.page?.compacted == true,
                 covered = snapshot?.page?.covered ?: 0,
                 onCompress = {
@@ -2117,14 +2185,20 @@ internal fun ChatScreen(
                     // 不调模型、不删原文。与压缩的区别只有一个——压缩会把上面那段
                     // 换成摘要，它不会。所以它快得多，也不花钱。
                     compressOpen = false
-                    scope.launch {
+                    // 新会话（还没落库）没有可分的：那不是一个错误，只是没东西。
+                    // 面板现在在新会话里也能开（D453），所以这一句必须有——
+                    // 不然 `sessionId!!` 会在空会话上崩。
+                    val sid = sessionId
+                    if (sid == null) {
+                        notice = "还没有消息，没有可分界的"
+                    } else scope.launch {
                         val last = allMessages.lastOrNull()?.seq ?: 0L
                         if (last <= 0L) {
                             notice = "还没有消息，没有可分界的"
                             return@launch
                         }
                         withStorageHandle(databasePath) { handle ->
-                            NmoiFfi.insertDivider(handle, sessionId, last)
+                            NmoiFfi.insertDivider(handle, sid, last)
                         }.fold(
                             onSuccess = { result ->
                                 val created = result.optBoolean("created", false)
@@ -3323,6 +3397,8 @@ private fun MessageArea(
     onOpenCompacted: () -> Unit = {},
     /** 点那个圆圈叉号删线（D445）：删线 = 还原，原文一条都没删。 */
     onRemoveCompacted: () -> Unit = {},
+    /** 删掉**某一条**分界线（D452）：线上那几条重新进请求，原文一条不删。 */
+    onRemoveDivider: (String) -> Unit = {},
     /** 每条**消息**的行起点（D363）：位置键按消息跳，不按行走。 */
     onMessageStarts: (List<Int>) -> Unit = {},
     /** 点变更芯片（D381）。`null` = 这一屏不接。 */
@@ -3444,6 +3520,10 @@ private fun MessageArea(
             }
         }
     }
+    // 分界线落在哪两行之间（D452）。压缩线不在这里画——它另有一条带摘要的横幅。
+    val dividerPlan = remember(rows, page?.dividers) {
+        planDividers(rows, page?.dividers.orEmpty())
+    }
     val headerCount = (if (truncated) 1 else 0) + (if (compacted) 1 else 0)
     // 每条消息的起点（D363）：一轮助手拆成几行也只算一个，位置键按这份索引跳。
     val messageStartRows = remember(rows, headerCount) {
@@ -3462,6 +3542,9 @@ private fun MessageArea(
     SideEffect { liveState.value = live }
     val hasLive = live != null
     val liveItem = if (hasLive) 1 else 0
+    // 末尾那几条分界线也是列表项：不算进去的话滚到底会停在最后一个气泡上，
+    // 而线正好在它下面一格——用户看不见"已经清了"。
+    val trailItem = dividerPlan.trailing.size
     // 换页时行数可能一样（都是 40 个单元），所以把"第一行的 id"也算进 key（D365）。
     val pageFirstId = rows.firstOrNull()?.let { rowKey(it) }
     LaunchedEffect(rows.size, pageFirstId, truncated, pending, hasLive, regenTarget) {
@@ -3470,7 +3553,7 @@ private fun MessageArea(
             onScrollToTop()
             return@LaunchedEffect
         }
-        val target = headerCount + rows.size + if (pending != null) 1 else 0 + liveItem
+        val target = headerCount + rows.size + trailItem + if (pending != null) 1 else 0 + liveItem
         if (target - 1 >= 0) listState.scrollToItem(target - 1)
     }
 
@@ -3479,7 +3562,7 @@ private fun MessageArea(
     LaunchedEffect(live?.text?.length ?: 0, live?.reasoning?.length ?: 0) {
         if (live == null) return@LaunchedEffect
         if (listState.canScrollForward) return@LaunchedEffect
-        val target = headerCount + rows.size + if (pending != null) 1 else 0 + liveItem
+        val target = headerCount + rows.size + trailItem + if (pending != null) 1 else 0 + liveItem
         if (target - 1 >= 0) listState.scrollToItem(target - 1)
     }
 
@@ -3560,11 +3643,14 @@ private fun MessageArea(
             val assistantSide = !row.alignsRight()
             val previousAssistantSide = previous != null && !previous.alignsRight()
             val showHeader = assistantSide && !previousAssistantSide
+            val dividerAbove = dividerPlan.above[index]
             if (row is ChatRow.Process) {
                 ProcessGroupRow(
                     group = row,
                     showHeader = showHeader,
                     gapAbove = gap,
+                    dividerAbove = dividerAbove,
+                    onRemoveDivider = onRemoveDivider,
                     expanded = openGroups[row.key] == true,
                     onToggle = { onToggleGroup(row.key) },
                     onOpenTool = onOpenTool,
@@ -3604,7 +3690,16 @@ private fun MessageArea(
                 showActions = lastTextOfTurn,
                 onOpenChange = onOpenChange,
                 onOpenAllChanges = onOpenAllChanges,
+                dividerAbove = dividerAbove,
+                onRemoveDivider = onRemoveDivider,
             )
+        }
+
+        // 线插在最后一条消息之后时没有"下一行"可挂，就摆在列表末尾。
+        for (divider in dividerPlan.trailing) {
+            item(key = "divider:${divider.id}") {
+                ContextDividerBanner(divider = divider, onRemove = onRemoveDivider)
+            }
         }
 
         val outbox = pending
@@ -3845,6 +3940,8 @@ private fun ProcessGroupRow(
     /** 某一项的思考展开没有。键由调用方加前缀（`think:`），这里只管问、只管翻。 */
     thinkingOpen: (String) -> Boolean = { false },
     onToggleThinking: (String) -> Unit = {},
+    dividerAbove: ChatDivider? = null,
+    onRemoveDivider: (String) -> Unit = {},
 ) {
     val running = group.items.any { it.running }
     val foldable = foldable(group.items) && !running
@@ -3853,6 +3950,9 @@ private fun ProcessGroupRow(
     val hidden = hiddenCount(group.items, open)
 
     Column(modifier = Modifier.fillMaxWidth().padding(top = gapAbove)) {
+        if (dividerAbove != null) {
+            ContextDividerBanner(divider = dividerAbove, onRemove = onRemoveDivider)
+        }
         if (showHeader) AssistantHeader(createdAt = group.items.first().unit.createdAt)
         // 一个块，不是一叠卡（用户 2026-11-03：块之间有空隙，看着是好几张）。
         // 所以整组套**一层**底色 + 圆角，里面的项不再各自留白、也不再各画一张卡面——
@@ -3976,11 +4076,17 @@ private fun UnitBlock(
     showActions: Boolean = true,
     onOpenChange: ((ChangeRow) -> Unit)? = null,
     onOpenAllChanges: ((List<ChangeRow>) -> Unit)? = null,
+    /** 这一行**上面**那条分界线（D452）。null = 这里没有线。 */
+    dividerAbove: ChatDivider? = null,
+    onRemoveDivider: (String) -> Unit = {},
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(top = gapAbove),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        if (dividerAbove != null) {
+            ContextDividerBanner(divider = dividerAbove, onRemove = onRemoveDivider)
+        }
         val broken = unit.broken
         // 抬头（头像 + 助手 + 时间）要在**思考块与工具卡的上方**（用户 2026-10-27 报：
         // 思考卡排在"助手"名字上面，看着像别人说的话）。所以这里统一先画抬头，
@@ -3998,8 +4104,12 @@ private fun UnitBlock(
             ToolCard(unit = unit, onOpen = { call -> onOpenTool(unit, call) })
             // 纯工具那一轮没有正文，动作行没地方挂——但**版本控件不能跟着一起消失**：
             // 这一轮有 `<n/n>` 的话，用户得能切回去（D273）。
+            //
+            // `unitBodyText` 非空时这里不画（D452）：这一轮还有一条正文行，那行的动作行里
+            // 已经带着同一个版本控件了。两处都画，屏幕上就是两个 `‹ 2/2 ›`
+            // （用户 2026-11-29 的截图：工具卡下面一个、正文下面又一个）。
             val last = unit.messages.lastOrNull()
-            if (slice == UnitSlice.ToolsOnly && last != null) {
+            if (slice == UnitSlice.ToolsOnly && last != null && unitBodyText(unit).isBlank()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                     horizontalArrangement = Arrangement.End,
@@ -5145,6 +5255,102 @@ private fun ConfirmDeleteDialog(
  *
  * `versionCount <= 1` 时整个控件不渲染——只有一个版本的消息不该看到翻页按钮。
  */
+/**
+ * 分界线落在哪两行之间（D452）。
+ *
+ * 一条线只说一件事：**它上面那些不进请求了**。所以它必须画在"被切走的那一段"与
+ * "还在请求里的那一段"之间，不能一律摆到列表顶上——顶上那一条回答的是另一个问题
+ * （"这一条会话压过没有"）。
+ *
+ * 压缩线不走这里：它有摘要、有"已移走 N 条"的横幅，再画一次就是同一件事两处说。
+ */
+internal data class DividerPlan(
+    /** 行下标 → 画在这一行**上面**的线。 */
+    val above: Map<Int, ChatDivider> = emptyMap(),
+    /** 没有"下一行"可挂的线（插在最后一条消息之后）：摆在列表末尾。 */
+    val trailing: List<ChatDivider> = emptyList(),
+)
+
+internal fun planDividers(rows: List<ChatRow>, dividers: List<ChatDivider>): DividerPlan {
+    val above = HashMap<Int, ChatDivider>()
+    val trailing = mutableListOf<ChatDivider>()
+    for (divider in dividers.sortedBy { it.afterSeq }) {
+        if (divider.kind != "user") continue
+        val index = rows.indexOfFirst { row -> row.lastSeq() > divider.afterSeq }
+        if (index < 0) {
+            trailing += divider
+        } else {
+            // 同一个位置只可能有一条（插线那边已经按位置去重），这里不覆盖。
+            above.putIfAbsent(index, divider)
+        }
+    }
+    return DividerPlan(above = above, trailing = trailing)
+}
+
+/** 这一行覆盖到的最大的 seq：判断"线在这一行之前还是之后"只用它。 */
+private fun ChatRow.lastSeq(): Long = when (this) {
+    is ChatRow.Single -> unit.messages.maxOfOrNull { it.seq } ?: 0L
+    is ChatRow.Process -> items.maxOfOrNull { item ->
+        item.unit.messages.maxOfOrNull { it.seq } ?: 0L
+    } ?: 0L
+}
+
+/**
+ * 一条分界线（D452）。用户 2026-11-29：「现在清空上下文看不到标记」。
+ *
+ * 以前插完线只弹一句提示（`notice`），提示一散就再也看不出来这条会话被切过——
+ * 库里有、界面上没有，正是铁律 ② 说的那种东西。
+ *
+ * 形状：一条细线 + 一行字 + 一个删线按钮。**不用卡片**：它不是一条内容，
+ * 是两段之间的一道缝；做成卡会被当成一条消息读。
+ */
+@Composable
+private fun ContextDividerBanner(divider: ChatDivider, onRemove: (String) -> Unit) {
+    val line = MaterialTheme.colorScheme.outlineVariant
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).height(1.dp).background(line))
+            Text(
+                text = "上下文分界线",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 10.dp),
+            )
+            Box(Modifier.weight(1f).height(1.dp).background(line))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (divider.covered > 0) {
+                    "上面 ${divider.covered} 条不进请求；消息还在库里"
+                } else {
+                    "从这里开始算新上下文"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .pointerInput(divider.id) {
+                        detectTapGestures { onRemove(divider.id) }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = ActionIcons.Close,
+                    contentDescription = "删掉这条分界线",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun VersionControl(message: ChatMessage, onPick: (Long, String) -> Unit) {
     // 什么时候不画：**只有一版、而且这一版没被 AI 改过**。
@@ -6641,7 +6847,14 @@ private fun CopyHint(text: String, onCopied: (String) -> Unit) {
 
 /** 聊天页顶部那条"现在用哪个模型"。点开是选择面板（D161）。 */
 @Composable
-private fun ModelBar(label: String, percent: Int?, onClick: () -> Unit) {
+private fun ModelBar(
+    label: String,
+    /** 写给人看的那一格：`56%` / `计算中` / `—`。 */
+    percentText: String,
+    /** 着色用的数。`null` = 没有数（那时不按阈值染色）。 */
+    percent: Int?,
+    onClick: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -6665,18 +6878,19 @@ private fun ModelBar(label: String, percent: Int?, onClick: () -> Unit) {
         )
         // 占用百分比：数字型信息用文字（ui-taste 的"图标优先、数字场景用文字"）。
         // 它和压缩判据读的是同一个窗口，所以这两个数字不会各说各话。
-        if (percent != null) {
-            Text(
-                text = "$percent%",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (percent >= 80) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier.padding(start = 6.dp),
-            )
-        }
+        //
+        // 没算完时这里写「计算中」而不是藏起来（D453）：藏起来的话，用户看到的是
+        // "这里什么都没有"，而真相是"还在算"。两种情况要能分得开。
+        Text(
+            text = percentText,
+            style = MaterialTheme.typography.labelSmall,
+            color = when {
+                percent == null -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                percent >= 80 -> MaterialTheme.colorScheme.error
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(start = 6.dp),
+        )
         Icon(
             imageVector = ActionIcons.ChevronDown,
             contentDescription = null,

@@ -738,6 +738,33 @@ internal fun ProviderEditScreen(
                                 else -> "存在 vault/provider-<id>.bin，Keystore 加密，不进库、不进备份。"
                             },
                         )
+                        // 「清空」（D465）：有些端点（本地 relay、免鉴权的自建服务）**没有密钥**。
+                        // 「留空 = 不换」那条规矩在这里正好挡住人——空着保存等于什么都没改，
+                        // 而用户想要的恰恰是把它去掉。所以给一个显式动作。
+                        //
+                        // 只在**真的存过**时出现：没存过的时候摆一颗，用户会以为它清的是输入框。
+                        if (keyHint != null || keyOnDisk) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(end = 12.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Spacer(Modifier.weight(1f))
+                                TextAction(
+                                    label = "清空已存密钥",
+                                    onClick = {
+                                        scope.launch {
+                                            // 与代理那一处同一个口径：删掉、并把"存过"的标记置假。
+                                            // 不置假的话界面还说"已存"，而实际读出来是 null。
+                                            withContext(Dispatchers.IO) { Vault.clear(context, id) }
+                                            keyDraft = ""
+                                            keyOnDisk = false
+                                            keyHint = null
+                                            notice = "已清空密钥：这个供应商现在不带鉴权头"
+                                        }
+                                    },
+                                )
+                            }
+                        }
                     }
                     }
 

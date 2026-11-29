@@ -130,6 +130,28 @@ impl Blocked {
         self.restore_issues(None)
     }
 
+    /// 不修，直接给句柄（D452）。
+    ///
+    /// 这是"用户看过那条问题了，还是让我进去"的那一条路。与 [`Blocked::restore_defaults`]
+    /// 的区别：那个会改数据，这个**一个字节都不动**。
+    ///
+    /// 为什么留这条路：一条陈年坏记录不该让整个应用打不开——而"打不开"的代价比
+    /// "某一条会话读出来有点怪"大得多。所以默认仍然拦（早发现比晚发现好），
+    /// 但把选择权交给用户，不在代码里替他决定。
+    ///
+    /// 结构级问题被放过去之后，读写仍可能给出错乱结果——这句话由界面负责说出来，
+    /// 不靠这一层重复。
+    pub fn accept(self) -> (Storage, SemanticReport) {
+        (
+            Storage {
+                conn: self.conn,
+                path: self.path,
+                device: self.device,
+            },
+            self.report,
+        )
+    }
+
     /// 只处理指定 issue。`None` 表示全部阻塞项。
     pub fn restore_issues(
         mut self,

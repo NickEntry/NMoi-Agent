@@ -123,6 +123,40 @@ internal object ProxyRepository {
         return NmoiFfi.proxyApply(body).map { }
     }
 
+    /**
+     * 把已存的密码从 Vault 里删掉，并把 `has_password` 置假。
+     *
+     * # 为什么需要这个（D465）
+     *
+     * 有些代理端口**本来就没有密码**。以前填过一次、后来那边改成了免密，
+     * 界面上就只能一直留着那串密码——"留空 = 不改"那条规矩在这里正好挡住人：
+     * 空着保存等于什么都没改，而用户想要的恰恰是把密码去掉。
+     *
+     * 所以给一个显式动作：点「清空」= 真的删。与"留空保存"是两件事。
+     */
+    suspend fun clearPassword(context: Context): Result<Unit> = runCatching {
+        // `Vault.clear` 自己吞掉删文件失败（只记日志）：这里要的是"界面上当作没配过"，
+        // 与它那一条的语义一致。删不掉时 `has_password` 也要置假——否则界面
+        // 说"有密码"、实际加载出来是 null，那两处就各说各话了。
+        Vault.clear(context, VAULT_ID)
+        val current = load(context)
+        val payload = JSONObject()
+            .put("enabled", current.enabled)
+            .put("kind", current.kind)
+            .put("host", current.host)
+            .put("port", current.port)
+            .put("username", current.username)
+            .put("bypass", current.bypass)
+            .put("trust", current.trust)
+            .put("has_password", false)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_JSON, payload.toString()).apply()
+        apply(context).getOrThrow()
+        ProxyContainer.sync(context).onFailure {
+            NLog.w("Proxy", "容器接线没成功：${it.message}")
+        }
+    }
+
     /** 测试按钮要用已存的密码（界面上那个框是空的）。 */
     fun passwordForTest(context: Context): String? = password(context)
 
@@ -227,6 +261,29 @@ internal fun ProxyScreen(onBack: () -> Unit) {
                             modifier = Modifier.padding(top = 10.dp),
                             secret = true,
                         ) { password = it }
+                        // 「清空」（D465）：有些端口本来就没有密码。
+                        // 只在**已经存了密码**时出现——没存过的时候摆一颗，
+                        // 用户会以为"清空"是清输入框。
+                        if (config.hasPassword) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Spacer(Modifier.weight(1f))
+                                SettingChip("清空已存密码", selected = false) {
+                                    scope.launch {
+                                        ProxyRepository.clearPassword(context).fold(
+                                            onSuccess = {
+                                                config = ProxyRepository.load(context)
+                                                password = ""
+                                                notice = "已清空密码：这个代理现在按免密连接"
+                                            },
+                                            onFailure = { notice = "清空失败：${it.message}" },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         ProxyField("代理绕过", config.bypass, Modifier.padding(top = 10.dp)) {
                             config = config.copy(bypass = it)
                         }

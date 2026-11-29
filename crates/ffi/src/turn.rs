@@ -1995,7 +1995,7 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
 /// `text` 是**已经按勾选筛过**的库（界面那边过一遍 `LorebookStore.filterBy`），
 /// 这里只做合并与匹配，不再关心哪几册被勾了。
 fn inject_lorebook(mut turns: Vec<(Role, String)>, text: &str) -> FfiResult<Vec<(Role, String)>> {
-    use nmoi_core::lorebook::{HistoryLine, Library, Position};
+    use nmoi_core::lorebook::{Anchor, HistoryLine, Library};
 
     let library = Library::import(text).map_err(|error| {
         FfiError::new(
@@ -2025,15 +2025,15 @@ fn inject_lorebook(mut turns: Vec<(Role, String)>, text: &str) -> FfiResult<Vec<
         .count();
     let mut placed: Vec<(usize, (Role, String))> = Vec::with_capacity(injections.len());
     for injection in injections {
-        let at = match injection.position {
-            Position::BeforeSystemPrompt => 0,
-            Position::AfterSystemPrompt => system_end,
-            Position::TopOfChat => system_end,
-            Position::AtDepth => turns
+        // 锚点由 `Position::anchor()` 一处决定（D459）：这里不再各写一份 match。
+        let at = match injection.position.anchor() {
+            Anchor::First => 0,
+            Anchor::AfterSystem => system_end,
+            Anchor::FromEnd => turns
                 .len()
                 .saturating_sub(injection.depth.unwrap_or(0))
                 .max(system_end),
-            Position::BottomOfChat => turns.len(),
+            Anchor::Last => turns.len(),
         };
         placed.push((at, (injection.role.as_role(), injection.content)));
     }

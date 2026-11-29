@@ -63,7 +63,10 @@ import com.nmoi.agent.ui.EnvirScreen
 import com.nmoi.agent.ui.SkillsScreen
 import com.nmoi.agent.ui.StartupCheck
 import com.nmoi.agent.ui.TokenizerProfilesScreen
+import com.nmoi.agent.ui.BackupContentScreen
 import com.nmoi.agent.ui.StorageDetailScreen
+import com.nmoi.agent.ui.StorageBlockedScreen
+import com.nmoi.agent.ui.StorageGate
 import com.nmoi.agent.ui.StorageIssuesScreen
 import com.nmoi.agent.ui.StorageKind
 import com.nmoi.agent.ui.StorageScreen
@@ -76,6 +79,7 @@ import com.nmoi.agent.ui.TurnRunner
 import com.nmoi.agent.ui.theme.NMoiTheme
 import com.nmoi.agent.ui.theme.SystemBarsForTheme
 import com.nmoi.agent.ui.theme.ThemeStore
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import com.nmoi.agent.ui.theme.applySystemBars
 import kotlinx.coroutines.Dispatchers
@@ -117,6 +121,14 @@ private sealed interface Route {
 
     /** 库体检（D451）：从「设置 → 调试」进。按块列问题、能修能清。 */
     data object StorageIssues : Route
+
+    /**
+     * 备份与导入内容（D464）：从「设置 → 存储」进。
+     *
+     * 一份选择同时管导出与导入——两份的话用户勾了十项导出、导入还得再勾一遍，
+     * 而两份迟早不一致。
+     */
+    data object BackupContent : Route
 
     /** 隔离环境（D165）：安装 / 状态 / 删除 / 自检。入口在「工具与工作区」里。 */
     data object Envir : Route
@@ -220,6 +232,19 @@ class MainActivity : ComponentActivity() {
         NLog.i("App", "启动入口：$componentName")
         NLog.i("Start", "onCreate 进程起 +${sinceProcessStartMs()}ms")
 
+        // 开库闸（D452）：**抢在一切读库之前**把库开一次、把结构级问题收下。
+        //
+        // 为什么不在界面里等它：读库的地方有七八处（助手列表、会话列表、草稿、置顶…），
+        // 它们各自 `open` 一次，谁先谁后不确定。等某个页面发现"打不开"再弹窗，
+        // 那时屏幕上的已经是"列表是空的"——用户会以为数据没了。
+        // 这里在 `setContent` 之前就起，第一条查询要等它的结论（`StorageGate.ensure` 那把锁）。
+        val databaseFile = File(filesDir, "nmoi.db").absolutePath
+        val gateStart = Start.now()
+        CoroutineScope(Dispatchers.IO).launch {
+            StorageGate.ensure(databaseFile)
+            Start.mark("开库闸", gateStart)
+        }
+
         setContent {
             val context = LocalContext.current
             // 把窗口钉在屏幕的最高刷新率上（D360）：不申请的时候系统只给 60，
@@ -282,6 +307,11 @@ class MainActivity : ComponentActivity() {
                 drawerCoverage = if (drawerVisible) 1f else 0f,
             )
             NMoiTheme(dark = dark) {
+                // 库没通过校验那一屏（D452）：整窗盖住，不能点外面关掉。
+                // 摆在最外层，所以不管底下是哪一页、加载到什么程度，它都在最上面。
+                if (StorageGate.phase == StorageGate.Phase.Blocked) {
+                    StorageBlockedScreen(databasePath = File(filesDir, "nmoi.db").absolutePath)
+                }
                 var iconChoice by remember { mutableStateOf(AppIconSwitcher.load(context)) }
                 var iconWarning by remember { mutableStateOf<String?>(null) }
                 // 日志摘要给设置索引页那一行用；三种通道各自的开关在「日志 → 齿轮」里。
@@ -308,6 +338,9 @@ class MainActivity : ComponentActivity() {
                     status
                 }
                 val databasePath = remember { File(filesDir, "nmoi.db").absolutePath }
+                // 闸放行 / 修好之后要重读（D452）：那一刻之前所有列表都各自失败过一次，
+                // 不重读就会停在"空列表 + 一句错"上，看着像库是空的。
+                val gateEpoch = StorageGate.epoch
                 // 建了会话之后要让抽屉重读：produceState 只有 key 变了才会重跑。
                 var listReload by remember { mutableStateOf(0) }
                 // "编辑消息"存完之后让消息区重读（铁律 ①：以库里那份为准）。
@@ -316,7 +349,11 @@ class MainActivity : ComponentActivity() {
                 var startupReport by remember { mutableStateOf("") }
                 // 当前助手（D174）：抽屉里的列表和"新建会话归谁"都看它。
                 // 它跟着 `listReload` 重读——切了助手就是一次列表刷新。
-                val assistantList by produceState<AssistantList?>(initialValue = null, listReload) {
+                val assistantList by produceState<AssistantList?>(
+                    initialValue = null,
+                    listReload,
+                    gateEpoch,
+                ) {
                     val from = Start.now()
                     value = withContext(Dispatchers.IO) {
                         // 默认助手是"第一次启动自带的那一个"：少了它，归在 default 的会话就没有家。
@@ -341,6 +378,7 @@ class MainActivity : ComponentActivity() {
                     initialValue = null,
                     listReload,
                     activeAssistantId,
+                    gateEpoch,
                 ) {
                     val from = Start.now()
                     value = withContext(Dispatchers.IO) {
@@ -861,6 +899,11 @@ class MainActivity : ComponentActivity() {
                             onBack = { backStack = backStack.dropLast(1) },
                         )
 
+                        Route.BackupContent -> BackupContentScreen(
+                            context = context,
+                            onBack = { backStack = backStack.dropLast(1) },
+                        )
+
                         Route.Skills -> SkillsScreen(
                             onBack = { backStack = backStack.dropLast(1) },
                         )
@@ -926,6 +969,7 @@ class MainActivity : ComponentActivity() {
                             SettingsGroup.Storage -> StorageScreen(
                                 onBack = { backStack = backStack.dropLast(1) },
                                 onOpen = { kind -> backStack = backStack + Route.StorageDetail(kind) },
+                                onOpenBackup = { backStack = backStack + Route.BackupContent },
                             )
 
                             SettingsGroup.Debug -> DebugScreen(
@@ -997,7 +1041,7 @@ private fun waitsForData(route: Route): Boolean = when (route) {
     is Route.SettingsGroupRoute -> route.group == SettingsGroup.Storage
     is Route.StorageDetail -> true
     // 读一次索引（很小，但它在盘上）。
-    Route.Tokenizers, Route.Skills, Route.StorageIssues -> true
+    Route.Tokenizers, Route.Skills, Route.StorageIssues, Route.BackupContent -> true
 
     else -> false
 }

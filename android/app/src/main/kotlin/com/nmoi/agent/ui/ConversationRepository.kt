@@ -43,7 +43,7 @@ internal object ConversationRepository {
         if (!NativeBridge.loaded) {
             return Result.failure(NmoiFfiException("not_loaded", "原生层没加载（${NativeBridge.failureMessage ?: "未知原因"}）"))
         }
-        val opened = runCatching { JSONObject(NativeBridge.openStorageJson(databasePath)) }
+        val opened = runCatching { StorageGate.open(databasePath) }
             .getOrElse { return Result.failure(NmoiFfiException("native_call", "打开库时报错：${it.message}")) }
         if (!opened.ok()) {
             return Result.failure(NmoiFfiException(opened.errorKind(), "打开库失败：${opened.errorText()}"))
@@ -90,7 +90,7 @@ internal object ConversationRepository {
         }
 
         val opened = try {
-            JSONObject(NativeBridge.openStorageJson(databasePath))
+            StorageGate.open(databasePath)
         } catch (failure: UnsatisfiedLinkError) {
             // JVM 那句话很长（还带一句 "is the library loaded?"），界面上只留结论。
             return placeholder("原生层已加载，但 JNI 符号对不上（logcat 搜 No implementation found）")

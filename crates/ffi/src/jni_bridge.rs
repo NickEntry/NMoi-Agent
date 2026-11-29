@@ -124,6 +124,33 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_openStorageJson<'loca
     to_jstring(&mut env, text)
 }
 
+/// `Native.openStorageForcedJson(path)`：看过了、继续（D452）。
+///
+/// 与 `openStorageJson` 的差别只在"结构级校验报了阻塞也照样给句柄"。
+/// 界面点「继续」之后走这一条——不是自动修，原文一个字节都不动。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_openStorageForcedJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    path: JString<'local>,
+) -> jstring {
+    let path = read_string(&mut env, &path);
+    let text = guarded(move || match path {
+        Some(path) => {
+            let Ok(c_path) = CString::new(path) else {
+                return r#"{"ok":false,"error":{"kind":"bad_argument","message":"路径含 NUL 字节"}}"#
+                    .to_string();
+            };
+            take_json(crate::storage::nmoi_storage_open_forced_json(
+                c_path.as_ptr(),
+            ))
+        }
+        None => r#"{"ok":false,"error":{"kind":"bad_argument","message":"path 不是合法字符串"}}"#
+            .to_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
 /// `Native.closeStorageJson(handle)`：幂等，重复关闭返回 `closed:false` 而不是报错。
 #[no_mangle]
 pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_closeStorageJson<'local>(
@@ -344,6 +371,24 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_skillsBlockJson<'loca
         None => bad_string(),
     });
     to_jstring(&mut env, text)
+}
+
+/// `Native.lorebookExportJson(input)`：把世界书导成三种外部格式之一（D464）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_lorebookExportJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    input: JString<'local>,
+) -> jstring {
+    let text = read_string(&mut env, &input);
+    let body = guarded(move || match text {
+        Some(text) => match c_string(text, "input") {
+            Ok(c_input) => take_json(crate::tools::nmoi_lorebook_export_json(c_input.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, body)
 }
 
 /// `Native.contextBreakdownJson(handle, session, extra)`：上下文管理面板的八行用量。

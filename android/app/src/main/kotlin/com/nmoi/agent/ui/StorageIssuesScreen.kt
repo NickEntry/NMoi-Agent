@@ -303,7 +303,13 @@ private fun parseBlocks(array: JSONArray?): List<IssueBlock> {
     }
 }
 
-private fun parseIssues(array: JSONArray?): List<IssueRow> {
+/**
+ * 读一份问题清单。
+ *
+ * **不是 private**：`StorageGate`（开库闸）也要用它把 blocked 信封里的报告
+ * 收成界面能画的那一份。两处各写一份解析的话，字段名改了一处另一处会静默少读。
+ */
+internal fun parseIssues(array: JSONArray?): List<IssueRow> {
     if (array == null) return emptyList()
     return buildList {
         for (index in 0 until array.length()) {

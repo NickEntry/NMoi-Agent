@@ -87,6 +87,54 @@ pub extern "C" fn nmoi_storage_open_json(path: *const c_char) -> *mut c_char {
     })
 }
 
+/// 带着"看过了、继续"开库（D452）。
+///
+/// 与 [`nmoi_storage_open_json`] 的唯一区别：结构级校验报了阻塞也**照样给句柄**。
+/// 存在的理由：一条陈年坏记录不该让整个应用打不开。界面把问题摆出来，用户点「继续」
+/// 之后走这里。**不修数据**——原文一个字节都不动（要修走 `nmoi_storage_repair_block_json`）。
+///
+/// 出参：`{"ok":true,"state":"ready","handle":9,"forced":true,"issues":2,"report":{…}}`
+#[no_mangle]
+pub extern "C" fn nmoi_storage_open_forced_json(path: *const c_char) -> *mut c_char {
+    run_json(|| {
+        let path = read_str(path, "path")?;
+        match Storage::open(path) {
+            Ok(OpenOutcome::Ready(storage)) => {
+                let device = storage.device_id().to_string();
+                let handle = insert_storage(storage);
+                Ok(json!({
+                    "state": "ready",
+                    "handle": handle,
+                    "path": path,
+                    "device_id": device,
+                    "forced": false,
+                    "issues": 0,
+                }))
+            }
+            Ok(OpenOutcome::Blocked(blocked)) => {
+                // 报告要在 `accept` 之前取：那个动作把 `Blocked` 拆成 `Storage` 与报告。
+                let report = serde_json::to_value(blocked.report()).unwrap_or(Value::Null);
+                let issues = blocked.report().issues.len();
+                let (storage, _) = blocked.accept();
+                let device = storage.device_id().to_string();
+                let handle = insert_storage(storage);
+                Ok(json!({
+                    "state": "ready",
+                    "handle": handle,
+                    "path": path,
+                    "device_id": device,
+                    // `forced:true` = 这个库是在"没通过校验"的状态下被打开的。
+                    // 界面拿它去标一条常驻提示，不是一次性 toast。
+                    "forced": true,
+                    "issues": issues,
+                    "report": report,
+                }))
+            }
+            Err(error) => Err(storage_error(error)),
+        }
+    })
+}
+
 /// 关掉句柄。幂等：重复关闭返回 `{"closed":false}` 而不是报错。
 #[no_mangle]
 pub extern "C" fn nmoi_storage_close_json(handle: u64) -> *mut c_char {
@@ -1657,7 +1705,12 @@ fn parse_breakdown_extra(text: Option<&str>) -> FfiResult<BreakdownExtra> {
 
 /// 上下文窗口面板的九行用量。
 ///
-/// 入参：`session` 必填；`extra` 可选（NULL 或空串 = 只算库里有的）。
+/// 入参：`session` **可以为空**（空串 = 还没落库的新会话：历史算 0，其余照算）；`extra` 可选（NULL 或空串 = 只算库里有的）。
+///
+/// 为什么新会话也要能算（D453）：还没发第一句的时候，窗口里已经有系统提示词、
+/// 工具声明、世界书、技能、草稿了——那不是 0。以前这里把 `session` 当必填，
+/// 于是新会话面板打不开、顶栏百分比只能显示 0。
+///
 /// 出参：`{"ok":true,"session":"…","model":"…"|null,"level":"l1"|"l0","estimated":true,"total":1234,"rows":[…]}`，
 /// `rows` 恒为 9 行，顺序固定，含 0 行——色块与图例位置不该随数据跳动。
 ///
@@ -1674,16 +1727,26 @@ pub extern "C" fn nmoi_context_breakdown_json(
     extra: *const c_char,
 ) -> *mut c_char {
     run_json(|| {
-        let session_id = parse_session(read_str(session, "session")?)?;
+        // 空串 = 还没落库的新会话（D453）：历史算 0，其余那几行照算。
+        let session_text = read_str(session, "session")?;
+        let session_id = if session_text.is_empty() {
+            None
+        } else {
+            Some(parse_session(session_text)?)
+        };
         let extra = parse_breakdown_extra(read_opt_str(extra, "extra")?)?;
         with_storage(handle, |storage| {
-            let units = storage.load_units(session_id).map_err(storage_error)?;
+            let units = match session_id {
+                Some(id) => storage.load_units(id).map_err(storage_error)?,
+                None => Vec::new(),
+            };
             // 会话最近用过的模型（D101）。有它才谈得上按词表 + 校准算 L1；
-            // 没有（这个会话还没跑过一轮）就退回 L0，并且把这个事实写进 `level`，
-            // 让面板能说"这是粗估"而不是把两个口径的数混着显示。
-            let model = storage
-                .conversation_model(session_id)
-                .map_err(storage_error)?;
+            // 没有（这个会话还没跑过一轮，或者根本还没有会话）就退回 L0，
+            // 并且把这个事实写进 `level`，让面板能说"这是粗估"而不是把两个口径的数混着显示。
+            let model = match session_id {
+                Some(id) => storage.conversation_model(id).map_err(storage_error)?,
+                None => None,
+            };
             let calibrations = match model.as_deref() {
                 Some(model) => storage
                     .calibrations(model, nmoi_core::engine::now_ms())
@@ -1781,7 +1844,7 @@ pub extern "C" fn nmoi_context_breakdown_json(
                 .filter(|window| *window > used)
                 .map(|window| window - used);
             Ok(json!({
-                "session": session_id.to_string(),
+                "session": session_id.map(|id| id.to_string()),
                 "model": model.as_deref(),
                 "level": level.as_str(),
                 "estimated": true,

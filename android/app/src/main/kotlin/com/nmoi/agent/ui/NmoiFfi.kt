@@ -473,6 +473,18 @@ internal object NmoiFfi {
             )
         }
 
+    /** 世界书导出（D464）：`{format, files:[{name,text}], books}`。 */
+    suspend fun lorebookExport(library: String, format: String, books: List<String>): Result<JSONObject> =
+        call("lorebook_export") {
+            NativeBridge.lorebookExportJson(
+                JSONObject()
+                    .put("library", library)
+                    .put("format", format)
+                    .put("books", org.json.JSONArray(books))
+                    .toString(),
+            )
+        }
+
     /** 扫一遍技能目录（D444）。 */
     suspend fun skillsList(root: String): Result<JSONObject> =
         call("skills_list") { NativeBridge.skillsListJson(root) }
@@ -594,6 +606,12 @@ internal object NmoiFfi {
  * 然后句柄泄漏到"库被锁住"——那种故障离现场很远，查起来最贵。
  *
  * `block` 必须写成 `suspend (Long) -> Result<T>`：里面要等 FFI（`NmoiFfi` 是挂起的）。
+ *
+ * # 先过闸（D452）
+ *
+ * 开头那句 `StorageGate.ensure` 是"错先到、说明后到"的补丁：库没通过结构级校验时，
+ * 这里不去开，而是等那一屏问题先摆出来。用户还没选（`Blocked`）时直接失败——
+ * 否则每个仓库各自撞一次 blocked，界面上就成了一堆互不相干的报错。
  */
 internal suspend fun <T> withStorageHandle(
     databasePath: String,
@@ -602,7 +620,16 @@ internal suspend fun <T> withStorageHandle(
     if (!NativeBridge.loaded) {
         return Result.failure(NmoiFfiException("not_loaded", "原生层没加载"))
     }
-    val opened = runCatching { JSONObject(NativeBridge.openStorageJson(databasePath)) }
+    StorageGate.ensure(databasePath)
+    if (StorageGate.phase == StorageGate.Phase.Blocked) {
+        return Result.failure(
+            NmoiFfiException(
+                "blocked",
+                "库没通过校验（${StorageGate.issues.size} 处）：先选「修复」或「继续」",
+            ),
+        )
+    }
+    val opened = runCatching { StorageGate.open(databasePath) }
         .getOrElse {
             return Result.failure(
                 NmoiFfiException("native_call", "打开库时报错：${it.message}"),

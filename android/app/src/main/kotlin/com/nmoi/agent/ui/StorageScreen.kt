@@ -55,6 +55,7 @@ import kotlinx.coroutines.withContext
 internal fun StorageScreen(
     onBack: () -> Unit,
     onOpen: (StorageKind) -> Unit,
+    onOpenBackup: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -164,6 +165,52 @@ internal fun StorageScreen(
                                 modifier = Modifier
                                     .clickable { onOpen(StorageKind.Cache) }
                                     .padding(vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+
+                // ---- 备份管理（D464）----
+                //
+                // 摆在最前面：备份是这一页最常来的目的，而"哪一项占多少"是看一眼就走的东西。
+                // 单独一张卡，因为它管的不止聊天记录——世界书、工作区、密钥都在里面。
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+                ) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenBackup)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "备份与导入内容",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "选哪些项进备份；也决定导入时收哪几项",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            Text(
+                                text = BackupContent.load(context).summary(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(end = 6.dp),
+                            )
+                            Icon(
+                                imageVector = ActionIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }

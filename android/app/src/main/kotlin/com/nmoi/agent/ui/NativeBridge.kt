@@ -34,6 +34,14 @@ internal object NativeBridge {
 
     external fun openStorageJson(path: String): String
 
+    /**
+     * 带着「看过了、继续」开库（D452）：结构级校验报了阻塞也**照样给句柄**。
+     *
+     * 普通那条路在 `state=blocked` 时不给句柄——那是"等用户决定"的状态。
+     * 用户选了继续，就走这一条；数据一个字节都不动。
+     */
+    external fun openStorageForcedJson(path: String): String
+
     external fun closeStorageJson(handle: Long): String
 
     /** 把 App 私有目录绑成工作区（D159），回 `{handle, root}`。目录要先建好。 */
@@ -83,6 +91,14 @@ internal object NativeBridge {
      * 界面上再写一份会让"有时能开、有时不能开"变成常态。
      */
     external fun sevenzWriteJson(spec: String): String
+
+    /**
+     * 把世界书导成三种外部格式之一（D464）：`{format, files:[{name,text}], books}`。
+     *
+     * 返回**文件列表**而不是一个字符串：ST 一个文件只有一册，多册导出必然是多个文件。
+     * 那个判断放在 core 里，界面不用自己判断"这种格式能不能装多册"。
+     */
+    external fun lorebookExportJson(input: String): String
 
     /**
      * 备份到 `dest`，**验证通过才发布**（D48）。回 `{path, verified, problems}`。

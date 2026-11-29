@@ -227,6 +227,13 @@ internal data class ChatPage(
     val covered: Int = 0,
     /** 摘要本身占多少 token：它每轮都发，算占用率时必须加进去（否则压完还显示满格）。 */
     val summaryTokens: Int = 0,
+    /**
+     * **全部**分界线（D445）：`compression` 是压缩线，`user` 是「清空上下文」那条。
+     *
+     * 以前只解析了 `divider`（生效的那一条，且只可能是压缩线），于是插了用户分界线之后
+     * 库里有、界面上什么都没有——铁律 ② 踩线（用户 2026-11-29：「清空上下文看不到标记」）。
+     */
+    val dividers: List<ChatDivider> = emptyList(),
 ) {
     val isEmpty: Boolean get() = units.isEmpty()
 
@@ -277,7 +284,42 @@ internal fun parseUnits(envelope: JSONObject): ChatPage {
         dividerId = divider?.text("id"),
         covered = divider?.optInt("covered", 0) ?: 0,
         summaryTokens = divider?.optInt("summary_tokens", 0) ?: 0,
+        dividers = parseDividers(envelope.optJSONArray("dividers")),
     )
+}
+
+/**
+ * 一条分界线。
+ *
+ * `afterSeq` 是"线插在哪条消息之后"——界面据此把它画在两个单元**之间**，
+ * 而不是像以前那样只画在列表顶上（顶上那一条回答的是"压过没有"，不是"线在哪"）。
+ */
+internal data class ChatDivider(
+    val id: String,
+    val afterSeq: Long,
+    /** `user` = 清空上下文；`compression` = 压缩线（那条另有摘要与还原）。 */
+    val kind: String,
+    /** 线上有几个单元：画在线上那一行要写"上面 N 条不进请求"。 */
+    val covered: Int,
+)
+
+private fun parseDividers(array: JSONArray?): List<ChatDivider> {
+    if (array == null) return emptyList()
+    return buildList {
+        for (index in 0 until array.length()) {
+            val row = array.optJSONObject(index) ?: continue
+            val id = row.optString("id")
+            if (id.isEmpty()) continue
+            add(
+                ChatDivider(
+                    id = id,
+                    afterSeq = row.optLong("after_seq", 0L),
+                    kind = row.optString("kind", "user"),
+                    covered = row.optInt("covered", 0),
+                ),
+            )
+        }
+    }
 }
 
 /** 端点报回来的一次用量（D442）。`null` 在 [ChatMessage.usage] 上表示"没拿到"。 */

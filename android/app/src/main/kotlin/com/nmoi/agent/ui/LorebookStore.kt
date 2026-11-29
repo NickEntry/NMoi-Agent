@@ -38,14 +38,43 @@ internal object LorebookStore {
     const val VERSION = 2
     const val KIND = "lorebooks"
 
-    /** 位置：值与 core 的大写蛇形一致，第二个是界面上的短标签。 */
+    /**
+     * 位置：值与 core 的大写蛇形一致，第二个是界面上的短标签（D454）。
+     *
+     * 十种，与 `crates/core/src/lorebook.rs` 的 `Position` 一一对应。
+     * 顺序按"消息在请求里的位置"排，与 `Position::order()` 同一个次序——
+     * 两处顺序不一致的话，界面上的先后跟实际注入的先后会对不上。
+     */
     val POSITIONS = listOf(
         "BEFORE_SYSTEM_PROMPT" to "系统提示前",
         "AFTER_SYSTEM_PROMPT" to "系统提示后",
+        "AN_TOP" to "作者注释顶",
+        "AN_BOTTOM" to "作者注释底",
         "TOP_OF_CHAT" to "对话顶部",
+        "EXAMPLE_TOP" to "示例消息前",
+        "EXAMPLE_BOTTOM" to "示例消息后",
         "AT_DEPTH" to "倒数第 N 条前",
         "BOTTOM_OF_CHAT" to "对话底部",
+        "OUTLET" to "具名出口",
     )
+
+    /**
+     * 本应用还**没有真实落点**的几种位置（D459）。
+     *
+     * 界面上要标出来：`AN_TOP` / `AN_BOTTOM` 要作者注释、`EXAMPLE_TOP` /
+     * `EXAMPLE_BOTTOM` 要示例消息，这两个概念还没有。它们现在都插在系统提示之后。
+     *
+     * 不标的话，用户选了"作者注释顶"却发现内容在别处——而他会以为是自己选错了。
+     */
+    val POSITIONS_WITHOUT_PLACE = setOf("AN_TOP", "AN_BOTTOM", "EXAMPLE_TOP", "EXAMPLE_BOTTOM")
+
+    /** 哪些位置需要「深度」那一个输入框。 */
+    fun needsDepth(position: String): Boolean =
+        position.trim().uppercase() == "AT_DEPTH"
+
+    /** 哪些位置需要「出口名」那一个输入框。 */
+    fun needsOutlet(position: String): Boolean =
+        position.trim().uppercase() == "OUTLET"
 
     val ROLES = listOf(
         "SYSTEM" to "系统",

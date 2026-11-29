@@ -284,7 +284,7 @@ internal object ChatRepository {
 
     private fun openOrExplain(databasePath: String): Long? {
         val opened = try {
-            JSONObject(NativeBridge.openStorageJson(databasePath))
+            StorageGate.open(databasePath)
         } catch (failure: UnsatisfiedLinkError) {
             lastOpenIssue = "原生层已加载，但 JNI 符号对不上（logcat 搜 No implementation found）"
             return null
@@ -315,7 +315,7 @@ internal object ChatRepository {
         if (!NativeBridge.loaded) {
             return Result.failure(NmoiFfiException("not_loaded", "原生层没加载"))
         }
-        val opened = runCatching { JSONObject(NativeBridge.openStorageJson(databasePath)) }
+        val opened = runCatching { StorageGate.open(databasePath) }
             .getOrElse { return Result.failure(NmoiFfiException("native_call", "打开库时报错：${it.message}")) }
         if (!opened.ok()) {
             return Result.failure(NmoiFfiException(opened.errorKind(), "打开库失败：${opened.errorText()}"))
@@ -584,7 +584,7 @@ internal object ChatRepository {
         }
 
         val opened = try {
-            JSONObject(NativeBridge.openStorageJson(databasePath))
+            StorageGate.open(databasePath)
         } catch (failure: UnsatisfiedLinkError) {
             return empty("原生层已加载，但 JNI 符号对不上（logcat 搜 No implementation found）")
         } catch (failure: Throwable) {

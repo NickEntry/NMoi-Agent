@@ -200,6 +200,141 @@ pub extern "C" fn nmoi_skills_block_json(input: *const c_char) -> *mut c_char {
     })
 }
 
+/// 把世界书导成三种外部格式之一（D464）。
+///
+/// 入参：`{"library":"<我们的多册 JSON 原文>","format":"kelivo"|"rikkahub"|"st",
+///        "books":["b1","b2"]}`。`books` 空 = 全部非内置册。
+///
+/// 出参：`{"format":"…","files":[{"name":"…json","text":"…"}],"skipped":[…]}`。
+///
+/// # 为什么是"文件列表"而不是一个字符串
+///
+/// ST 一个文件只有一册（它的 `entries` 是对象，装不下多册）。所以多册导出 ST
+/// 必然是**多个文件**。把这件事放在这一层说清楚，界面就不用自己判断"这种格式
+/// 能不能装多册"——那种判断写两遍，第二遍一定写错。
+///
+/// `skipped` 是"这次没导出去的册"及原因（内置册、或者 ST 装不下的其余册）。
+/// 不静默丢：用户勾了五册、只拿到一个文件，那种事他事后才发现。
+#[no_mangle]
+pub extern "C" fn nmoi_lorebook_export_json(input: *const c_char) -> *mut c_char {
+    use nmoi_core::lorebook::{format, Library};
+
+    run_json(|| {
+        let text = read_str(input, "input")?;
+        let root: Value = serde_json::from_str(text).map_err(|error| {
+            FfiError::new("bad_argument", format!("input 不是合法 JSON：{error}"))
+        })?;
+        let library_text = root
+            .get("library")
+            .and_then(Value::as_str)
+            .ok_or_else(|| FfiError::new("bad_argument", "缺少 library"))?;
+        let format_name = root
+            .get("format")
+            .and_then(Value::as_str)
+            .ok_or_else(|| FfiError::new("bad_argument", "缺少 format"))?;
+        let wanted: Vec<String> = root
+            .get("books")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let library = Library::import(library_text).map_err(|error| {
+            FfiError::new("lorebook", format!("世界书读不出来：{}", error.message))
+        })?;
+
+        // 内置册不是一个"可以导出去的册"：它的条目来自预设包，导出去之后
+        // 再导回来会变成一册普通世界书，与内置那几条重复。
+        let picked: Vec<&nmoi_core::lorebook::LorebookData> = library
+            .books
+            .iter()
+            .filter(|book| !book.id.eq_ignore_ascii_case("builtin"))
+            .filter(|book| wanted.is_empty() || wanted.contains(&book.id))
+            .collect();
+        if picked.is_empty() {
+            return Err(FfiError::new(
+                "bad_argument",
+                "没有可导出的册（内置册不能导出）",
+            ));
+        }
+
+        let file_name = |book: &nmoi_core::lorebook::LorebookData| {
+            let name = book.name.trim();
+            format!("{}.json", if name.is_empty() { "lorebook" } else { name })
+        };
+
+        // `skipped` 现在恒空（内置册在筛的时候就已经排掉了，其余都能导）。
+        // 留着这个字段是因为 ST 多册那条路以后可能要报"这几册装不下"。
+        let (files, skipped): (Vec<Value>, Vec<String>) = match format_name {
+            "kelivo" | "rikkahub" => {
+                let lowercase = format_name == "rikkahub";
+                if picked.len() == 1 {
+                    let book = picked[0];
+                    (
+                        vec![json!({
+                            "name": file_name(book),
+                            "text": format::kelivo_export(book, lowercase).to_string(),
+                        })],
+                        Vec::new(),
+                    )
+                } else {
+                    // 多册：装进我们的多册壳（`{"books":[…]}`）。
+                    // 这不是 Kelivo 的标准形状，但它那边读单册、读多册都能认
+                    // （`Library::import` 也是按形状认的）。所以多册这一条
+                    // 只能用我们自己的壳，界面上要说清。
+                    let books: Vec<Value> = picked
+                        .iter()
+                        .map(|book| format::kelivo_export(book, lowercase))
+                        .map(|value| value.get("data").cloned().unwrap_or(Value::Null))
+                        .collect();
+                    (
+                        vec![json!({
+                            "name": format!("世界书-{}册.json", picked.len()),
+                            "text": json!({
+                                "version": 2,
+                                "type": "lorebooks",
+                                "books": books,
+                            })
+                            .to_string(),
+                        })],
+                        Vec::new(),
+                    )
+                }
+            }
+            "st" => {
+                // ST 一个文件一册：逐册导出。
+                let files: Vec<Value> = picked
+                    .iter()
+                    .map(|book| {
+                        json!({
+                            "name": file_name(book),
+                            "text": format::st_export(book).to_string(),
+                        })
+                    })
+                    .collect();
+                (files, Vec::new())
+            }
+            other => {
+                return Err(FfiError::new(
+                    "bad_argument",
+                    format!("认不出的格式 `{other}`；只收 kelivo / rikkahub / st"),
+                ))
+            }
+        };
+
+        Ok(json!({
+            "format": format_name,
+            "files": files,
+            "skipped": skipped,
+            "books": picked.len(),
+        }))
+    })
+}
+
 /// 工具声明占多少 token：`[{name, tokens}]`。
 ///
 /// 面板上「内置工具 / MCP 工具」那两行要它。**按与真实请求同一份声明算**——
