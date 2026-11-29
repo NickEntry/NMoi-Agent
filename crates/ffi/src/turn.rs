@@ -2008,7 +2008,11 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
 ///
 /// `text` 是**已经按勾选筛过**的库（界面那边过一遍 `LorebookStore.filterBy`），
 /// 这里只做合并与匹配，不再关心哪几册被勾了。
-fn inject_lorebook(mut turns: Vec<(Role, String)>, text: &str) -> FfiResult<Vec<(Role, String)>> {
+fn inject_lorebook(
+    mut turns: Vec<(Role, String)>,
+    text: &str,
+    table: &nmoi_core::vars::VarTable,
+) -> FfiResult<Vec<(Role, String)>> {
     use nmoi_core::lorebook::{Anchor, HistoryLine, Library};
 
     let library = Library::import(text).map_err(|error| {
@@ -2025,6 +2029,21 @@ fn inject_lorebook(mut turns: Vec<(Role, String)>, text: &str) -> FfiResult<Vec<
     if !book.enabled || book.entries.is_empty() {
         return Ok(turns);
     }
+    let lines: Vec<HistoryLine<'_>> = turns
+        .iter()
+        .map(|(role, text)| HistoryLine::new(*role, text.as_str()))
+        .collect();
+    // 具名出口（D473）：先按**这一份历史**算出这一轮哪些出口命中，
+    // 再把它们替换进已有的文本。顺序不能反——先替换的话，出口内容里
+    // 若又写了别的出口宏，就会按"还没算出来的表"去查。
+    let outlets = nmoi_core::lorebook::outlets(&book, &lines);
+    if !outlets.is_empty() {
+        let table = table.clone().with_outlets(outlets.into_iter().collect());
+        for (_, text) in turns.iter_mut() {
+            *text = nmoi_core::vars::replace(text, &table);
+        }
+    }
+    // 替换之后再摊一次历史：注入的判定要用替换后的文本（出口可能改了关键词）。
     let lines: Vec<HistoryLine<'_>> = turns
         .iter()
         .map(|(role, text)| HistoryLine::new(*role, text.as_str()))
@@ -2201,7 +2220,7 @@ pub extern "C" fn nmoi_complete_json(config: *const c_char) -> *mut c_char {
         // 这个角色自己的世界书（D313）：界面已经按勾选筛过一遍，这里只按位置注入。
         if let Some(text) = optional_str(&root, "lorebook")?.filter(|text| !text.trim().is_empty())
         {
-            turns = inject_lorebook(turns, &text)?;
+            turns = inject_lorebook(turns, &text, &nmoi_core::vars::VarTable::new(Vec::new()))?;
         }
         let turns: Vec<(Role, &str)> = turns
             .iter()
@@ -3254,6 +3273,11 @@ mod partial_tests {
     }
 
     /// 角色自己的世界书（D313）：位置照 `apply_lorebook`，一次性补全没有"轮次"。
+    /// 没有出口、没有子助手的一张空表（老测试用）。
+    fn empty_table() -> nmoi_core::vars::VarTable {
+        nmoi_core::vars::VarTable::new(Vec::new())
+    }
+
     fn book(entries: &str) -> String {
         format!(
             r#"{{"version":2,"type":"lorebooks","books":[{{"id":"b1","name":"一册","enabled":true,"entries":[{entries}]}}]}}"#
@@ -3264,6 +3288,35 @@ mod partial_tests {
         format!(
             r#"{{"id":"e1","name":"一条","enabled":true,"position":"{position}","role":"{role}","keywords":[{keywords}],"content":"{content}"}}"#
         )
+    }
+
+    /// 具名出口（D473）：`<var><outlet::名字></var>` 在一次性补全这条路上也要换掉。
+    ///
+    /// 这一条钉的是"出口真的进了文本"，不是"`outlets()` 算得对"——
+    /// 后者由 core 的 `outlets_are_not_injected_but_can_be_looked_up` 管。
+    #[test]
+    fn complete_replaces_outlet_macros() {
+        let turns = vec![
+            (
+                Role::System,
+                "开场设定：<var><outlet::天气></var>".to_string(),
+            ),
+            (Role::User, "码头上有什么事".to_string()),
+        ];
+        let text = book(
+            // `constant_active` 必须有：出口条目也是条目，没关键词又不常驻就**不激活**，
+            // 于是 `outlets()` 里没有它、宏也就取不到。ST 里出口条目通常是常驻或有关键词的。
+            r#"{"id":"e1","name":"天气","enabled":true,"position":"OUTLET","role":"SYSTEM",
+                "constantActive":true,"content":"今天下雨，风不小。","outletName":"天气"}"#,
+        );
+        let out = inject_lorebook(turns, &text, &nmoi_core::vars::VarTable::new(Vec::new()))
+            .expect("注入应当成功");
+        let system = &out[0].1;
+        assert!(
+            system.contains("今天下雨，风不小。"),
+            "出口该被换进去：{system}"
+        );
+        assert!(!system.contains("outlet::"), "宏不该留在文本里：{system}");
     }
 
     #[test]
@@ -3278,7 +3331,7 @@ mod partial_tests {
             "\"码头\"",
             "港口的规矩",
         ));
-        let out = inject_lorebook(turns, &text).expect("注入应当成功");
+        let out = inject_lorebook(turns, &text, &empty_table()).expect("注入应当成功");
         assert_eq!(out.len(), 3, "命中一条就多一条");
         assert_eq!(out[0].0, Role::System);
         assert_eq!(out[1].1, "港口的规矩", "排在系统提示之后");
@@ -3297,7 +3350,7 @@ mod partial_tests {
             "\"码头\"",
             "港口的规矩",
         ));
-        let out = inject_lorebook(turns, &text).expect("没命中也是成功");
+        let out = inject_lorebook(turns, &text, &empty_table()).expect("没命中也是成功");
         assert_eq!(out.len(), 2);
         assert_eq!(out[1].1, "今天天气");
     }
@@ -3314,7 +3367,7 @@ mod partial_tests {
             "\"码头\"",
             "先说的",
         ));
-        let out = inject_lorebook(turns, &text).unwrap();
+        let out = inject_lorebook(turns, &text, &empty_table()).unwrap();
         assert_eq!(out[0].1, "先说的");
         assert_eq!(out[0].0, Role::System);
         assert_eq!(out[1].1, "你是助手");
@@ -3323,7 +3376,7 @@ mod partial_tests {
     #[test]
     fn complete_lorebook_rejects_broken_json() {
         let turns = vec![(Role::User, "码头".to_string())];
-        let error = inject_lorebook(turns, "{ 不是 JSON").unwrap_err();
+        let error = inject_lorebook(turns, "{ 不是 JSON", &empty_table()).unwrap_err();
         assert_eq!(error.kind, "bad_argument");
     }
 

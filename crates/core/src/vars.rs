@@ -20,6 +20,13 @@
 /// 一个占位符的名字。加变量就在这里加一条，别在调用处直接拼字符串。
 pub const SUB_AGENT_INFO: &str = "sub_agent_info";
 
+/// 世界书具名出口的前缀（D473）：`<var><outlet::天气></var>`。
+///
+/// 为什么用 `outlet::` 前缀而不是直接拿名字当占位符：出口名是用户起的
+/// （ST 里可以是任意字符串），不加前缀就会与 `sub_agent_info` 这类内置变量撞名，
+/// 而撞名的表现是"某个出口突然不生效"——查起来要翻两层。
+pub const OUTLET_PREFIX: &str = "outlet::";
+
 /// 名单里的一条：调用 ID + 描述。
 ///
 /// `id` 是主 AGENT 唯一的钥匙（跨助手唯一，见 D176），`description` 是"什么时候该用它"。
@@ -33,11 +40,25 @@ pub struct SubAgentEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VarTable {
     pub sub_agents: Vec<SubAgentEntry>,
+    /// 世界书里具名出口的内容（D473）：名字 → 拼好的文本。
+    ///
+    /// 来自 `lorebook::outlets()`：同一名字的多条按优先级拼成一段。
+    /// 空 = 这一轮没有出口可取（没导入世界书、或者一条 `OUTLET` 都没命中）。
+    pub outlets: std::collections::BTreeMap<String, String>,
 }
 
 impl VarTable {
     pub fn new(sub_agents: Vec<SubAgentEntry>) -> Self {
-        Self { sub_agents }
+        Self {
+            sub_agents,
+            outlets: Default::default(),
+        }
+    }
+
+    /// 带上这一轮可取的出口（D473）。
+    pub fn with_outlets(mut self, outlets: std::collections::BTreeMap<String, String>) -> Self {
+        self.outlets = outlets;
+        self
     }
 
     /// `<var><sub_agent_info></var>` 替换成的那一块。
@@ -75,6 +96,10 @@ impl VarTable {
 
     /// 名字 → 值。加变量时在这里登记一处，`replace` 不用改。
     fn value(&self, name: &str) -> Option<String> {
+        if let Some(outlet) = name.strip_prefix(OUTLET_PREFIX) {
+            // 出口名允许带空格与中文（用户在 ST 里就是这么起的），所以只 trim 两端。
+            return self.outlets.get(outlet.trim()).cloned();
+        }
         match name {
             SUB_AGENT_INFO => Some(self.sub_agent_info()),
             _ => None,
@@ -209,6 +234,64 @@ mod tests {
             id: id.to_string(),
             description: description.to_string(),
         }
+    }
+
+    fn outlets(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(name, text)| (name.to_string(), text.to_string()))
+            .collect()
+    }
+
+    /// 出口宏（D473）：`<var><outlet::名字></var>` 换成那一份内容。
+    #[test]
+    fn outlet_macro_is_replaced_by_its_content() {
+        let table = VarTable::new(vec![]).with_outlets(outlets(&[("天气", "今天下雨。")]));
+        let text = "开场：<var><outlet::天气></var>——然后继续。";
+        assert_eq!(replace(text, &table), "开场：今天下雨。——然后继续。");
+    }
+
+    /// 名字两端的空格不算名字的一部分（用户手写时容易带一个）。
+    #[test]
+    fn outlet_name_is_trimmed() {
+        let table = VarTable::new(vec![]).with_outlets(outlets(&[("天气", "下雨")]));
+        assert_eq!(replace("<var><outlet:: 天气 ></var>", &table), "下雨");
+    }
+
+    /// 取不到就**原样保留**——与其它认不出的变量同一条规矩：
+    /// 用户写的文本不该被我们改，而"这个出口这一轮没命中"不该表现成空白。
+    #[test]
+    fn missing_outlet_is_left_alone() {
+        let table = VarTable::new(vec![]).with_outlets(outlets(&[("天气", "下雨")]));
+        let text = "<var><outlet::没有这个></var>";
+        assert_eq!(replace(text, &table), text);
+    }
+
+    /// `outlet::` 前缀让出口名不会与内置变量撞：一个叫 `sub_agent_info` 的出口
+    /// 不该把子助手名单顶掉。
+    #[test]
+    fn outlet_named_like_a_builtin_does_not_shadow_it() {
+        let table = VarTable::new(vec![entry("writer", "改文案")])
+            .with_outlets(outlets(&[("sub_agent_info", "这是出口，不是名单")]));
+        let builtin = replace("<var><sub_agent_info></var>", &table);
+        assert!(builtin.contains("id:writer"), "{builtin}");
+        assert_eq!(
+            replace("<var><outlet::sub_agent_info></var>", &table),
+            "这是出口，不是名单"
+        );
+    }
+
+    /// 同一个出口写两次就换两次。
+    #[test]
+    fn outlet_can_appear_more_than_once() {
+        let table = VarTable::new(vec![]).with_outlets(outlets(&[("天气", "雨")]));
+        assert_eq!(
+            replace(
+                "<var><outlet::天气></var>|<var><outlet::天气></var>",
+                &table
+            ),
+            "雨|雨"
+        );
     }
 
     /// 用户给的形状要一字不差（这是给模型看的协议，多一个空行都会让某些模型把 `---` 当分隔线）。
