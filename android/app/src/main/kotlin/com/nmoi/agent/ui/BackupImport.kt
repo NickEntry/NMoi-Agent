@@ -125,6 +125,47 @@ internal object BackupImport {
     }
 
     /**
+     * 启动时扫一遍 `cacheDir`，删掉我们自己的中间产物（D479 / 计划 §B.5）。
+     *
+     * 这些目录里是聊天记录与密钥的**明文副本**：`nmoi-restore-*` 是解开的包、
+     * `nmoi-backup-stage-*` 是导出时的暂存。它们在 `finally` 里会删，但页面被杀、
+     * 进程被系统收掉、导入到一半断电——那些路径上没人跑 `finally`。
+     *
+     * **判据是前缀，不是时间**。按时间删会在"刚导入到一半 App 被杀、马上重开"时
+     * 删掉正在用的那一份。前缀只匹配我们自己造的名字，用户数据一个都不碰。
+     *
+     * 返回删掉了几个（给日志）。
+     */
+    fun sweepCache(cacheDir: File): Int {
+        val prefixes = listOf("nmoi-restore-", "nmoi-backup-stage-", "nmoi-import-")
+        val entries = cacheDir.listFiles() ?: return 0
+        var removed = 0
+        for (entry in entries) {
+            if (prefixes.none { entry.name.startsWith(it) }) continue
+            if (runCatching { entry.deleteRecursively() }.getOrDefault(false)) removed += 1
+        }
+        return removed
+    }
+
+    /**
+     * 有一份导入等着换库吗（`nmoi.db.restore-pending` 在不在）。
+     *
+     * 界面上要能看见它、也要能放弃它：换库失败（或者用户导完再没打开过应用）时
+     * 它会一直躺在 `filesDir` 里，而**没有任何入口能指出它存在**——那正好撞在
+     * 铁律 ② 上（不许有"看不见的东西"）。
+     */
+    fun pendingDatabase(filesDir: File): File? =
+        File(filesDir, PENDING_DB).takeIf { it.isFile }
+
+    /** 放弃那份待换的库。返回删掉了几个字节（0 = 本来就没有）。 */
+    fun discardPendingDatabase(filesDir: File): Long {
+        val pending = File(filesDir, PENDING_DB)
+        val size = if (pending.isFile) pending.length() else 0L
+        runCatching { pending.delete() }
+        return size
+    }
+
+    /**
      * 新库确认能开之后，删掉留着的那份旧库。由 `MainActivity` 在开库闸放行之后调。
      *
      * 没放行（`Blocked` / `Failed`）就**不调**：那时候旧库是唯一能回去的那一份。
@@ -138,8 +179,7 @@ internal object BackupImport {
         File(context.filesDir, PREVIOUS_DB).isFile
 
     /** 有没有等着换的库。界面据此说"重启后生效"。 */
-    fun hasPendingDatabase(context: Context): Boolean =
-        File(context.filesDir, PENDING_DB).isFile
+    fun hasPendingDatabase(context: Context): Boolean = pendingDatabase(context.filesDir) != null
 
     /**
      * 包里收了哪几项。

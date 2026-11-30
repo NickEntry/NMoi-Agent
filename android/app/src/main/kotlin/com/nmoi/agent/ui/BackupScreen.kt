@@ -289,6 +289,33 @@ internal fun BackupScreen(
                     onClick = { importLauncher.launch(arrayOf("*/*")) },
                 )
 
+                // 待换的库：**要给一个出口**（D479 / 计划 §B.5）。
+                //
+                // 它会一直躺在 `filesDir` 里等下次冷启动换。换不进去（库坏了、被占着）
+                // 或者用户导完再没重启过，它就永远在那儿——而没有任何入口能指出它存在，
+                // 那正好撞在铁律 ②（不许有看不见的东西）上。
+                val waitingDb = remember(notice) { BackupImport.pendingDatabase(context.filesDir) }
+                if (waitingDb != null) {
+                    Text(
+                        text = "有一份导入的库在等下次启动换进去" +
+                            "（${formatBytes(waitingDb.length())}）。现在这一份还在用。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    Text(
+                        text = "放弃它",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .clickable {
+                                val freed = BackupImport.discardPendingDatabase(context.filesDir)
+                                notice = "已放弃那份待换的库，收回 ${formatBytes(freed)}"
+                            },
+                    )
+                }
+
                 if (BackupImport.hasPreviousDatabase(context)) {
                     // 新库刚换进来、还没被确认能开时才会看到这一行。
                     Text(

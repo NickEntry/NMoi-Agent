@@ -247,6 +247,11 @@ class MainActivity : ComponentActivity() {
         // 导入的数据库要在这里换进去（D471）：**必须在开库闸之前**，因为那一刻
         // 还没有任何人打开库，删旧库 + rename 是最干净的。晚一步就会碰上正在写的
         // `-wal` / `-shm`，换出来的库读的是另一份页。
+        // 缓存里的中间产物先扫掉（D479 / 计划 §B.5）：`nmoi-restore-*` 是解开的
+        // 备份包（聊天记录与密钥的明文副本），页面被杀时没人跑 `finally`。
+        // **在换库之前**：换库那一步只看 `filesDir`，与缓存无关。
+        val swept = BackupImport.sweepCache(cacheDir)
+        if (swept > 0) NLog.i("Storage", "清掉了 $swept 个上次没删干净的中间目录")
         val restored = BackupImport.applyPendingDatabase(filesDir)
         if (restored != null) NLog.i("Storage", restored)
         val databaseFile = File(filesDir, "nmoi.db").absolutePath
