@@ -16,6 +16,7 @@ pub mod backup;
 pub mod blockedit;
 pub mod calibrate;
 pub mod heal;
+pub mod kelivo;
 pub mod merge;
 pub mod migrate;
 pub mod parts;

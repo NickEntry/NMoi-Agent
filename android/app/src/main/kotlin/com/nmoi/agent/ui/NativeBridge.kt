@@ -149,6 +149,22 @@ internal object NativeBridge {
     external fun lorebookExportJson(input: String): String
 
     /**
+     * 看一眼一份 Kelivo 备份里的库（D480）：`{db}` → `KelivoProbe`。
+     *
+     * 只读：`db` 是解到 cache 里的那一份。报告里带表名与列名，
+     * 认不出来的列会如实列出来（那是"丢了什么"的依据）。
+     */
+    external fun storageKelivoProbeJson(spec: String): String
+
+    /**
+     * 把一份 Kelivo 快照转成我们的库（D480）：`{src, dest}` → `KelivoReport`。
+     *
+     * `dest` 必须是**已经建好表、内容为空**的本应用库（界面侧先造）。
+     * `blockers` 非空就代表这次一条都没写。
+     */
+    external fun storageKelivoConvertJson(spec: String): String
+
+    /**
      * 合并导入（D479）：`{base?, src, dest}` → `MergeReport`。
      *
      * `base` 是现有库（合并模式给，完全覆盖给空）；`src` 是备份里的库；

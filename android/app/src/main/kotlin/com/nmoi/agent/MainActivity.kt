@@ -67,6 +67,7 @@ import com.nmoi.agent.ui.BackupContent
 import com.nmoi.agent.ui.BackupContentScreen
 import com.nmoi.agent.ui.BackupScreen
 import com.nmoi.agent.ui.BackupImport
+import com.nmoi.agent.ui.OtherAppImportScreen
 import com.nmoi.agent.ui.StorageDetailScreen
 import com.nmoi.agent.ui.StorageBlockedScreen
 import com.nmoi.agent.ui.StorageGate
@@ -135,6 +136,9 @@ private sealed interface Route {
 
     /** 备份&恢复子页（D475）。内容清单（[BackupContent]）是它下面的二级页。 */
     data object Backup : Route
+
+    /** 从其他应用导入（D480）：备份&恢复下面的一级页，里面第一项是 Kelivo。 */
+    data object OtherAppImport : Route
 
     /** 隔离环境（D165）：安装 / 状态 / 删除 / 自检。入口在「工具与工作区」里。 */
     data object Envir : Route
@@ -935,6 +939,11 @@ class MainActivity : ComponentActivity() {
                         Route.Backup -> BackupScreen(
                             onBack = { backStack = backStack.dropLast(1) },
                             onOpenContent = { backStack = backStack + Route.BackupContent },
+                            onOpenOtherApps = { backStack = backStack + Route.OtherAppImport },
+                        )
+
+                        Route.OtherAppImport -> OtherAppImportScreen(
+                            onBack = { backStack = backStack.dropLast(1) },
                         )
 
                         Route.Skills -> SkillsScreen(

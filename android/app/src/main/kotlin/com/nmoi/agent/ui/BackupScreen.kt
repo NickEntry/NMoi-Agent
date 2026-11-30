@@ -59,6 +59,7 @@ import kotlinx.coroutines.withContext
 internal fun BackupScreen(
     onBack: () -> Unit,
     onOpenContent: () -> Unit,
+    onOpenOtherApps: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -315,6 +316,14 @@ internal fun BackupScreen(
                             },
                     )
                 }
+
+                ActionCard(
+                    title = "从其他应用导入",
+                    body = "目前支持从 Kelivo 的备份导入。先读一遍给你看会带过来什么、" +
+                        "会丢什么，确认之后才写；写入方式是合并（本机已有的不动）。",
+                    enabled = busy == null,
+                    onClick = onOpenOtherApps,
+                )
 
                 if (BackupImport.hasPreviousDatabase(context)) {
                     // 新库刚换进来、还没被确认能开时才会看到这一行。
