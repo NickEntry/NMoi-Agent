@@ -6666,3 +6666,63 @@ D454 把 `Position` 从五种扩到十种，而导入时的白名单 `POSITION_N
 
 - CI 全绿（run 46330074228），七 job
 - **未实测**：真机上设置根页的顺序、备份页两个按钮、确认卡的方式选择
+
+## D476 页面转圈：名单错配 + 返回父页重置（2026-11-30）
+
+用户 2026-11-30：「为什么备份页会有转圈加载动画啊，然后进入备份页的子页面
+返回后为什么也有转圈？父页面/层级不应该是保持加载状态吗？」
+
+两个不同的原因，撞在一起看起来像同一件事。
+
+### 一、`waitsForData` 是一份承诺，不是"这一页读过盘"
+
+`PageHost` 里 `waitsForData = true` 的意思是**这一页读完数据会调
+`PageReady.notifyReady()`**。承诺了却不举手，代价是：
+
+- 预渲染窗口白等满 600 ms（`PAGE_PREVIEW_MS`）
+- 切上去之后再遮 300 ms（`PAGE_SCREEN_MS`）
+
+加起来 900 ms 的转圈。两个页面正好都被我错误地列了进去：
+
+- `BackupScreen`：`withContext(IO)` 全在按钮回调里，首帧就是最终内容
+- `BackupContentScreen`：只同步读一次 prefs
+
+判据是**首帧有没有真数据要等**，不是"这一页有没有碰过盘"。读两个
+`File.isFile` 和读一次 SharedPreferences 都是同步的，几毫秒。
+
+### 二、返回父页时 `ready` 被重置
+
+`ready` 挂在 `remember(pageKey)` 上。从子页返回时 pageKey 变回旧值，
+`remember` 整个重建、`ready` 回到 false——父页明明已经加载过，又要等一遍。
+
+加一份 `settled: MutableSet<Any>`（**不带 pageKey**，正是要跨换页保留）：
+`markReady` 时记进去，`ready` 的初值改成 `pageKey in settled`。
+
+- 数据该重读的照旧重读（页面自己的 `LaunchedEffect` 会跑），只是不再盖转圈板
+- 重试先把这一页从 `settled` 摘掉：上一次没画出来，凭什么认为这次会快
+- 用普通 `remember` 而不是 State：只在初始化时读一次，做成 State 只会引起多余重组
+
+`PageHost` 在 `when(route)` 外面、位置固定，所以这个 `remember` 跨路由保留。
+
+### 三、加了一条对账（进 CI）
+
+`scripts/check_page_ready.py`：把 `waitsForData` 里列的每个路由，对上它渲染的
+那个页面文件，要求文件里真的出现 `PageReady.notifyReady`。
+
+错配的表现就是转圈，而编译期完全看不出来——这正是它该被机器查的原因。
+跑出来正好抓到上面那两个，其余 11 个路由都对得上。
+
+脚本里有一张人工维护的 `ROUTES` 表（路由 → 页面文件）。新增整页时除了改
+`waitsForData`，也要在这张表里补一行；漏了会被脚本点名。
+
+### 验证
+
+- 对账脚本绿（11 个路由全对上），已进 CI
+- CI 全绿（run 46356401050）
+- **未实测**：真机上备份页进出、子页返回父页的实际观感。
+  只保证"不再空等"，观感要你看一眼。
+
+### 顺带查过、没问题的
+
+- `LicensesScreen` 也异步读文件，但它没报 ready、也没进名单，行为正确
+- 其余报 ready 的 13 个页面都在名单里
