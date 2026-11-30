@@ -1,0 +1,354 @@
+package com.nmoi.agent.ui
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * 备份与恢复（D475）。
+ *
+ * 用户 2026-11-30：「备份相关的东西应该在设置页弄一个"备份&恢复"子页，
+ * 这个子页在"存储"的下方」。
+ *
+ * # 这一页与「存储」的分界
+ *
+ * 存储页回答"这台设备的空间都被谁占了"，它管的是**清**；这一页回答"怎么把它带走、
+ * 怎么搬回来"，它管的是**搬**。以前备份挤在存储页最上面一张卡里，两件事混在一起——
+ * 用户想找备份时得先想到"存储"，而那是最不像"备份"的一个词。
+ *
+ * # 三件事，按顺序摆
+ *
+ * 1. 现在会带走什么（一行入口 → 内容清单）
+ * 2. 导出（一颗按钮）
+ * 3. 恢复（一颗按钮，选完文件才问方式）
+ *
+ * 顺序不能反：导出之前先让人看清"带走什么"，恢复之前也先看清同一份清单——
+ * 那一份选择同时决定两个方向（D464）。
+ */
+@Composable
+internal fun BackupScreen(
+    onBack: () -> Unit,
+    onOpenContent: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var notice by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf<String?>(null) }
+    /** 选完文件之后、确认之前的那一份（D471）。 */
+    var pending by remember { mutableStateOf<Pair<File, BackupImport.Inspection>?>(null) }
+    var restoring by remember { mutableStateOf(false) }
+    // 每次打开都回到"合并"：覆盖会删东西，不该被记住（D474）。
+    var restoreMode by remember { mutableStateOf(BackupImport.Mode.Merge) }
+    // 清单的摘要要在从内容页回来之后重读：用户可能刚改过。
+    var summary by remember { mutableStateOf(BackupContent.load(context).summary()) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/x-7z-compressed"),
+    ) { uri ->
+        if (uri == null) {
+            busy = null
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            val selection = BackupContent.load(context)
+            busy = "正在备份…"
+            val temp = File(context.cacheDir, "nmoi-backup-${System.currentTimeMillis()}.7z")
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val report = BackupExport.run(
+                        context = context,
+                        dest = temp,
+                        selection = selection,
+                    ) { step ->
+                        busy = step
+                    }.getOrElse { error(it.message ?: "备份失败") }
+                    val out = context.contentResolver.openOutputStream(uri)
+                        ?: error("打不开目标文件")
+                    out.use { stream -> temp.inputStream().use { it.copyTo(stream) } }
+                    "已备份 ${report.kinds} 项 · ${report.entries} 个文件 · " +
+                        formatBytes(report.bytes) + "（数据库已校验）"
+                }.also {
+                    if (temp.exists()) temp.delete()
+                }
+            }
+            busy = null
+            notice = result.fold(onSuccess = { it }, onFailure = { "备份失败：${it.message}" })
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            busy = "正在读备份包…"
+            val picked = withContext(Dispatchers.IO) {
+                runCatching {
+                    // 从 SAF 复制到缓存：原生层要真路径，content uri 不是路径。
+                    val temp = File(context.cacheDir, "nmoi-import-${System.currentTimeMillis()}.7z")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        temp.outputStream().use { output -> input.copyTo(output) }
+                    } ?: error("打不开选中的文件")
+                    temp
+                }
+            }
+            busy = null
+            picked.fold(
+                onSuccess = { file ->
+                    val inspected = withContext(Dispatchers.IO) {
+                        BackupImport.inspect(context, file)
+                    }
+                    inspected.fold(
+                        onSuccess = { inspection -> pending = file to inspection },
+                        onFailure = {
+                            file.delete()
+                            notice = "读不了这个包：${it.message}"
+                        },
+                    )
+                },
+                onFailure = { notice = "导入失败：${it.message}" },
+            )
+        }
+    }
+
+    pending?.let { (file, inspection) ->
+        BackupRestoreConfirm(
+            inspection = inspection,
+            selection = BackupContent.load(context),
+            mode = restoreMode,
+            busy = restoring,
+            onMode = { if (!restoring) restoreMode = it },
+            onCancel = {
+                if (!restoring) {
+                    file.delete()
+                    pending = null
+                }
+            },
+            onConfirm = {
+                scope.launch {
+                    restoring = true
+                    val selection = BackupContent.load(context)
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            BackupImport.restore(
+                                context = context,
+                                source = file,
+                                selection = selection,
+                                mode = restoreMode,
+                            ) { step ->
+                                busy = step
+                            }.getOrElse { error(it.message ?: "恢复失败") }
+                        }
+                    }
+                    restoring = false
+                    busy = null
+                    pending = null
+                    restoreMode = BackupImport.Mode.Merge
+                    runCatching { file.delete() }
+                    notice = result.fold(
+                        onSuccess = { restoreNotice(it) },
+                        onFailure = { "恢复失败：${it.message}" },
+                    )
+                    // 库换没换、写回了几个文件：两处数字都要重读一遍。
+                    StorageGate.settle()
+                }
+            },
+        )
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BackButton(onBack = onBack)
+                Text(
+                    text = "备份&恢复",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.weight(1f).padding(start = 4.dp),
+                )
+            }
+
+            notice?.let { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                )
+            }
+            busy?.let { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // ---- 会带走什么（一份清单，两个方向）----
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenContent)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "备份与导入内容",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "选哪些项进备份；也决定导入时收哪几项",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            Text(
+                                text = summary,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(end = 6.dp),
+                            )
+                            Icon(
+                                imageVector = ActionIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+
+                ActionCard(
+                    title = if (busy != null) busy!! else "导出备份",
+                    body = "按上面那份清单打包成 .7z。数据库走 SQLite 备份 API，" +
+                        "打完会在副本上校验一遍才发布。",
+                    enabled = busy == null,
+                    onClick = { exportLauncher.launch(BackupExport.suggestedName()) },
+                )
+
+                ActionCard(
+                    title = "从备份恢复",
+                    body = if (BackupImport.hasPendingDatabase(context)) {
+                        "有一份导入的聊天记录等着下次启动换进去（现在还没生效）。"
+                    } else {
+                        "选一个 .7z 包。先读清单给你看，确认之后才写回；可以选合并或完全覆盖。"
+                    },
+                    enabled = busy == null,
+                    danger = BackupImport.hasPendingDatabase(context),
+                    onClick = { importLauncher.launch(arrayOf("*/*")) },
+                )
+
+                if (BackupImport.hasPreviousDatabase(context)) {
+                    // 新库刚换进来、还没被确认能开时才会看到这一行。
+                    Text(
+                        text = "上一次导入之前的库还留着（nmoi.db.restore-previous）。" +
+                            "新库能正常打开之后会自动删掉。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+
+                Text(
+                    text = "密钥会进备份，但只有这台机器解得开——换机之后要重填。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+/** 一颗动作 + 一句说明。`enabled=false` 时灰着，不接点击。 */
+@Composable
+private fun ActionCard(
+    title: String,
+    body: String,
+    enabled: Boolean,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = when {
+                    !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    danger -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.primary
+                },
+                modifier = Modifier
+                    .clickable(enabled = enabled, onClick = onClick)
+                    .padding(vertical = 4.dp),
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = body,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (danger) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+    }
+}

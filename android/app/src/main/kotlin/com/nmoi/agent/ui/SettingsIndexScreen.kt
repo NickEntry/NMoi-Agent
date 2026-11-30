@@ -42,6 +42,7 @@ internal fun SettingsIndexScreen(
     logSummary: String,
     toolsSummary: String,
     appSummary: String,
+    backupSummary: String,
     onOpen: (SettingsGroup) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -109,6 +110,7 @@ internal fun SettingsIndexScreen(
                                         logSummary,
                                         toolsSummary,
                                         appSummary,
+                                        backupSummary,
                                     ),
                                     onClick = { onOpen(group) },
                                 )
@@ -128,6 +130,7 @@ private fun summaryFor(
     logSummary: String,
     toolsSummary: String,
     appSummary: String,
+    backupSummary: String,
 ): String = when (group) {
     SettingsGroup.Appearance -> iconSummary
     SettingsGroup.App -> appSummary
@@ -138,9 +141,11 @@ private fun summaryFor(
     SettingsGroup.Proxy -> "开关与端口"
     SettingsGroup.Tools -> toolsSummary
     SettingsGroup.Security -> "询问与规则组"
-    SettingsGroup.Storage -> "附件"
-    SettingsGroup.Debug -> logSummary
-    SettingsGroup.About -> "GPL-3.0-only"
+    SettingsGroup.Storage -> "空间与占用"
+    SettingsGroup.Backup -> backupSummary
+    // 调试与关于合成一页之后，右侧那一个数要能同时回答两件事。
+    // 日志是最常翻的那一样，所以它在前；许可写在后面（它从不变化）。
+    SettingsGroup.DebugAbout -> "$logSummary · GPL-3.0-only"
 }
 
 /** 一行入口：标题 + 当前值 + chevron。行高 52，不再挂第二行小字。 */

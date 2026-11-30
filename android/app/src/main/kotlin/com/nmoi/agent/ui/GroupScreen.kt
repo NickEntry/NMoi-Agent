@@ -34,17 +34,15 @@ internal fun GroupScreen(
     onOpenProvider: () -> Unit,
     onOpenAssistants: () -> Unit,
     onOpenPresets: () -> Unit,
-    onOpenLicenses: () -> Unit,
     onBack: () -> Unit,
 ) {
+    // 「关于」并进「调试&关于」之后（D475），这一页只剩「默认模型&提示词」是真在用它的。
+    // 许可那一条搬去了 `DebugScreen`——那里离"版本"更近。
     val entries = buildList {
         if (group == SettingsGroup.Defaults) {
             add(GroupEntry(title = "默认模型", onClick = onOpenAssistants))
             add(GroupEntry(title = "提示词", onClick = onOpenPrompts))
             add(GroupEntry(title = "预设", onClick = onOpenPresets))
-        }
-        if (group == SettingsGroup.About) {
-            add(GroupEntry(title = "开源许可", onClick = onOpenLicenses))
         }
         pendingRows(group).forEach { row ->
             add(GroupEntry(title = row.title, pending = row.pending))

@@ -64,6 +64,7 @@ import com.nmoi.agent.ui.SkillsScreen
 import com.nmoi.agent.ui.StartupCheck
 import com.nmoi.agent.ui.TokenizerProfilesScreen
 import com.nmoi.agent.ui.BackupContentScreen
+import com.nmoi.agent.ui.BackupScreen
 import com.nmoi.agent.ui.BackupImport
 import com.nmoi.agent.ui.StorageDetailScreen
 import com.nmoi.agent.ui.StorageBlockedScreen
@@ -130,6 +131,9 @@ private sealed interface Route {
      * 而两份迟早不一致。
      */
     data object BackupContent : Route
+
+    /** 备份&恢复子页（D475）。内容清单（[BackupContent]）是它下面的二级页。 */
+    data object Backup : Route
 
     /** 隔离环境（D165）：安装 / 状态 / 删除 / 自检。入口在「工具与工作区」里。 */
     data object Envir : Route
@@ -892,6 +896,9 @@ class MainActivity : ComponentActivity() {
                             // 这一行要能回答"环境装没装"，不能为了知道点进去；route 变了就重读一次。
                             toolsSummary = (if (envirStatus.isEmpty()) "工作区" else envirStatus) + " · 原生命令",
                             appSummary = AppSettings.summary(context),
+                            // 备份页右侧那个数：清单里开了几项。与存储页那一行同一个来源
+                            // （`BackupContent.load().summary()`），不另算一份。
+                            backupSummary = BackupContent.load(context).summary(),
                             onOpen = { group ->
                                 backStack = backStack + when (group) {
                                     SettingsGroup.Providers -> Route.Provider
@@ -977,19 +984,27 @@ class MainActivity : ComponentActivity() {
                                 onOpenVoice = { backStack = backStack + Route.Voice },
                             )
 
+                            // 存储只管"清"（空间都被谁占了）；备份只管"搬"（带走 / 搬回来）。
+                            // 以前备份挤在这一页最上面，用户想找备份得先想到"存储"——
+                            // 那是最不像"备份"的一个词（D475）。
                             SettingsGroup.Storage -> StorageScreen(
                                 onBack = { backStack = backStack.dropLast(1) },
                                 onOpen = { kind -> backStack = backStack + Route.StorageDetail(kind) },
-                                onOpenBackup = { backStack = backStack + Route.BackupContent },
                             )
 
-                            SettingsGroup.Debug -> DebugScreen(
+                            SettingsGroup.Backup -> BackupScreen(
+                                onBack = { backStack = backStack.dropLast(1) },
+                                onOpenContent = { backStack = backStack + Route.BackupContent },
+                            )
+
+                            SettingsGroup.DebugAbout -> DebugScreen(
                                 logSummary = logSummary,
                                 nativeStatus = nativeStatus,
                                 onOpenLogs = { backStack = backStack + Route.Logs },
                                 onBack = { backStack = backStack.dropLast(1) },
                                 startupReport = startupReport,
                                 onOpenIssues = { backStack = backStack + Route.StorageIssues },
+                                onOpenLicenses = { backStack = backStack + Route.Licenses },
                             )
 
                             else -> GroupScreen(
@@ -998,7 +1013,6 @@ class MainActivity : ComponentActivity() {
                                 onOpenProvider = { backStack = backStack + Route.Provider },
                                 onOpenAssistants = { backStack = backStack + Route.Assistant },
                                 onOpenPresets = { backStack = backStack + Route.Preset },
-                                onOpenLicenses = { backStack = backStack + Route.Licenses },
                                 onBack = { backStack = backStack.dropLast(1) },
                             )
                         }
@@ -1051,8 +1065,8 @@ private fun waitsForData(route: Route): Boolean = when (route) {
     // 存储页挂在设置分组下，不是独立路由；它的子页也要等扫完盘。
     is Route.SettingsGroupRoute -> route.group == SettingsGroup.Storage
     is Route.StorageDetail -> true
-    // 读一次索引（很小，但它在盘上）。
-    Route.Tokenizers, Route.Skills, Route.StorageIssues, Route.BackupContent -> true
+    // 读一次索引（很小，但它在盘上）。备份页要读清单摘要与两个 pending 标记。
+    Route.Tokenizers, Route.Skills, Route.StorageIssues, Route.BackupContent, Route.Backup -> true
 
     else -> false
 }

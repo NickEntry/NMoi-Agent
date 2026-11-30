@@ -3,8 +3,10 @@ package com.nmoi.agent.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -17,10 +19,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 /**
- * 调试子页：日志入口 + 原生层状态 + 版本。
+ * 调试 & 关于（D475，用户 2026-11-30 让两页合并）。
  *
- * **日志开关不在这页**：三种通道各自的开关在上一个页面（日志 → 齿轮）里，
- * 同一个设置只给一个控制点，两个地方都能改的话，改完不知道哪边是生效的。
+ * 两件事本来就都是"平时不看、出问题时翻"的那一类，分成两页之后每页只有两三行。
+ * 合并之后顺序是：**先能动手的，再只读的**——
+ *
+ * 1. 日志（点进去看）
+ * 2. 原生层状态（坏了要立刻知道）
+ * 3. 库体检（点进去修）
+ * 4. 启动对账（只读）
+ * 5. 版本与许可（只读，且从不变化）
+ *
+ * **日志开关不在这页**：三种通道各自的开关在日志页的齿轮里，同一个设置只给一个
+ * 控制点——两个地方都能改的话，改完不知道哪边是生效的。
  */
 @Composable
 internal fun DebugScreen(
@@ -37,6 +48,8 @@ internal fun DebugScreen(
     startupReport: String = "",
     /** 进「库体检」（D451）。 */
     onOpenIssues: () -> Unit = {},
+    /** 进「开源许可」（D475：原来在「关于」那一页）。 */
+    onOpenLicenses: () -> Unit = {},
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -46,7 +59,7 @@ internal fun DebugScreen(
             ) {
                 BackButton(onBack = onBack)
                 Text(
-                    text = "调试",
+                    text = "调试&关于",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.weight(1f).padding(start = 4.dp),
@@ -155,7 +168,7 @@ internal fun DebugScreen(
                 )
 
                 Text(
-                    text = "版本",
+                    text = "版本与许可",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp),
@@ -164,8 +177,36 @@ internal fun DebugScreen(
                     text = "骨架阶段 0.0.1-dev · GPL-3.0-only · 构建号等 release 链路接上再显示（P9）",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp),
                 )
+                // 许可原来在单独一页「关于」里，那一页只有这一行——并过来之后
+                // 它是一条能点的行，与上面「日志」「库体检」同一个形状。
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenLicenses)
+                        .padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "开源许可",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "本项目与随包组件各自的许可全文",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = "›",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(24.dp))
             }
         }
     }

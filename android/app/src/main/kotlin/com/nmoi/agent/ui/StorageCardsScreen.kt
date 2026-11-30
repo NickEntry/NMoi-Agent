@@ -1,7 +1,5 @@
 package com.nmoi.agent.ui
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -56,13 +54,7 @@ internal fun StorageCardsScreen(
     var notice by remember(kind) { mutableStateOf<String?>(null) }
     var busy by remember(kind) { mutableStateOf<String?>(null) }
     var reload by remember(kind) { mutableStateOf(0) }
-    // 导入（D471）：选文件 → 读清单 → 确认卡 → 写回。三步分开，因为第二步要
-    // 让用户在按下去之前看见"会写回什么、包里缺什么"。
-    var pending by remember(kind) { mutableStateOf<Pair<File, BackupImport.Inspection>?>(null) }
-    var restoring by remember(kind) { mutableStateOf(false) }
-    // 恢复方式（D474）：默认合并。覆盖会删东西，所以**不记上次的选择**——
-    // 每次打开都回到"不删任何东西"的那一档，用户要删得自己再选一次。
-    var restoreMode by remember(kind) { mutableStateOf(BackupImport.Mode.Merge) }
+
     /** 三项尺寸：缓存是 1 个，日志是 3 个，聊天记录是 3 个。按行号对上。 */
     var sizes by remember(kind) { mutableStateOf(List(3) { 0L }) }
 
@@ -78,136 +70,6 @@ internal fun StorageCardsScreen(
             }
         }
         PageReady.notifyReadyAfterFrame()
-    }
-
-    // 备份（D464）：按「备份与导入内容」那一页的选择打包，不再只备份数据库。
-    //
-    // 名字用 `.7z`：现在是一个包含数据库与其余文件的包，不再是单个 `.db`。
-    // 扩展名同时是给系统文件选择器的提示——用户看到 `.7z` 就知道这不是能直接打开的库。
-    val backupLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/x-7z-compressed"),
-    ) { uri ->
-        if (uri == null) {
-            busy = null
-            return@rememberLauncherForActivityResult
-        }
-        scope.launch {
-            val selection = BackupContent.load(context)
-            busy = "正在备份…"
-            val temp = File(context.cacheDir, "nmoi-backup-${System.currentTimeMillis()}.7z")
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val report = BackupExport.run(
-                        context = context,
-                        dest = temp,
-                        selection = selection,
-                    ) {
-                        // 进度写进 `busy`：这三步各自要几秒，不给字就像卡住了。
-                        busy = it
-                    }.getOrElse { error(it.message ?: "备份失败") }
-                    val out = context.contentResolver.openOutputStream(uri)
-                        ?: error("打不开目标文件")
-                    out.use { stream -> temp.inputStream().use { it.copyTo(stream) } }
-                    "已备份 ${report.kinds} 项 · ${report.entries} 个文件 · " +
-                        formatBytes(report.bytes) + "（数据库已校验）"
-                }.also {
-                    if (temp.exists()) temp.delete()
-                }
-            }
-            busy = null
-            notice = result.fold(
-                onSuccess = { it },
-                onFailure = { "备份失败：${it.message}" },
-            )
-            reload += 1
-        }
-    }
-
-    // 导入（D471）：只认 `.7z`。包里的清单先读一遍，再让用户确认。
-    //
-    // 为什么不在选完文件就直接写：写回是不可撤销的（同名覆盖）。先摆一张卡，
-    // 把"包里有什么、会写哪几项、聊天记录要不要重启"说清，按下去才写。
-    val importLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            busy = "正在读备份包…"
-            val picked = withContext(Dispatchers.IO) {
-                runCatching {
-                    // 从 SAF 复制到缓存：原生层要的是一个真路径，而 content uri 不是路径。
-                    val temp = File(context.cacheDir, "nmoi-import-${System.currentTimeMillis()}.7z")
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        temp.outputStream().use { output -> input.copyTo(output) }
-                    } ?: error("打不开选中的文件")
-                    temp
-                }
-            }
-            busy = null
-            picked.fold(
-                onSuccess = { file ->
-                    val inspected = withContext(Dispatchers.IO) {
-                        BackupImport.inspect(context, file)
-                    }
-                    inspected.fold(
-                        onSuccess = { inspection -> pending = file to inspection },
-                        onFailure = {
-                            file.delete()
-                            notice = "读不了这个包：${it.message}"
-                        },
-                    )
-                },
-                onFailure = { notice = "导入失败：${it.message}" },
-            )
-        }
-    }
-
-    pending?.let { (file, inspection) ->
-        BackupRestoreConfirm(
-            inspection = inspection,
-            selection = BackupContent.load(context),
-            mode = restoreMode,
-            busy = restoring,
-            onMode = { if (!restoring) restoreMode = it },
-            onCancel = {
-                if (!restoring) {
-                    file.delete()
-                    pending = null
-                }
-            },
-            onConfirm = {
-                scope.launch {
-                    restoring = true
-                    val selection = BackupContent.load(context)
-                    val result = withContext(Dispatchers.IO) {
-                        runCatching {
-                            BackupImport.restore(
-                                context = context,
-                                source = file,
-                                selection = selection,
-                                mode = restoreMode,
-                            ) { step ->
-                                busy = step
-                            }.getOrElse { error(it.message ?: "恢复失败") }
-                        }
-                    }
-                    restoring = false
-                    busy = null
-                    pending = null
-                    // 下一次打开回到"合并"：覆盖是一次性的决定，不该被记住。
-                    restoreMode = BackupImport.Mode.Merge
-                    runCatching { file.delete() }
-                    notice = result.fold(
-                        onSuccess = { restoreNotice(it) },
-                        onFailure = { "恢复失败：${it.message}" },
-                    )
-                    // 库换没换、写回了几个文件：两处数字都要重读一遍，
-                    // 否则这一页还写着恢复之前的字节数。
-                    reload += 1
-                    StorageGate.settle()
-                }
-            },
-        )
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -309,18 +171,9 @@ internal fun StorageCardsScreen(
 
                     StorageKind.Other -> OtherCards()
 
-                    StorageKind.Chat -> ChatCards(
-                        bytes = sizes,
-                        busy = busy,
-                        // 唯一的启动点：`ChatCards` 只管举手，不自己开文件选择器。
-                        // 两处都 launch 的话，点一下会弹两次。
-                        onBackup = {
-                            backupLauncher.launch(BackupExport.suggestedName())
-                        },
-                        onRestore = { importLauncher.launch(arrayOf("*/*")) },
-                        pendingRestore = BackupImport.hasPendingDatabase(context),
-                        previousRestore = BackupImport.hasPreviousDatabase(context),
-                    )
+                    // 备份与恢复不在这页（D475）：它们在设置根页的「备份&恢复」里。
+                    // 这里只报"这个库占多少"，不给动作——一个动作只留一个入口。
+                    StorageKind.Chat -> ChatCards(bytes = sizes)
 
                     else -> Unit
                 }
@@ -383,17 +236,7 @@ private fun OtherCards() {
  * 所以这里连"清理"两个字都不出现，换成一句"要清会话请去侧边栏"。
  */
 @Composable
-private fun ChatCards(
-    bytes: List<Long>,
-    /** 非空 = 正在做，里面是"正在做什么"。按钮文案直接用它。 */
-    busy: String?,
-    onBackup: () -> Unit,
-    onRestore: () -> Unit,
-    /** 有一份导入的库等着下次启动换进去。 */
-    pendingRestore: Boolean,
-    /** 上一次导入换下来的旧库还留着（新库还没被确认能开）。 */
-    previousRestore: Boolean,
-) {
+private fun ChatCards(bytes: List<Long>) {
     val rows = listOf(
         Triple("聊天数据库", "nmoi.db", bytes.getOrElse(0) { 0L }),
         Triple("写入日志", "nmoi.db-wal", bytes.getOrElse(1) { 0L }),
@@ -407,77 +250,12 @@ private fun ChatCards(
             actions = emptyList(),
         )
     }
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = busy ?: "备份",
-                style = MaterialTheme.typography.labelLarge,
-                color = if (busy != null) {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                } else {
-                    MaterialTheme.colorScheme.primary
-                },
-                modifier = Modifier
-                    .clickable(enabled = busy == null) { onBackup() }
-                    .padding(vertical = 4.dp),
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "按「备份与导入内容」里勾的那几项打包；要清会话请去侧边栏长按。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = "从备份恢复",
-                style = MaterialTheme.typography.labelLarge,
-                color = if (busy != null) {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                } else {
-                    MaterialTheme.colorScheme.primary
-                },
-                modifier = Modifier
-                    .clickable(enabled = busy == null, onClick = onRestore)
-                    .padding(vertical = 4.dp),
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = if (pendingRestore) {
-                    "有一份导入的聊天记录等着下次启动换进去（现在还没生效）。"
-                } else {
-                    "选一个 .7z 备份包。先读清单给你看，确认之后才写回；同名覆盖，别的不删。"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = if (pendingRestore) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-            if (previousRestore) {
-                // 新库刚换进来、还没被确认能开时才会看到这一行：旧库还在盘上，
-                // 说清它在哪儿，用户想换回去的时候不用猜。
-                Text(
-                    text = "上一次导入之前的库还留着（nmoi.db.restore-previous）。" +
-                        "新库能正常打开之后会自动删掉。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-        }
-    }
+    Text(
+        text = "要清会话请去侧边栏长按；要备份或恢复请去设置 →「备份&恢复」。",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 4.dp),
+    )
 }
 
 /** 一张卡：标题 + 一句说明 + 右边的数字 + 一行动作。**没有文件行**。 */
