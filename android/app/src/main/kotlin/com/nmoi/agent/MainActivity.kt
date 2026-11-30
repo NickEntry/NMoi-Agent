@@ -63,6 +63,7 @@ import com.nmoi.agent.ui.EnvirScreen
 import com.nmoi.agent.ui.SkillsScreen
 import com.nmoi.agent.ui.StartupCheck
 import com.nmoi.agent.ui.TokenizerProfilesScreen
+import com.nmoi.agent.ui.BackupContent
 import com.nmoi.agent.ui.BackupContentScreen
 import com.nmoi.agent.ui.BackupScreen
 import com.nmoi.agent.ui.BackupImport
@@ -906,6 +907,10 @@ class MainActivity : ComponentActivity() {
                                     SettingsGroup.Lorebook -> Route.Lorebook
                                     SettingsGroup.Proxy -> Route.Proxy
                                     SettingsGroup.Security -> Route.Security
+                                    // 备份&恢复是一个独立路由：它自己下面还挂着
+                                    // 内容清单那一页（D475）。挂在分组下面的话，
+                                    // `SettingsGroupRoute` 那一层还得再分一次。
+                                    SettingsGroup.Backup -> Route.Backup
                                     else -> Route.SettingsGroupRoute(group)
                                 }
                             },
@@ -920,6 +925,11 @@ class MainActivity : ComponentActivity() {
                         Route.BackupContent -> BackupContentScreen(
                             context = context,
                             onBack = { backStack = backStack.dropLast(1) },
+                        )
+
+                        Route.Backup -> BackupScreen(
+                            onBack = { backStack = backStack.dropLast(1) },
+                            onOpenContent = { backStack = backStack + Route.BackupContent },
                         )
 
                         Route.Skills -> SkillsScreen(
@@ -990,11 +1000,6 @@ class MainActivity : ComponentActivity() {
                             SettingsGroup.Storage -> StorageScreen(
                                 onBack = { backStack = backStack.dropLast(1) },
                                 onOpen = { kind -> backStack = backStack + Route.StorageDetail(kind) },
-                            )
-
-                            SettingsGroup.Backup -> BackupScreen(
-                                onBack = { backStack = backStack.dropLast(1) },
-                                onOpenContent = { backStack = backStack + Route.BackupContent },
                             )
 
                             SettingsGroup.DebugAbout -> DebugScreen(
