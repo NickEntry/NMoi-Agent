@@ -419,6 +419,38 @@ char *nmoi_sevenz_read_json(const char *spec);
  */
 char *nmoi_sevenz_extract_json(const char *spec);
 
+/* ---- 持久终端（D477）----------------------------------------------------- */
+
+/*
+ * 一扇真 PTY：`forkpty` 起 shell，主设备上的字节原样交给调用方。
+ *
+ * 与 `nmoi_terminal_run_json`（D395，一行命令跑一次）的分工：
+ * 那一条给"跑个命令看看结果"，这一组给"要在里面待着"——`cd`、`read`、
+ * `vim`、`opencode` 都是后者。两者不互相替代。
+ *
+ * 读是"给偏移、拿增量"：`since` 传上一次的 `next`，只回新到的那一段。
+ * 偏移**必须**用返回值，不能自己加——缓冲超上限时起点会跳。
+ * 字节一律 base64（终端里可能出现半个 UTF-8 字符与 `\x00`）。
+ */
+
+/* { "id": "t:1", "spec": { "cwd": …, "argv": […], "env": {…}, "cols": 40, "rows": 24 } } */
+char *nmoi_pty_open_json(const char *spec);
+
+/* { "id": …, "since": 0 } → { data, next, dropped, closed } */
+char *nmoi_pty_read_json(const char *spec);
+
+/* { "id": …, "data": "<base64>" } → { written }（可能小于全长，剩下的再送一次） */
+char *nmoi_pty_write_json(const char *spec);
+
+/* { "id": …, "cols": 40, "rows": 24 } */
+char *nmoi_pty_resize_json(const char *spec);
+
+/* { "id": … } → { closed }，幂等 */
+char *nmoi_pty_close_json(const char *spec);
+
+/* { "id": … } → { alive } */
+char *nmoi_pty_alive_json(const char *spec);
+
 /* ---- 文本 ---------------------------------------------------------------- */
 
 /* 脱敏。命中记录只给 kind 与 matched_len，**不回显原文**。 */

@@ -2346,6 +2346,117 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_sevenzExtractJson<'lo
     to_jstring(&mut env, text)
 }
 
+/// `NativeBridge.ptyOpenJson(spec)`：开一扇持久终端（D477）。
+///
+/// 六个动词形状一样（一个 JSON 文本进出），这里只做转发；
+/// 真正的 PTY 在 `nmoi_core::pty`（`forkpty` + 读线程 + `TIOCSWINSZ`）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyOpenJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match c_string(spec, "spec") {
+            Ok(c_spec) => take_json(crate::pty::nmoi_pty_open_json(c_spec.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
+/// `NativeBridge.ptyReadJson(spec)`：读增量（`since` 之后的新字节）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyReadJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match c_string(spec, "spec") {
+            Ok(c_spec) => take_json(crate::pty::nmoi_pty_read_json(c_spec.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
+/// `NativeBridge.ptyWriteJson(spec)`：把按键原样送进去。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyWriteJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match c_string(spec, "spec") {
+            Ok(c_spec) => take_json(crate::pty::nmoi_pty_write_json(c_spec.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
+/// `NativeBridge.ptyResizeJson(spec)`：改窗口大小（全屏程序靠它重排）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyResizeJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match c_string(spec, "spec") {
+            Ok(c_spec) => take_json(crate::pty::nmoi_pty_resize_json(c_spec.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
+/// `NativeBridge.ptyCloseJson(spec)`：关掉（幂等）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyCloseJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match c_string(spec, "spec") {
+            Ok(c_spec) => take_json(crate::pty::nmoi_pty_close_json(c_spec.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
+/// `NativeBridge.ptyAliveJson(spec)`：子进程还活着吗。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyAliveJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match c_string(spec, "spec") {
+            Ok(c_spec) => take_json(crate::pty::nmoi_pty_alive_json(c_spec.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
 /// `NativeBridge.storageBackupJson(handle, dest)`：备份到 `dest`，验证通过才发布（D48）。
 ///
 /// 提速的判据在 `crates/storage/src/backup.rs`（D424）：步长与 `journal_mode` 两处，

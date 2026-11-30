@@ -116,6 +116,30 @@ internal object NativeBridge {
      */
     external fun sevenzExtractJson(spec: String): String
 
+    // ---- 持久终端（D477）-----------------------------------------------
+    //
+    // 六个动词一个形状：一个 JSON 文本进出。为什么不是十个参数：
+    // 这六个里有一半带"可选"，写成参数会让 JNI 签名跟着界面的每一次调整而变，
+    // 而签名一变就要两边同时改（漏一边是 `UnsatisfiedLinkError`，编译期看不出来）。
+
+    /** 开一扇 PTY。`{id, spec:{cwd, argv, env, cols, rows}}`。 */
+    external fun ptyOpenJson(spec: String): String
+
+    /** 读增量。`{id, since}` → `{data(base64), next, dropped, closed}`。 */
+    external fun ptyReadJson(spec: String): String
+
+    /** 写字节。`{id, data(base64)}` → `{written}`（可能小于全长）。 */
+    external fun ptyWriteJson(spec: String): String
+
+    /** 改窗口大小。全屏程序靠它重排。 */
+    external fun ptyResizeJson(spec: String): String
+
+    /** 关掉。幂等。 */
+    external fun ptyCloseJson(spec: String): String
+
+    /** 子进程还活着吗。 */
+    external fun ptyAliveJson(spec: String): String
+
     /**
      * 把世界书导成三种外部格式之一（D464）：`{format, files:[{name,text}], books}`。
      *

@@ -39,6 +39,8 @@ mod jni_bridge;
 mod json;
 pub mod preset;
 mod proxy;
+/// 持久 PTY（D477）：终端那一页的底座。
+pub mod pty;
 mod settings;
 /// 7z 打包（D425）：界面上「导出」那一颗按钮的落点。
 pub mod sevenz;
