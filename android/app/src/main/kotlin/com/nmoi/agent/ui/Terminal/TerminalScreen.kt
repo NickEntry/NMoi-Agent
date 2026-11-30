@@ -13,11 +13,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -27,7 +25,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,35 +36,41 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nmoi.agent.ui.ActionIcons
 import com.nmoi.agent.ui.BackButton
 import com.nmoi.agent.ui.BlurOnLeaveApp
-import com.nmoi.agent.ui.OnImeHidden
 import com.nmoi.agent.ui.IconActionButton
 import com.nmoi.agent.ui.MenuSheet
+import com.nmoi.agent.ui.OnImeHidden
 import com.nmoi.agent.ui.SheetItem
-import kotlinx.coroutines.launch
 
 /**
- * 终端（D395 / D397 / D399）：**命令回显式**，不是真 PTY。
+ * 终端（D478）：**真 PTY + 画布网格**。
  *
- * 一行一条命令、输出追加到滚动区、提示符自己画。能跑脚本与构建，
- * 跑不了 `vim` / `top` 这类全屏程序——那一类在按下之前就拦下来并说清替代办法。
+ * 上一版（D395）是"命令回显式"：一行一条命令、输出追加到列表、提示符自己画。
+ * 它跑不了 `read` / `sudo` / `vim` / `cd`——用户截图里 `read $i` 立刻返回就是这个。
+ * 这一版把底座换成了 `forkpty`（D477），界面这一侧只负责两件事：
  *
- * # 会话（D399）
+ * 1. **解释字节流**（`VtParser`）并画成网格（`TerminalCanvas`）；
+ * 2. **把键盘上的东西原样送进去**——没有"提交一条命令"这回事，`Enter` 就是 `\r`。
  *
- * 返回**不销毁**：会话活在 `TerminalSessions`（进程级），再点进来打开已有的那个。
- * 顶部一排胶囊是会话列表，长按给「重命名 / 关闭」。
+ * # 输入为什么藏着一个 1dp 的输入框
  *
- * # 底栏（D397）
+ * 自己接 `KeyEvent` 拿不到输入法的候选词与组合状态：拼音打到一半，你只看到字母
+ * 在 shell 里跳。所以留一个 `BasicTextField` 在画布下面，靠它拿 IME，
+ * 再把内容变化翻成字节写进 PTY。
  *
- * 两排可配键，默认照 Termux 那张图。**修饰键按下变选中态**，再按一个字母就组合发送
- * （`Ctrl+C` = 0x03）。输入的不是单个字母就取消选中、什么都不发——猜一个反而更糟。
+ * # 组合输入不能边打边写
+ *
+ * 拼音候选阶段 `composition` 非空，那时候写字节会把 shell 弄乱（半截拼音会被当成
+ * 命令）。判据是：组合中**不写**，commit 之后才写。
  */
 @Composable
 internal fun TerminalScreen(
@@ -76,210 +79,116 @@ internal fun TerminalScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
-
-    // 进页面：有会话就复用，没有才建（用户 2026-11-24 明确要求）。
-    val initial = remember(workspaceId) {
-        val shell = ShellSessions.default()
-        TerminalSessions.openOrCreate(
-            workspaceId = workspaceId,
-            workspacePath = workspacePath,
-            label = shell.label,
-            shellLabel = shell.label,
-        )
-    }
-    var activeId by remember { mutableStateOf(initial.id) }
-    val session = TerminalSessions.sessions.firstOrNull { it.id == activeId } ?: initial
-
-    var draft by remember(activeId) { mutableStateOf("") }
-    var historyIndex by remember(activeId) { mutableStateOf(-1) }
-    // 键盘只在"点过终端"之后出现（D417）：跟 Termux 一样，点一下正文就呼出，
-    // 敲的字直接长在提示符后面，没有另起一行的输入框。
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
-    var focused by remember { mutableStateOf(false) }
-    // 焦点落到那一行之后才叫键盘：`requestFocus` 是异步生效的，
-    // 同一帧里叫 `show()` 有一半机型不认（点了没反应）。
-    LaunchedEffect(focused) {
-        if (focused) {
-            keyboard?.show()
-            // 键盘一弹起来正文区会变矮，输入行可能被挤出屏幕：滚到底再敲。
-            listState.animateScrollToItem(session.lines.size)
-        }
+
+    // 进页面：有会话就复用，没有才建（用户 2026-11-24 明确要求）。
+    //
+    // **建会话是副作用，不能写在 `remember { }` 里**：那是在组合阶段跑，组合被取消
+    // 或者重跑一次就会多开一扇 PTY（表现是"进一次终端多一个 shell"）。
+    // 所以先只算一个 id，真正的 `openOrCreate` 放进 `LaunchedEffect`。
+    //
+    // 初始行列数给一个保守值；真正的尺寸由画布第一帧回调过来。
+    var activeId by remember(workspaceId) {
+        mutableStateOf(TerminalSessions.existingId(workspaceId) ?: "")
     }
-    // 切后台 / 手势退到桌面时放掉焦点：回来那一刻系统不会再自己把键盘弹起来。
+    LaunchedEffect(workspaceId) {
+        val opened = TerminalSessions.openOrCreate(
+            workspaceId = workspaceId,
+            workspacePath = TerminalSessions.resolveCwd(workspacePath),
+            target = ShellTargets.default(),
+            cols = 40,
+            rows = 20,
+        )
+        if (activeId.isEmpty()) activeId = opened.id
+    }
+    val session = TerminalSessions.sessions.firstOrNull { it.id == activeId }
+    if (session == null) {
+        // 第一帧还没有会话（`LaunchedEffect` 还没跑）：给一屏空的，别崩。
+        TerminalPlaceholder(onBack = onBack)
+        return
+    }
+    // 重画信号只在画布里读（见 `TerminalCanvas` 的 `revision` 参数）。
+
+    var focused by remember { mutableStateOf(false) }
+    var scrollback by remember(activeId) { mutableStateOf(0) }
+    var modifiers by remember(activeId) { mutableStateOf<Set<TerminalKey>>(emptySet()) }
+    var sessionSheet by remember { mutableStateOf(false) }
+    var renameSheet by remember { mutableStateOf<TerminalSession?>(null) }
+    var keysSheet by remember { mutableStateOf(false) }
+    var notice by remember(activeId) { mutableStateOf<String?>(null) }
+    // 布局只读一次：`SharedPreferences` 第一次读会碰磁盘，每次重组读一遍是在主线程上做 IO。
+    // 改完布局那一页返回时 `keysSheet` 变 false，这个 key 会跟着重读一次。
+    val layout = remember(keysSheet) { TerminalPrefs.layout(context) }
+
+    LaunchedEffect(focused) {
+        if (focused) keyboard?.show()
+    }
+    // 通知的同步在会话表里做（`TerminalSessions.attach`）：页面销毁之后 PTY 死了，
+    // 也要把那颗通知收掉，而这一页的 `LaunchedEffect` 那时候已经不在了。
+    LaunchedEffect(Unit) { TerminalSessions.attach(context.applicationContext) }
     BlurOnLeaveApp {
         focusManager.clearFocus()
         keyboard?.hide()
     }
-    // 用户自己把键盘按回去了：焦点跟着掉，否则下次点任意地方它又冒出来。
     OnImeHidden { focusManager.clearFocus() }
-    var notice by remember(activeId) { mutableStateOf<String?>(null) }
-    // 修饰键选中态（D397）：按下变选中，再按一个字母组合发送。
-    var modifiers by remember(activeId) { mutableStateOf<Set<TerminalKey>>(emptySet()) }
-    var sessionSheet by remember { mutableStateOf(false) }
-    var renameSheet by remember { mutableStateOf<TerminalSession?>(null) }
-    var closeAsk by remember { mutableStateOf<TerminalSession?>(null) }
-    var keysSheet by remember { mutableStateOf(false) }
 
-    val shell = remember(session.shellLabel) {
-        ShellSessions.all.firstOrNull { it.label == session.shellLabel } ?: ShellSessions.default()
-    }
-
-    // 首屏给一行提示符。
-    LaunchedEffect(activeId) {
-        if (session.lines.isEmpty()) {
-            session.append(TerminalLine.Prompt(shell.label, workspacePath))
-        }
-    }
-
-    /** 发一段字节（控制字符 / 组合键）。 */
+    /** 发一段字节；没有接收方时说清。 */
     fun send(bytes: ByteArray?) {
         if (bytes == null || bytes.isEmpty()) return
-        if (!session.busy) {
-            // 没有命令在跑：字节没人收。写清楚，别让人以为按了没反应。
-            notice = "现在没有命令在跑，按键没有接收方"
-            return
-        }
-        scope.launch {
-            val written = shell.write(session.id, bytes)
-            if (written == 0) notice = "这条命令已经不再读了（可能刚结束）"
-        }
+        session.send(bytes)
     }
 
-    fun submit() {
-        val command = draft.trim()
-        if (command.isEmpty() || session.busy) return
-        val blocked = ShellRules.blockedReason(command)
-        if (blocked != null) {
-            session.append(TerminalLine.Command(command))
-            session.append(TerminalLine.Notice(blocked))
-            draft = ""
-            return
-        }
-        session.append(TerminalLine.Command(command))
-        draft = ""
-        historyIndex = -1
-        val next = ShellRules.pushHistory(session.history, command)
-        session.history = next
-        TerminalPrefs.setHistory(context, next)
-        session.busy = true
-        scope.launch {
-            shell.run(session.id, command, workspacePath).fold(
-                onSuccess = { result ->
-                    if (result.stdout.isNotEmpty()) {
-                        session.append(TerminalLine.Output(result.stdout.trimEnd('\n')))
-                    }
-                    if (result.stderr.isNotEmpty()) {
-                        session.append(TerminalLine.Error(result.stderr.trimEnd('\n')))
-                    }
-                    if (result.isEmpty) session.append(TerminalLine.Notice("（没有输出）"))
-                    session.append(TerminalLine.Notice(result.summary()))
-                    if (result.changes.isNotEmpty()) {
-                        session.append(
-                            TerminalLine.Notice(
-                                "改了 ${result.changes.size} 个文件：" + result.changes.joinToString("、"),
-                            ),
-                        )
-                    }
-                },
-                onFailure = { session.append(TerminalLine.Error(it.message ?: "跑不起来")) },
-            )
-            session.busy = false
-            TerminalNotifications.sync(context)
-        }
-    }
-
-    /** 上下键翻历史。返回 null = 已经到头，草稿不动。 */
-    fun historyStep(delta: Int): String? {
-        val list = session.history
-        if (list.isEmpty()) return null
-        val from = if (historyIndex < 0) {
-            if (delta < 0) list.size else return null
-        } else {
-            historyIndex + delta
-        }
-        if (from < 0 || from >= list.size) return null
-        historyIndex = from
-        return list[from]
-    }
-
-    /** 按一颗键（D397 / D417）。 */
     fun press(key: TerminalKey) {
         if (key.isModifier) {
             modifiers = if (modifiers.contains(key)) modifiers - key else modifiers + key
             return
         }
-        if (key.isLocal) {
-            when (key) {
-                TerminalKey.Copy -> {
-                    val text = session.lines.joinToString("\n") { it.plain() }
-                    val clipboard = context
-                        .getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+        when (key) {
+            TerminalKey.Copy -> {
+                // 复制的是**当前屏**（不含历史）。历史要复制就先用 ↑ 翻上去，
+                // 画布上看到的与复制到的是同一份——那是"所见即所得"。
+                val text = session.copyText()
+                if (text.isEmpty()) {
+                    notice = "屏幕是空的，没有可复制的"
+                } else {
+                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                         as android.content.ClipboardManager
-                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("终端", text))
-                    notice = "已复制 ${text.length} 个字符"
+                    clipboard.setPrimaryClip(
+                        android.content.ClipData.newPlainText("终端", text),
+                    )
+                    notice = "已复制当前屏 ${text.length} 个字符"
                 }
-
-                TerminalKey.Paste -> {
-                    val clipboard = context
-                        .getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                        as android.content.ClipboardManager
-                    val text = clipboard.primaryClip
-                        ?.takeIf { it.itemCount > 0 }
-                        ?.getItemAt(0)
-                        ?.coerceToText(context)
-                        ?.toString()
-                        .orEmpty()
-                    if (text.isEmpty()) {
-                        notice = "剪贴板是空的"
-                    } else {
-                        draft += text.replace("\n", " ")
-                        notice = "已粘贴 ${text.length} 个字符"
-                    }
-                }
-
-                else -> Unit
+                modifiers = emptySet()
+                return
             }
-            return
-        }
-        // 没有命令在跑的时候，回车与上下键是**这一层**的动作，不是往管道里写字节
-        // （D417）：这个终端是一行一条命令，没有 PTY 收这些字节，发过去只会得到
-        // "没有接收方"。回车 = 跑这一条，上下 = 翻历史。
-        if (!session.busy && modifiers.isEmpty()) {
-            when (key) {
-                TerminalKey.Enter -> {
-                    submit()
-                    return
-                }
 
-                TerminalKey.Up -> {
-                    val next = historyStep(-1)
-                    if (next != null) draft = next
-                    return
+            TerminalKey.Paste -> {
+                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                    as android.content.ClipboardManager
+                val text = clipboard.primaryClip
+                    ?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)
+                    ?.coerceToText(context)
+                    ?.toString()
+                    .orEmpty()
+                if (text.isEmpty()) {
+                    notice = "剪贴板是空的"
+                } else {
+                    // 换行换成回车：贴进来的多行文本要逐行执行。
+                    // 裸 LF 在 PTY 里只换行、不回行首，表现是斜着一路往右下走。
+                    send(TerminalInput.bytesFor(text))
+                    notice = "已粘贴 ${text.length} 个字符"
                 }
-
-                TerminalKey.Down -> {
-                    val next = historyStep(1)
-                    if (next != null) draft = next
-                    return
-                }
-
-                else -> Unit
+                modifiers = emptySet()
+                return
             }
+
+            else -> Unit
         }
         send(TerminalKeys.bytesFor(key, modifiers))
-        modifiers = TerminalKeys.afterSend(modifiers)
-    }
-
-    // 滚到**输入行**（D417）：列表最后一项是输入行，所以目标下标是 `lines.size`，
-    // 不是 `lines.lastIndex`——差一就停在最后一行输出上，敲字的地方还在屏幕外。
-    LaunchedEffect(session.lines.size) {
-        if (session.lines.isNotEmpty() && !listState.canScrollForward) {
-            listState.animateScrollToItem(session.lines.size)
-        }
+        modifiers = emptySet()
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -305,7 +214,7 @@ internal fun TerminalScreen(
                 )
             }
 
-            // 会话胶囊（D399）：一排，点切换，长按给重命名 / 关闭。
+            // 会话胶囊：一排，点切换，长按重命名。
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -313,7 +222,7 @@ internal fun TerminalScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                androidx.compose.foundation.lazy.LazyRow(
+                LazyRow(
                     modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -333,9 +242,10 @@ internal fun TerminalScreen(
                     onClick = {
                         val fresh = TerminalSessions.create(
                             workspaceId = workspaceId,
-                            workspacePath = workspacePath,
-                            label = shell.label,
-                            shellLabel = shell.label,
+                            workspacePath = TerminalSessions.resolveCwd(workspacePath),
+                            target = ShellTargets.default(),
+                            cols = session.cols,
+                            rows = session.rows,
                         )
                         activeId = fresh.id
                     },
@@ -343,7 +253,8 @@ internal fun TerminalScreen(
                 )
             }
 
-            // 来源胶囊：一行，点开切档（容器 / 系统 / 宿主）。
+            // 状态行：档位 + 死活 + 行列数。三个都要看得见——
+            // 「跑着但没输出」与「进程已经退出」在画面上长得一样，这一行是唯一的分界。
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -361,7 +272,7 @@ internal fun TerminalScreen(
                             modifier = Modifier
                                 .size(7.dp)
                                 .background(
-                                    if (shell.available()) {
+                                    if (session.alive) {
                                         MaterialTheme.colorScheme.primary
                                     } else {
                                         MaterialTheme.colorScheme.outline
@@ -370,7 +281,7 @@ internal fun TerminalScreen(
                                 ),
                         )
                         Text(
-                            text = shell.label,
+                            text = session.targetLabel,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(start = 7.dp),
@@ -379,133 +290,139 @@ internal fun TerminalScreen(
                 }
                 Spacer(Modifier.weight(1f))
                 Text(
-                    text = if (session.busy) "跑着…" else "一行一条命令",
+                    text = if (session.alive) "${session.cols}×${session.rows}" else "已退出",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
-            // 修饰键待用提示（D397）：选中了 Ctrl 但还没按字母时，要说清"接下来敲一个字母"。
+            val stateLine = notice ?: session.notice
+            if (stateLine != null) {
+                Text(
+                    text = stateLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                )
+            }
+
             if (modifiers.isNotEmpty()) {
                 Text(
-                    text = modifiers.joinToString("+") { it.label } + "+ ？  ·  敲一个字母发送，其他键取消",
+                    text = modifiers.joinToString("+") { it.label } +
+                        "+ ？  ·  敲一个字母发送，其他键取消",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
                 )
             }
 
-            val note = notice
-            if (note != null) {
-                Text(
-                    text = note,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-                )
-            }
-
-            // 终端正文（D417）：**输入就长在正文最后一行**，没有另外一条输入框。
-            //
-            // 手势照 Termux：点正文任意位置就呼出键盘，敲的字直接接在提示符后面；
-            // 回车 = 跑这一条。原来那一条独立的输入行（下面还挂一颗 ↑ 按钮）已经去掉——
-            // 它把"在终端里打字"变成了"往一个表单里填字"，手感是两回事。
-            val mono = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = FontFamily.Monospace,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onTap = {
-                                focusRequester.requestFocus()
-                                keyboard?.show()
-                            },
-                        )
-                    },
-            ) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+            // 历史位置：翻上去时给一条"现在在哪"，否则用户不知道自己看的是哪一段。
+            if (scrollback > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    items(session.lines.size) { index ->
-                        TerminalRow(session.lines[index])
-                    }
-                    // 最后一行就是输入行：提示符 + 草稿 + 光标。
-                    item(key = "input") {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(text = "$ ", style = mono, color = MaterialTheme.colorScheme.primary)
-                            BasicTextField(
-                                value = draft,
-                                onValueChange = { input ->
-                                    // 修饰键选中时敲进来的第一个字符**当组合键发出去**，
-                                    // 不进这一行（D397）。不是单个字母就取消选中、什么都不发。
-                                    if (modifiers.isNotEmpty()) {
-                                        if (TerminalKeys.isSingleLetter(input)) {
-                                            send(TerminalKeys.bytesForLetter(input[0], modifiers))
-                                            modifiers = TerminalKeys.afterSend(modifiers)
-                                        } else {
-                                            modifiers = emptySet()
-                                            notice = "组合键只接单个字母，已取消"
-                                        }
-                                        return@BasicTextField
-                                    }
-                                    draft = input
-                                    historyIndex = -1
-                                },
-                                singleLine = true,
-                                textStyle = mono.copy(color = MaterialTheme.colorScheme.onSurface),
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                keyboardActions = KeyboardActions(
-                                    onDone = {
-                                        submit()
-                                        keyboard?.show()
-                                    },
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .focusRequester(focusRequester)
-                                    .onFocusChanged { focused = it.isFocused },
-                                decorationBox = { inner ->
-                                    Box {
-                                        if (draft.isEmpty() && !focused) {
-                                            Text(
-                                                text = if (session.busy) {
-                                                    "等这一条跑完…"
-                                                } else {
-                                                    "点一下这里敲命令"
-                                                },
-                                                style = mono,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        inner()
-                                    }
-                                },
-                            )
-                        }
-                    }
+                    Text(
+                        text = "历史 · 往上 $scrollback 行",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = "回到最新",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable { scrollback = 0 },
+                    )
                 }
             }
 
-            // 底栏两排键（D397）：照 Termux 那张图，列数与按键可配。
-            val (rows, columns) = TerminalPrefs.layout(context)
+            // 终端正文：画布 + 藏在下面的输入框。
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+            ) {
+                TerminalCanvas(
+                    terminal = session.terminal,
+                    revision = { session.revision },
+                    scrollback = scrollback,
+                    cursorVisible = focused,
+                    modifier = Modifier.fillMaxSize(),
+                    onTap = {
+                        focusRequester.requestFocus()
+                        keyboard?.show()
+                    },
+                    onLongPress = { scrollback = 0 },
+                    onGrid = { cols, rows -> session.resize(cols, rows) },
+                )
+
+                // 隐藏的输入框：拿 IME 与候选词。1dp、透明、不占位。
+                var field by remember(activeId) { mutableStateOf(TextFieldValue("")) }
+                BasicTextField(
+                    value = field,
+                    onValueChange = { next ->
+                        val composition = next.composition
+                        if (composition != null && !composition.collapsed) {
+                            // 组合中（拼音候选阶段）：只更新，不写字节。
+                            field = next
+                            return@BasicTextField
+                        }
+                        val inserted = TerminalInput.diff(field.text, next.text)
+                        field = TextFieldValue("", selection = TextRange(0))
+                        if (inserted.isEmpty()) return@BasicTextField
+                        if (modifiers.isNotEmpty()) {
+                            if (TerminalKeys.isSingleLetter(inserted)) {
+                                send(TerminalKeys.bytesForLetter(inserted[0], modifiers))
+                            } else {
+                                notice = "组合键只接单个字母，已取消"
+                            }
+                            modifiers = emptySet()
+                            return@BasicTextField
+                        }
+                        send(TerminalInput.bytesFor(inserted))
+                    },
+                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 1.sp,
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.None),
+                    modifier = Modifier
+                        .size(1.dp)
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { focused = it.isFocused },
+                )
+            }
+
             KeyPad(
-                rows = rows,
-                columns = columns,
+                rows = layout.first,
+                columns = layout.second,
                 modifiers = modifiers,
                 onPress = ::press,
                 onLongPressEmpty = { keysSheet = true },
             )
+
+            // 系统键一排：退格、回车、翻历史。**不进可配的那两排**——
+            // 它们每天都要用，配到哪一格都可能被换掉。
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp)
+                    .padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                SystemKey("⌫", Modifier.weight(1f)) { send(byteArrayOf(0x7F)) }
+                SystemKey("⏎", Modifier.weight(1f)) { send(byteArrayOf(0x0D)) }
+                SystemKey("↑", Modifier.weight(1f)) {
+                    scrollback = (scrollback + 1).coerceAtMost(session.historySize())
+                }
+                SystemKey("↓", Modifier.weight(1f)) {
+                    scrollback = (scrollback - 1).coerceAtLeast(0)
+                }
+                SystemKey("⇤", Modifier.weight(1f)) { send(byteArrayOf(0x09)) }
+            }
         }
     }
 
@@ -529,7 +446,17 @@ internal fun TerminalScreen(
                         icon = ActionIcons.RotateCcw,
                         onClick = {
                             sessionSheet = false
-                            session.replaceLines(listOf(TerminalLine.Prompt(shell.label, workspacePath)))
+                            session.clearScreen()
+                        },
+                    ),
+                )
+                add(
+                    SheetItem(
+                        label = "重开这一条",
+                        icon = ActionIcons.Plus,
+                        onClick = {
+                            sessionSheet = false
+                            TerminalSessions.restart(session, ShellTargets.byLabel(session.targetLabel))
                         },
                     ),
                 )
@@ -545,19 +472,18 @@ internal fun TerminalScreen(
                         },
                     ),
                 )
-                for (candidate in ShellSessions.all) {
+                for (candidate in ShellTargets.all) {
                     add(
                         SheetItem(
                             label = candidate.label,
-                            value = if (candidate == shell) "当前" else null,
-                            hint = if (!candidate.available()) candidate.unavailableReason() else null,
-                            onClick = if (!candidate.available()) {
+                            value = if (candidate.label == session.targetLabel) "当前" else null,
+                            hint = if (!candidate.available) candidate.unavailableReason else null,
+                            onClick = if (!candidate.available) {
                                 null
                             } else {
                                 {
                                     sessionSheet = false
-                                    session.shellLabel = candidate.label
-                                    session.append(TerminalLine.Notice("已切到「${candidate.label}」"))
+                                    TerminalSessions.restart(session, candidate)
                                 }
                             },
                         ),
@@ -590,7 +516,6 @@ internal fun TerminalScreen(
     }
 }
 
-/** 一个会话胶囊：绿点 + 名字。长按给重命名（关闭在长按菜单里）。 */
 @Composable
 private fun SessionChip(
     session: TerminalSession,
@@ -617,7 +542,7 @@ private fun SessionChip(
                 modifier = Modifier
                     .size(7.dp)
                     .background(
-                        if (session.busy) {
+                        if (session.alive) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.outline
@@ -641,11 +566,38 @@ private fun SessionChip(
 }
 
 /**
- * 底栏键区（D397）：两排（或更多）等宽键，列数可配。
+ * 第一帧的占位（D478）。
  *
- * 选中态用 `secondaryContainer` 底 + 主色字：修饰键选中要一眼看得出来，
- * 否则用户不知道"现在按的字母会带上 Ctrl"。
+ * `LaunchedEffect` 要等首帧之后才跑，所以进这一页的第一帧上还没有会话。
+ * 给一屏空的 + 返回键，比"白屏"或者"等 600 ms 转圈"诚实——它马上就没了。
  */
+@Composable
+private fun TerminalPlaceholder(onBack: () -> Unit) {
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BackButton(onBack = onBack)
+                Text(
+                    text = "终端",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.weight(1f).padding(start = 4.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+            )
+        }
+    }
+}
+
+/** 底栏键区（D397 / D478）：两排等宽键，列数可配。 */
 @Composable
 private fun KeyPad(
     rows: List<List<TerminalKey>>,
@@ -658,8 +610,6 @@ private fun KeyPad(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp)
-            // 最下面一排键往上抬一点（D417）：全面屏四角是圆角，贴着底边会被切掉一角。
-            .padding(bottom = 6.dp)
             .pointerInput(Unit) { detectTapGestures(onLongPress = { onLongPressEmpty() }) },
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -681,6 +631,27 @@ private fun KeyPad(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SystemKey(label: String, modifier: Modifier, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier.heightIn(min = 40.dp).clickable(onClick = onClick),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 13.sp,
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -714,65 +685,5 @@ private fun KeyCell(key: TerminalKey, selected: Boolean, onClick: () -> Unit) {
                 maxLines = 1,
             )
         }
-    }
-}
-
-@Composable
-private fun TerminalRow(line: TerminalLine) {
-    val mono = MaterialTheme.typography.bodySmall.copy(
-        fontFamily = FontFamily.Monospace,
-        fontSize = 12.sp,
-        lineHeight = 18.sp,
-    )
-    when (line) {
-        is TerminalLine.Prompt -> Text(
-            text = "── ${line.label} · ${line.cwd}",
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(vertical = 4.dp),
-        )
-
-        is TerminalLine.Command -> Row(modifier = Modifier.padding(vertical = 1.dp)) {
-            Text(text = "$ ", style = mono, color = MaterialTheme.colorScheme.primary)
-            Text(text = line.text, style = mono, color = MaterialTheme.colorScheme.onSurface)
-        }
-
-        is TerminalLine.Output -> Text(
-            text = line.text,
-            style = mono,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(vertical = 1.dp),
-        )
-
-        is TerminalLine.Error -> Text(
-            text = line.text,
-            style = mono,
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.padding(vertical = 1.dp),
-        )
-
-        is TerminalLine.Notice -> Text(
-            text = line.text,
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(vertical = 2.dp),
-        )
-    }
-}
-
-/** 终端里的一行。四种：提示符 / 命令回显 / 输出 / 错误或说明。 */
-internal sealed interface TerminalLine {
-    data class Prompt(val label: String, val cwd: String) : TerminalLine
-    data class Command(val text: String) : TerminalLine
-    data class Output(val text: String) : TerminalLine
-    data class Error(val text: String) : TerminalLine
-    data class Notice(val text: String) : TerminalLine
-
-    fun plain(): String = when (this) {
-        is Prompt -> "── $label · $cwd"
-        is Command -> "$ $text"
-        is Output -> text
-        is Error -> text
-        is Notice -> text
     }
 }

@@ -213,6 +213,8 @@ pub fn open(id: &str, spec: &PtySpec) -> Result<u64, PtyError> {
         ws_ypixel: 0,
     };
     let mut master: libc::c_int = -1;
+    // fork 之前取一次：子进程里要靠它判断"父进程是不是已经没了"。
+    let parent_pid = unsafe { libc::getpid() };
 
     // `forkpty` 一次做完 openpty + fork + setsid + 把从设备设成控制终端。
     // 自己拼这些步骤只会多三处可以写错的地方。
@@ -233,6 +235,27 @@ pub fn open(id: &str, spec: &PtySpec) -> Result<u64, PtyError> {
     if pid == 0 {
         // ---- 这里是子进程：只准调异步信号安全的函数 ----
         unsafe {
+            // 父进程死了就把自己带走（计划 §B.5 的孤儿问题）。不做的话：App 被系统
+            // 杀掉之后这个 shell 还挂在 init 下面跑着，用户下次打开看不到它，
+            // `ps` 里却还在——"存了但看不见"。
+            //
+            // 两点要说清：
+            // 1. `prctl` 只有 Linux / Android 有（macOS 是另一套），所以要门控；
+            // 2. 这个信号跟着**发起 fork 的那个线程**走，不是跟着进程走。调用点
+            //    在 IO 调度器的常驻线程上，所以实践中等于跟着进程。
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                // fork 与 prctl 之间父进程可能已经没了：那一瞬间信号不会补发，
+                // 所以再对一次父 pid。
+                if libc::getppid() != parent_pid {
+                    libc::_exit(1);
+                }
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            {
+                let _ = parent_pid;
+            }
             libc::chdir(cwd.as_ptr());
             libc::execve(program.as_ptr(), argv_ptr.as_ptr(), env_ptr.as_ptr());
             // execve 回来说明失败了。`_exit` 而不是 `exit`：后者会跑 atexit 与刷缓冲，

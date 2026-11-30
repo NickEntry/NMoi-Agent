@@ -6,7 +6,7 @@ package com.nmoi.agent.ui.Terminal
  * 用户 2026-11-24 的要求：**按下变成选中状态，然后可以输入一个字母跟它一起发**，
  * 支持多选组合（`Ctrl+Alt+Shift+?`）；输入的不是单个字母就取消选中、什么都不做。
  *
- * 这一份只管"算出该发哪些字节"。真发字节由 `ShellSession.write` 走 FFI
+ * 这一份只管"算出该发哪些字节"。真发字节由 `TerminalSession.send` 走 FFI
  * （控制字节不是合法 UTF-8，只能按字节过桥）。
  *
  * # 为什么单字母才算
