@@ -72,16 +72,17 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      20,414,805
-sha256   11078a93a0d6295ba2bc95445f2ac02c（前 32）
-commit   bf3fc38（D479 收尾：启动清扫 + 待换库的出口）
-CI run   46430687388（七 job 全绿）
-JNI      96 个（+storageMergeJson）
+字节      20,472,281
+sha256   482467e2fa0932ac3ab0449a13b7cf8f（前 32）
+commit   9f262c7（D480：从 Kelivo 导入）
+CI run   46454641573（七 job 全绿）
+JNI      98 个（+storageKelivoProbeJson / +storageKelivoConvertJson）
 schema   v22（未变）
 四样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致
 
-上一份      20,413,093 / 05bcf59672de0f0414243ceb54785961 / 97408c8（run 46427237118，D479 主体）
+上一份      20,414,805 / 11078a93a0d6295ba2bc95445f2ac02c / bf3fc38（run 46430687388，D479 收尾）
+再上一份    20,413,093 / 05bcf59672de0f0414243ceb54785961 / 97408c8（run 46427237118，D479 主体）
 再上一份    20,402,165 / 93cb37e7f05db8aa3eb7df8da5a91dd7 / f913280（run 46415424985，D478）
 再上一份    20,377,169 / 0cfab217f872ed5c30bb588b4daba52e / ff6560b（run 46375834336，D470–D477）
 再上一份    20,348,589 / 1b75020ef763fc76408127e173910540 / e74bd60（run 46356401050，D470–D476）
