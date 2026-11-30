@@ -6967,3 +6967,99 @@ v15 起正文的落点是 `message_parts`，所以转换时两处都写（`messa
 - APK 20,472,281 字节 / `482467e2fa0932ac3ab0449a13b7cf8f`
 - **未实测**：真备份。单测里那份库是按文档描述的形状造的，验的是转换机制
   （认列、重分配 id、报丢掉的列），不是"真包能读"。清单见 V221。
+
+## D481 Kelivo 导入重做：四类数据，参数不带（2026-11-30）
+
+用户 2026-11-30 给了真备份（`kelivo_backup_2026-10-21T04-24-24.875016.zip`）并重新划了范围：
+
+> 「导入这块我想支持的是"供应商和助手"（注意，不包括详细参数，比如思考强度等支持，
+> 因为 kelivo 本身这块的数据是不够可靠的，只包括类型、端点、key、模型，至于模型模态支持，
+> 导入的时候用我们的那个数据过一遍就行）还有世界书，以及会话，其他的不用做支持和转换」
+
+D480 那一版是按"会话全量"做的，而且认表只按列——真备份里 `conversation_rows` /
+`message_rows` / `message_part_rows` 三张表分得很细，D480 连消息表都找不到
+（用户截图里那句「这个库里找不到消息表」）。这一版按真格式重写。
+
+### 一、真格式（实测，不是猜）
+
+```text
+database/kelivo.db
+  provider_rows(provider_key, sort_order, payload)   payload 是 JSON
+  assistant_rows(id, sort_order, payload)
+  world_book_rows(id, sort_order, payload)
+  conversation_rows(...)        列，不是 JSON
+  message_rows(id, conversation_id, role, timestamp, message_order, ...)
+  message_part_rows(revision_id, ordinal, kind, payload)
+                                kind='text' / 'reasoning'，payload 是**裸字符串**
+```
+
+`message_part_rows.payload` 对 `text` / `reasoning` 是裸字符串（不是 JSON 对象）——
+这一点是读它的 `MessagePart.fromRow` 才确认的。`tool_call` / `image` / `file` 那些
+才是 JSON，而这一版不搬它们。
+
+### 二、微秒，不是毫秒
+
+`created_at` / `timestamp` 存的是 `microsecondsSinceEpoch`（Drift 的
+`MicrosecondDateTimeConverter`）。当毫秒用会把 2026 年读成一万多年后。
+`micros_to_ms` 按量级判三档（秒 / 毫秒 / 微秒），有单测钉住。
+
+### 三、四类数据，参数一个不带
+
+- **供应商**：`name` / `providerType` / `baseUrl` / `apiKey` / `models[]`。
+  `modelOverrides[id].name` 与 `.type` 也认领（显示名与 chat/embedding/image）。
+  它的 `useResponseApi`、`customHeaders`、`keyManagement`、`promptCacheKeyEnabled`
+  一律不碰——那是"详细参数"。
+- **助手**：`name` / `systemPrompt` / `chatModelProvider` / `chatModelId`。
+  `PlanAssistant` 这个类型上**根本没有** temperature / contextMessageSize 字段——
+  范围是类型层面钉住的，不是靠"记得别搬"。
+- **世界书**：整册 + 条目全字段（位置 / 关键词 / 正则 / 扫描深度 / 常驻 / sticky…）。
+  位置名两边是同一套字符串，只认五个，认不出落到 `AFTER_SYSTEM_PROMPT`。
+- **会话**：标题 + 消息 + 角色。消息的正文与思考**分成两条消息**写
+  （我们的 `appendText` 一次只吃一段正文）。
+
+### 四、模型的模态与能力不抄它的
+
+写进库的 `ProviderModel` 只填 `id` / `name` / `kind`，`contextWindow` / `tools` /
+`reasoning` / 模态全留空。用户的原话是「导入的时候用我们的那个数据过一遍就行」——
+所以留着空，让资源更新页按 `data/models.snapshot.json` 补。
+
+### 五、id 全部重分配
+
+它的 `provider_key` / 助手 id / 世界书 id 是它自己的空间。直接搬会跟本机撞车。
+供应商用 `ProviderRepository.newId()`、助手用 `AssistantRepository.newId()`、
+世界书用 `k-<它的 id>`（撞了加后缀）。助手重名也加后缀——两个「默认助手」并排，
+用户分不清哪个是哪个。
+
+### 六、key 走 Vault
+
+`apiKey` 是明文，从 Rust 交到 Kotlin 之后**立刻**进 `Vault`（Android Keystore），
+不进设置文档、不进日志。报告里也不回显。
+
+### 七、法律约束照旧
+
+Kelivo 是 AGPL-3.0-only，我们是 GPL-3.0-only。这一版为了搞清真格式，读了它的
+`app_database.dart` 与 `message_part.dart`（看表结构与 payload 契约），
+**没有复制任何代码**——我们的实现是另写的，字段名是格式事实。
+
+### 八、顺带刷新了内置模型快照
+
+`data/models.snapshot.json` 停在 2026-11-02，一个月没动。重跑 `fetch_models.py`：
+
+- 加了 `--keep-retired`：上游这次抓不到的 1288 条**补回来**。不补的话，
+  用户配过的老模型名会从字典里消失，只能靠 `core::model::resolve` 的模糊匹配兜底，
+  而那条路猜错一个家族，他后面每个数字都得自己核。
+- 3719 → **4472** 条；753 条新增；615 条 profile 有更新；**零丢失**。
+- 例：`deepseek-v4-1-flash` 的档位多了 `none`；`qwen3-6-27b` 少了 `max`；
+  `kimi-k3` 窗口 1M。
+
+### 验证
+
+- storage **76** 条全绿（含新 7 条：供应商含 modelOverrides / 助手无参数字段 /
+  世界书条目 / 会话顺序 / 微秒换算 / 没搬清单 / 认不出时点名）
+- core **980** 绿、clippy `-D warnings` 干净、`ffi_smoke` **394 项失败 0**
+- 本机 kotlinc 全量类型检查零新 error
+- JNI **98 → 97**（两个 kelivo 动词合成一个 `storageKelivoPlanJson`），CI 对账通过
+- CI run **46478526431** 七 job 全绿
+- APK 20,528,621 字节 / `db6131f38fcdb024b121dec852ff5da5`
+- **未实测**：真备份。用户给的那份已按他要求删掉；单测里那份库是按实测形状造的，
+  验的是"读得出来、认得对"，不是"这份内容对不对"。清单见 V222。
