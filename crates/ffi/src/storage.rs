@@ -1956,11 +1956,19 @@ pub extern "C" fn nmoi_storage_merge_json(spec: *const c_char) -> *mut c_char {
     })
 }
 
-/// 看一眼一份 Kelivo 备份里的库（D480）：`{db}` → `KelivoProbe`。
+/// 读一份 Kelivo 备份里的库，产出四类数据的计划（D481）。
 ///
-/// 只读：`db` 是解到 cache 里的那份，这一层一个字节都不写。
+/// 入参 `{db}`（解到 cache 里的那份 `kelivo.db`）。出参是 `KelivoPlan`：
+/// 供应商 / 助手 / 世界书 / 会话，外加"没搬什么"与"缺什么"。
+///
+/// **只读**：这一层一个字节都不写。写库在 Kotlin 侧——它要用 `Vault`（Android
+/// Keystore）存 key、用现成的 `ProviderRepository` / `LorebookStore` 写入点。
+/// 在这里另写一份写入点，等于让同一个东西有两套存法。
+///
+/// 用户 2026-11-30 定的范围：供应商与助手只取**类型 / 端点 / key / 模型**；
+/// 详细参数（思考强度、温度、上下文条数）不带——「kelivo 本身这块的数据不够可靠」。
 #[no_mangle]
-pub extern "C" fn nmoi_storage_kelivo_probe_json(spec: *const c_char) -> *mut c_char {
+pub extern "C" fn nmoi_storage_kelivo_plan_json(spec: *const c_char) -> *mut c_char {
     run_json(|| {
         let text = read_str(spec, "spec")?;
         let root: Value = serde_json::from_str(text)
@@ -1969,35 +1977,10 @@ pub extern "C" fn nmoi_storage_kelivo_probe_json(spec: *const c_char) -> *mut c_
             .get("db")
             .and_then(Value::as_str)
             .ok_or_else(|| FfiError::new("bad_argument", "缺 db"))?;
-        let probe = nmoi_storage::kelivo::probe(std::path::Path::new(db)).map_err(storage_error)?;
-        serde_json::to_value(probe)
-            .map_err(|error| FfiError::new("storage", format!("报告序列化失败：{error}")))
-    })
-}
-
-/// 把一份 Kelivo 快照转成我们的库（D480）：`{src, dest}` → `KelivoReport`。
-///
-/// `dest` 必须是**已经建好表、内容为空**的本应用库（界面侧先造）。
-/// `blockers` 非空就代表这次一条都没写。
-#[no_mangle]
-pub extern "C" fn nmoi_storage_kelivo_convert_json(spec: *const c_char) -> *mut c_char {
-    run_json(|| {
-        let text = read_str(spec, "spec")?;
-        let root: Value = serde_json::from_str(text)
-            .map_err(|error| FfiError::new("bad_argument", format!("spec 不是 JSON：{error}")))?;
-        let src = root
-            .get("src")
-            .and_then(Value::as_str)
-            .ok_or_else(|| FfiError::new("bad_argument", "缺 src"))?;
-        let dest = root
-            .get("dest")
-            .and_then(Value::as_str)
-            .ok_or_else(|| FfiError::new("bad_argument", "缺 dest"))?;
-        let report =
-            nmoi_storage::kelivo::convert(std::path::Path::new(src), std::path::Path::new(dest))
-                .map_err(storage_error)?;
-        serde_json::to_value(report)
-            .map_err(|error| FfiError::new("storage", format!("报告序列化失败：{error}")))
+        let plan =
+            nmoi_storage::kelivo_import::plan(std::path::Path::new(db)).map_err(storage_error)?;
+        serde_json::to_value(plan)
+            .map_err(|error| FfiError::new("storage", format!("计划序列化失败：{error}")))
     })
 }
 

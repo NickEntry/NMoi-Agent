@@ -1,0 +1,595 @@
+package com.nmoi.agent.ui
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.zip.ZipFile
+
+/**
+ * 从 Kelivo 的备份导入：**供应商 / 助手 / 世界书 / 会话**（D481）。
+ *
+ * # 只这四样
+ *
+ * 用户 2026-11-30 定的范围：供应商与助手只取**类型 / 端点 / key / 模型**；
+ * 详细参数（思考强度、温度、上下文条数）一律不带——「kelivo 本身这块的数据不够可靠」。
+ * 模型的模态与能力不抄它的，导入时拿我们自己的快照过一遍。世界书整册搬。
+ * 会话搬标题 + 消息 + 角色。其余一概不做。
+ *
+ * # 分工
+ *
+ * - **读**在 Rust（`crates/storage/src/kelivo_import.rs`）：它认得它的表与 JSON 键，
+ *   产出一份 `KelivoPlan`。那部分只读，一个字节都不写。
+ * - **写**在这里：key 要走 `Vault`（Android Keystore），供应商/助手/世界书/会话
+ *   各有自己的写入点。在 Rust 里另写一套写入点等于同一个东西两份存法。
+ *
+ * # 法律约束
+ *
+ * Kelivo 是 AGPL-3.0-only，我们是 GPL-3.0-only。所以只按**文件格式**读，
+ * 不复制它的代码。
+ */
+internal object KelivoImport {
+
+    /** 解包 + 读计划之后、等用户确认的那一份。 */
+    internal class Prepared(
+        val zip: File,
+        val staging: File,
+        val plan: Plan,
+    )
+
+    /** `KelivoPlan` 的界面侧形状。字段与 Rust 那边一一对应。 */
+    internal class Plan(
+        val providers: List<PlanProvider>,
+        val assistants: List<PlanAssistant>,
+        val books: List<PlanBook>,
+        val conversations: List<PlanConversation>,
+        val skipped: List<String>,
+        val blockers: List<String>,
+    ) {
+        val messageCount: Int get() = conversations.sumOf { it.messages.size }
+    }
+
+    internal class PlanProvider(
+        val sourceId: String,
+        val name: String,
+        val kind: String,
+        val baseUrl: String,
+        val apiKey: String,
+        val models: List<PlanModel>,
+        val enabled: Boolean,
+    )
+
+    internal class PlanModel(val id: String, val name: String, val kind: String)
+
+    internal class PlanAssistant(
+        val sourceId: String,
+        val name: String,
+        val avatar: String,
+        val providerSourceId: String,
+        val modelId: String,
+        val systemPrompt: String,
+    )
+
+    internal class PlanBook(
+        val sourceId: String,
+        val name: String,
+        val description: String,
+        val enabled: Boolean,
+        val entries: List<PlanEntry>,
+    )
+
+    internal class PlanEntry(
+        val name: String,
+        val enabled: Boolean,
+        val priority: Int,
+        val position: String,
+        val content: String,
+        val injectDepth: Int,
+        val role: String,
+        val keywords: List<String>,
+        val useRegex: Boolean,
+        val caseSensitive: Boolean,
+        val scanDepth: Int,
+        val constantActive: Boolean,
+        val sticky: Int,
+        val cooldown: Int,
+        val delay: Int,
+    )
+
+    internal class PlanConversation(
+        val title: String,
+        val createdAt: Long,
+        val updatedAt: Long,
+        val pinned: Boolean,
+        val assistantSourceId: String,
+        val messages: List<PlanMessage>,
+    )
+
+    internal class PlanMessage(
+        val role: String,
+        val createdAt: Long,
+        val text: String,
+        val reasoning: String,
+    )
+
+    /** 一次导入的落地结果。 */
+    internal class Done(
+        val providers: Int,
+        val assistants: Int,
+        val books: Int,
+        val entries: Int,
+        val conversations: Int,
+        val messages: Int,
+        val skipped: List<String>,
+        val warnings: List<String>,
+    )
+
+    // ------------------------------------------------------------------ 读
+
+    /**
+     * 解包 + 读计划。
+     *
+     * 只解**那个库**：整包可能是几个 GB（它的图片与文件原样带），
+     * 而我们这一版也不搬附件。
+     */
+    fun prepare(context: Context, uri: android.net.Uri): Prepared {
+        if (!NativeBridge.loaded) error("原生层没加载，导入不了")
+        val stamp = System.currentTimeMillis()
+        val zip = File(context.cacheDir, "nmoi-import-$stamp.zip")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            zip.outputStream().use { output -> input.copyTo(output) }
+        } ?: error("打不开选中的文件")
+
+        val staging = File(context.cacheDir, "nmoi-import-$stamp").apply { mkdirs() }
+        val entries = runCatching {
+            ZipFile(zip).use { archive ->
+                archive.entries().asSequence().filter { !it.isDirectory }
+                    .map { it.name to it.size }.toList()
+            }
+        }.getOrElse { error("这不是一个 zip 包：${it.message}") }
+
+        val dbEntry = entries.firstOrNull {
+            it.first.endsWith(".db", ignoreCase = true) ||
+                it.first.endsWith(".sqlite", ignoreCase = true)
+        }
+        if (dbEntry == null) {
+            val hive = entries.any { it.first.endsWith("chats.json", ignoreCase = true) }
+            return Prepared(
+                zip = zip,
+                staging = staging,
+                plan = Plan(
+                    providers = emptyList(),
+                    assistants = emptyList(),
+                    books = emptyList(),
+                    conversations = emptyList(),
+                    skipped = emptyList(),
+                    blockers = listOf(
+                        if (hive) {
+                            "这份备份是旧版 Kelivo 的（Hive / chats.json）。" +
+                                "请先在 Kelivo 里升到新版、重新导一份备份再来。"
+                        } else {
+                            "这个包里找不到数据库文件（.db / .sqlite）。找到的条目：" +
+                                entries.take(8).joinToString("、") { it.first }
+                        },
+                    ),
+                ),
+            )
+        }
+
+        val db = File(staging, "kelivo.db")
+        ZipFile(zip).use { archive ->
+            val entry = archive.getEntry(dbEntry.first) ?: error("包里找不到 ${dbEntry.first}")
+            archive.getInputStream(entry).use { input ->
+                db.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+
+        val envelope = JSONObject(
+            NativeBridge.storageKelivoPlanJson(JSONObject().put("db", db.absolutePath).toString()),
+        )
+        if (!envelope.ok()) error("读不了这份库：${envelope.errorText()}")
+        return Prepared(zip = zip, staging = staging, plan = decodePlan(envelope))
+    }
+
+    private fun decodePlan(root: JSONObject): Plan {
+        fun list(key: String): JSONArray = root.optJSONArray(key) ?: JSONArray()
+        fun strings(key: String): List<String> = buildList {
+            val array = list(key)
+            for (index in 0 until array.length()) {
+                array.optString(index, "").takeIf { it.isNotEmpty() }?.let { add(it) }
+            }
+        }
+
+        val providers = buildList {
+            val array = list("providers")
+            for (index in 0 until array.length()) {
+                val row = array.optJSONObject(index) ?: continue
+                val models = buildList {
+                    val list = row.optJSONArray("models") ?: JSONArray()
+                    for (m in 0 until list.length()) {
+                        val model = list.optJSONObject(m) ?: continue
+                        add(
+                            PlanModel(
+                                id = model.optString("id"),
+                                name = model.optString("name"),
+                                kind = model.optString("kind"),
+                            ),
+                        )
+                    }
+                }
+                add(
+                    PlanProvider(
+                        sourceId = row.optString("source_id"),
+                        name = row.optString("name"),
+                        kind = row.optString("kind"),
+                        baseUrl = row.optString("base_url"),
+                        apiKey = row.optString("api_key"),
+                        models = models,
+                        enabled = row.optBoolean("enabled", true),
+                    ),
+                )
+            }
+        }
+
+        val assistants = buildList {
+            val array = list("assistants")
+            for (index in 0 until array.length()) {
+                val row = array.optJSONObject(index) ?: continue
+                add(
+                    PlanAssistant(
+                        sourceId = row.optString("source_id"),
+                        name = row.optString("name"),
+                        avatar = row.optString("avatar"),
+                        providerSourceId = row.optString("provider_source_id"),
+                        modelId = row.optString("model_id"),
+                        systemPrompt = row.optString("system_prompt"),
+                    ),
+                )
+            }
+        }
+
+        val books = buildList {
+            val array = list("books")
+            for (index in 0 until array.length()) {
+                val row = array.optJSONObject(index) ?: continue
+                val entries = buildList {
+                    val list = row.optJSONArray("entries") ?: JSONArray()
+                    for (e in 0 until list.length()) {
+                        val entry = list.optJSONObject(e) ?: continue
+                        val keywords = buildList {
+                            val words = entry.optJSONArray("keywords") ?: JSONArray()
+                            for (w in 0 until words.length()) {
+                                words.optString(w, "").takeIf { it.isNotBlank() }?.let { add(it) }
+                            }
+                        }
+                        add(
+                            PlanEntry(
+                                name = entry.optString("name"),
+                                enabled = entry.optBoolean("enabled", true),
+                                priority = entry.optInt("priority", 0),
+                                position = entry.optString("position"),
+                                content = entry.optString("content"),
+                                injectDepth = entry.optInt("inject_depth", 4),
+                                role = entry.optString("role"),
+                                keywords = keywords,
+                                useRegex = entry.optBoolean("use_regex", false),
+                                caseSensitive = entry.optBoolean("case_sensitive", false),
+                                scanDepth = entry.optInt("scan_depth", 4),
+                                constantActive = entry.optBoolean("constant_active", false),
+                                sticky = entry.optInt("sticky", 0),
+                                cooldown = entry.optInt("cooldown", 0),
+                                delay = entry.optInt("delay", 0),
+                            ),
+                        )
+                    }
+                }
+                add(
+                    PlanBook(
+                        sourceId = row.optString("source_id"),
+                        name = row.optString("name"),
+                        description = row.optString("description"),
+                        enabled = row.optBoolean("enabled", true),
+                        entries = entries,
+                    ),
+                )
+            }
+        }
+
+        val conversations = buildList {
+            val array = list("conversations")
+            for (index in 0 until array.length()) {
+                val row = array.optJSONObject(index) ?: continue
+                val messages = buildList {
+                    val list = row.optJSONArray("messages") ?: JSONArray()
+                    for (m in 0 until list.length()) {
+                        val message = list.optJSONObject(m) ?: continue
+                        add(
+                            PlanMessage(
+                                role = message.optString("role"),
+                                createdAt = message.optLong("created_at", 0L),
+                                text = message.optString("text"),
+                                reasoning = message.optString("reasoning"),
+                            ),
+                        )
+                    }
+                }
+                add(
+                    PlanConversation(
+                        title = row.optString("title"),
+                        createdAt = row.optLong("created_at", 0L),
+                        updatedAt = row.optLong("updated_at", 0L),
+                        pinned = row.optBoolean("pinned", false),
+                        assistantSourceId = row.optString("assistant_source_id"),
+                        messages = messages,
+                    ),
+                )
+            }
+        }
+
+        return Plan(
+            providers = providers,
+            assistants = assistants,
+            books = books,
+            conversations = conversations,
+            skipped = strings("skipped"),
+            blockers = strings("blockers"),
+        )
+    }
+
+    // ------------------------------------------------------------------ 写
+
+    /**
+     * 真正写库。
+     *
+     * 顺序是硬的：**供应商 → 助手 → 世界书 → 会话**。助手要引用供应商的新 id，
+     * 会话要引用助手的新 id；反过来写只能先写一份"待补"的占位，而那等于中间态落盘。
+     */
+    fun commit(context: Context, prepared: Prepared): Done {
+        val plan = prepared.plan
+        if (plan.blockers.isNotEmpty()) error(plan.blockers.joinToString("；"))
+        val databasePath = File(context.filesDir, "nmoi.db").absolutePath
+        val warnings = mutableListOf<String>()
+
+        // ---- 1. 供应商 ----
+        val providerIds = mutableMapOf<String, String>()
+        var providersWritten = 0
+        runBlockingIo {
+            for (provider in plan.providers) {
+                val id = ProviderRepository.newId()
+                // 模型：模态与能力**不抄它的**，留空让资源更新页按我们的快照补。
+                // `kind` 认它给的（chat / embedding / image），认不出按 chat。
+                val models = provider.models.map { model ->
+                    ProviderModel(
+                        id = model.id,
+                        name = model.name,
+                        kind = ModelKinds.normalize(model.kind.ifBlank { ModelKinds.CHAT }),
+                    )
+                }
+                val entry = ProviderEntry(
+                    id = id,
+                    name = provider.name.ifBlank { provider.sourceId },
+                    kind = wireKind(provider.kind),
+                    baseUrl = provider.baseUrl.trim(),
+                    models = models,
+                    activeModel = models.firstOrNull()?.id.orEmpty(),
+                )
+                val saved = ProviderRepository.save(databasePath, entry)
+                if (saved.isFailure) {
+                    warnings.add(
+                        "供应商「${entry.name}」没写进去：${saved.exceptionOrNull()?.message}",
+                    )
+                    continue
+                }
+                // key 进 Vault。空 key 是允许的（本地端点可以不带）。
+                if (provider.apiKey.isNotBlank()) {
+                    Vault.save(context, id, provider.apiKey).onFailure {
+                        warnings.add("供应商「${entry.name}」的密钥没存上：${it.message}")
+                    }
+                }
+                providerIds[provider.sourceId] = id
+                providersWritten += 1
+            }
+            // 顺序：按导入的顺序排（`saveOrder` 整份覆盖）。
+            if (providerIds.isNotEmpty()) {
+                ProviderRepository.saveOrder(databasePath, providerIds.values.toList())
+            }
+        }
+
+        // ---- 2. 助手 ----
+        val assistantIds = mutableMapOf<String, String>()
+        var assistantsWritten = 0
+        runBlockingIo {
+            val existing = AssistantRepository.list(databasePath).getOrNull()
+            val taken = existing?.rows?.map { it.name }.orEmpty().toMutableSet()
+            for (assistant in plan.assistants) {
+                val id = AssistantRepository.newId()
+                // 名字撞了就加后缀：两个「默认助手」并排出现，用户分不清哪个是哪个。
+                var name = assistant.name.ifBlank { "来自 Kelivo 的助手" }
+                var suffix = 2
+                while (!taken.add(name)) {
+                    name = "${assistant.name} ($suffix)"
+                    suffix += 1
+                }
+                val entry = AssistantEntry(
+                    id = id,
+                    name = name,
+                    providerId = providerIds[assistant.providerSourceId].orEmpty(),
+                    modelId = assistant.modelId,
+                    system = assistant.systemPrompt,
+                )
+                val saved = AssistantRepository.save(databasePath, entry)
+                if (saved.isFailure) {
+                    warnings.add(
+                        "助手「$name」没写进去：${saved.exceptionOrNull()?.message}",
+                    )
+                    continue
+                }
+                assistantIds[assistant.sourceId] = id
+                assistantsWritten += 1
+            }
+        }
+
+        // ---- 3. 世界书 ----
+        var entriesWritten = 0
+        var booksWritten = 0
+        if (plan.books.isNotEmpty()) {
+            val root = LorebookStore.library(context)
+            val books = LorebookStore.books(root)
+            val takenIds = buildSet {
+                for (index in 0 until books.length()) {
+                    books.optJSONObject(index)?.optString("id")?.let { add(it) }
+                }
+            }.toMutableSet()
+            for (book in plan.books) {
+                var id = "k-" + book.sourceId.filter { it.isLetterOrDigit() }.take(24)
+                if (id == "k-") id = "k-${System.currentTimeMillis().toString(36)}"
+                var suffix = 2
+                while (!takenIds.add(id)) {
+                    id = "k-${book.sourceId.filter { it.isLetterOrDigit() }.take(20)}-$suffix"
+                    suffix += 1
+                }
+                val entries = JSONArray()
+                for (entry in book.entries) {
+                    entries.put(
+                        JSONObject()
+                            .put("id", "e${entries.length() + 1}")
+                            .put("name", entry.name)
+                            .put("enabled", entry.enabled)
+                            .put("priority", entry.priority)
+                            .put("position", entry.position)
+                            .put("content", entry.content)
+                            .put("injectDepth", entry.injectDepth)
+                            .put("role", entry.role)
+                            .put("keywords", JSONArray(entry.keywords))
+                            .put("useRegex", entry.useRegex)
+                            .put("caseSensitive", entry.caseSensitive)
+                            .put("scanDepth", entry.scanDepth)
+                            .put("constantActive", entry.constantActive)
+                            .put("sticky", entry.sticky)
+                            .put("cooldown", entry.cooldown)
+                            .put("delay", entry.delay),
+                    )
+                }
+                books.put(
+                    JSONObject()
+                        .put("id", id)
+                        .put("name", book.name.ifBlank { "来自 Kelivo 的世界书" })
+                        .put("description", book.description)
+                        .put("enabled", book.enabled)
+                        .put("entries", entries),
+                )
+                booksWritten += 1
+                entriesWritten += entries.length()
+            }
+            LorebookStore.save(context, root).onFailure {
+                error("世界书写不进去：${it.message}")
+            }
+        }
+
+        // ---- 4. 会话 ----
+        var conversationsWritten = 0
+        var messagesWritten = 0
+        runBlockingIo {
+            val fallbackAssistant = assistantIds.values.firstOrNull()
+                ?: AssistantRepository.list(databasePath).getOrNull()
+                    ?.rows?.firstOrNull()?.id
+                ?: AssistantRepository.DEFAULT_ID
+            for (conversation in plan.conversations) {
+                val assistantId = assistantIds[conversation.assistantSourceId] ?: fallbackAssistant
+                val session = ConversationRepository.create(
+                    databasePath,
+                    conversation.title.ifBlank { "来自 Kelivo 的会话" },
+                    assistantId,
+                ).getOrElse {
+                    warnings.add("会话「${conversation.title}」没建起来：${it.message}")
+                    return@runBlockingIo
+                }
+                var written = 0
+                for (message in conversation.messages) {
+                    if (message.text.isBlank() && message.reasoning.isBlank()) continue
+                    val role = normalizeRole(message.role)
+                    // 正文与思考分两条消息写：我们的 `appendText` 一次只吃一段正文。
+                    // 思考在前、正文在后——那是它自己的块顺序，也是界面上读得通的顺序。
+                    if (message.reasoning.isNotBlank()) {
+                        ChatRepository.append(databasePath, session, role, message.reasoning)
+                    }
+                    if (message.text.isNotBlank()) {
+                        val result =
+                            ChatRepository.append(databasePath, session, role, message.text)
+                        if (result.isFailure) {
+                            warnings.add(
+                                "「${conversation.title}」里有一条消息没写进去：" +
+                                    result.exceptionOrNull()?.message,
+                            )
+                            continue
+                        }
+                    }
+                    written += 1
+                }
+                conversationsWritten += 1
+                messagesWritten += written
+            }
+        }
+
+        cleanup(prepared)
+        return Done(
+            providers = providersWritten,
+            assistants = assistantsWritten,
+            books = booksWritten,
+            entries = entriesWritten,
+            conversations = conversationsWritten,
+            messages = messagesWritten,
+            skipped = plan.skipped,
+            warnings = warnings,
+        )
+    }
+
+    /**
+     * 它的 `providerType` → 我们的 `kind` wire 值。
+     *
+     * 它的三种是 `openai` / `google` / `claude`；我们是四种（多一个 Responses）。
+     * `openai` 默认按**兼容**走：它那边 `useResponseApi` 是一个可选开关，
+     * 而那属于"详细参数"——按用户的口径不带。真要用 Responses 的用户
+     * 在我们这边改一下类型就行，比猜错了好。
+     */
+    private fun wireKind(raw: String): String = when (raw.trim().lowercase()) {
+        "google", "gemini" -> ProviderKinds.WIRE_GEMINI
+        "claude", "anthropic" -> ProviderKinds.WIRE_ANTHROPIC
+        else -> ProviderKinds.WIRE_OPENAI
+    }
+
+    private fun normalizeRole(raw: String): String = when (raw.trim().lowercase()) {
+        "assistant", "ai", "bot", "model" -> "assistant"
+        "system", "developer" -> "system"
+        "tool", "function" -> "tool"
+        else -> "user"
+    }
+
+    /** 这些写入点都是 `suspend`，而导入是一段顺序流程，包一层省得到处 `launch`。 */
+    private fun runBlockingIo(block: suspend () -> Unit) {
+        kotlinx.coroutines.runBlocking { block() }
+    }
+
+    /** 删掉这次导入的中间产物（包里是聊天记录的明文）。 */
+    fun cleanup(prepared: Prepared) {
+        runCatching { prepared.staging.deleteRecursively() }
+        runCatching { prepared.zip.delete() }
+    }
+
+    /** 结果话术：四类分开报，加一句"没搬什么"。 */
+    fun describe(done: Done): String {
+        val parts = mutableListOf<String>()
+        if (done.providers > 0) parts.add("${done.providers} 个供应商")
+        if (done.assistants > 0) parts.add("${done.assistants} 个助手")
+        if (done.books > 0) parts.add("${done.books} 册世界书（${done.entries} 条）")
+        if (done.conversations > 0) {
+            parts.add("${done.conversations} 个会话（${done.messages} 条消息）")
+        }
+        val head = if (parts.isEmpty()) "什么都没导进来" else "已导入：" + parts.joinToString("、")
+        return if (done.warnings.isEmpty()) {
+            head
+        } else {
+            head + "。有 ${done.warnings.size} 处没成功：" + done.warnings.take(3).joinToString("；")
+        }
+    }
+}

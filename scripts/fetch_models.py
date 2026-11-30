@@ -667,6 +667,34 @@ def build_snapshot(merged: dict, aliases: dict, fetched_at: str) -> dict:
     }
 
 
+def merge_retired(snapshot: dict, old_path: str) -> dict:
+    """把旧快照里这次抓不到的条目补回来。
+
+    为什么要有这一步：上游会下架模型、也会改名。用户配过的模型名一旦从字典里消失，
+    就只能靠 `core::model::resolve` 的模糊匹配兜底——而那条路猜错一个家族，
+    他后面每个数字都得自己核。所以**保留**：宁可留几条用不上的旧数据。
+
+    只补 `id` 这次没出现的；出现过的以新数据为准（哪怕窗口变了）。
+    """
+    try:
+        with open(old_path, encoding="utf-8") as handle:
+            old = json.load(handle)
+    except (OSError, ValueError) as error:
+        print(f"读不了旧快照 {old_path}：{error}", file=sys.stderr)
+        return snapshot
+
+    fresh = {entry["id"] for entry in snapshot["entries"]}
+    retired = [entry for entry in old.get("entries", []) if entry.get("id") not in fresh]
+    if not retired:
+        return snapshot
+    snapshot["entries"].extend(retired)
+    snapshot["provenance"]["note"] += (
+        f" 保留旧快照里已下架的 {len(retired)} 条（它们抓不到了，但用户可能还配着）。"
+    )
+    print(f"补回已下架的 {len(retired)} 条", file=sys.stderr)
+    return snapshot
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="生成模型元数据快照")
     parser.add_argument("--out", default="data/models.snapshot.json")
@@ -677,6 +705,15 @@ def main() -> int:
         help="用本地 JSON 文件代替联网（三个都要给）",
     )
     parser.add_argument("--fetched-at", default=None, help="覆盖 fetched_at（便于可复现）")
+    parser.add_argument(
+        "--keep-retired",
+        metavar="OLD",
+        default=None,
+        help=(
+            "保留旧快照里这次抓不到的条目（已下架 / 上游改名）。给旧快照的路径。"
+            "不保留的话，用户配过的老模型名会从字典里消失，只能靠 core 的模糊匹配兜底。"
+        ),
+    )
     args = parser.parse_args()
 
     if args.offline:
@@ -692,6 +729,9 @@ def main() -> int:
     fetched_at = args.fetched_at or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     merged, aliases = collect(models_dev, openrouter, aihubmix)
     snapshot = build_snapshot(merged, aliases, fetched_at)
+
+    if args.keep_retired:
+        snapshot = merge_retired(snapshot, args.keep_retired)
 
     with open(args.out, "w", encoding="utf-8") as handle:
         json.dump(snapshot, handle, ensure_ascii=False, indent=1, sort_keys=False)

@@ -2463,9 +2463,9 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyAliveJson<'local>(
     to_jstring(&mut env, text)
 }
 
-/// `NativeBridge.storageKelivoProbeJson(spec)`：看一眼 Kelivo 备份里的库（D480）。
+/// `NativeBridge.storageKelivoPlanJson(spec)`：读 Kelivo 备份，产出四类数据的计划（D481）。
 #[no_mangle]
-pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_storageKelivoProbeJson<'local>(
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_storageKelivoPlanJson<'local>(
     mut env: JNIEnv<'local>,
     _this: JObject<'local>,
     spec: JString<'local>,
@@ -2473,27 +2473,7 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_storageKelivoProbeJso
     let spec = read_string(&mut env, &spec);
     let text = guarded(move || match spec {
         Some(spec) => match c_string(spec, "spec") {
-            Ok(c_spec) => take_json(crate::storage::nmoi_storage_kelivo_probe_json(
-                c_spec.as_ptr(),
-            )),
-            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
-        },
-        None => bad_string(),
-    });
-    to_jstring(&mut env, text)
-}
-
-/// `NativeBridge.storageKelivoConvertJson(spec)`：转成我们的库（D480）。
-#[no_mangle]
-pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_storageKelivoConvertJson<'local>(
-    mut env: JNIEnv<'local>,
-    _this: JObject<'local>,
-    spec: JString<'local>,
-) -> jstring {
-    let spec = read_string(&mut env, &spec);
-    let text = guarded(move || match spec {
-        Some(spec) => match c_string(spec, "spec") {
-            Ok(c_spec) => take_json(crate::storage::nmoi_storage_kelivo_convert_json(
+            Ok(c_spec) => take_json(crate::storage::nmoi_storage_kelivo_plan_json(
                 c_spec.as_ptr(),
             )),
             Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
