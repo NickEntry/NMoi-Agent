@@ -1,10 +1,13 @@
-# 下一轮计划：终端 VT 渲染 + 外部备份导入 + 合并导入重做
+# 下一轮计划：终端界面（已做完）+ 合并导入重做 + 从 Kelivo 导入
 
-> 2026-11-30 写。上一轮做完了 7z 读取器、备份导入、作者注释/示例消息、出口宏、
-> 设置重排、页面转圈修复、PTY 底座（D470–D477）。
+> 2026-11-30 写，当天 A 就做完了（D478，CI run 46415424985）。
 >
-> 这一轮三件事，按依赖排：**A 终端界面**（底层已好，只差渲染）→
-> **B 合并导入重做**（外部导入要复用它）→ **C 从 Kelivo 导入**。
+> 上一轮做完了 7z 读取器、备份导入、作者注释/示例消息、出口宏、设置重排、
+> 页面转圈修复、PTY 底座（D470–D477）；这一轮做完了终端界面（D478）。
+>
+> 剩下两件事，按依赖排：**B 合并导入重做**（外部导入要复用它）→ **C 从 Kelivo 导入**。
+>
+> A 的成果与验收见本文 §A（已完成）与 `notes/verification-sheet.md` V219。
 
 ---
 
@@ -25,9 +28,17 @@
 
 ---
 
-## A. 终端界面：VT 解析器 + Canvas 网格
+## A. 终端界面：VT 解析器 + Canvas 网格 —— **已完成（D478）**
 
-### A.0 现状（这一轮已做完的）
+> 交付：`VtScreen` / `VtParser` / `VtTerminal` / `TerminalView` / `TerminalInput` /
+> `TerminalCanvas` / `PtyBridge` 七个新文件，`TerminalScreen` 与 `TerminalSessions`
+> 重写，`ShellSession.kt` / `ShellRules.kt` / `ShellRulesTest.kt` 删除。
+> 本机 JUnit 58 条绿、kotlinc 零新 error、CI 七 job 全绿。
+> 真机判据在 `notes/verification-sheet.md` **V219**（14 条），**尚未走**。
+>
+> 下面保留原始计划，作为"当时为什么这么分工"的记录。
+
+### A.0 现状（写计划时的）
 
 `crates/core/src/pty.rs`（D477）已经有：`forkpty` 起真 shell、读线程收字节、
 `write` / `resize` / `close`。C ABI 与 JNI 六个动词（89 → 95 个符号）都在。
@@ -293,18 +304,25 @@ DETACH src;
 ## D. 顺序与依赖
 
 ```
-A 终端界面        ← 底层已好，只差 Kotlin。独立，可以并行
+A 终端界面        ← 已完成（D478）
 B 合并导入重做    ← C 要复用它，必须先做
 C 从 Kelivo 导入  ← 依赖 B
 ```
 
-建议：**A 先做**（用户最急的是终端不能用），然后 B，然后 C。
+建议：**B 先做**，然后 C。A 那一件用户最急，已经交出去了；
+但 V219 那 14 条真机判据还没走，用户装上新 APK 之后随时可能报回来。
 
 ---
 
 ## E. 这一轮没做的（写下来免得忘）
 
-- 容器终端（`EnvirShell`）：还卡在"`envirJson` 要抽出来共用"
-- 宿主 shell（`HostShell`）：bionic 链 glibc 的死结
-- PTY 的滚动回看：`history` 存了，但界面还没有"往上翻"的手势
-- `OSC 52` 剪贴板、鼠标上报：见 A.3 的"不做"
+- 容器终端（`EnvirShell`）：还卡在"`envirJson` 要抽出来共用"。`ShellTarget.container`
+  已经是 `available = false` + 原因，接上之后只换那一个 data class。
+- 宿主 shell（`HostShell`）：bionic 链 glibc 的死结。**这一档已经删了**——
+  它连"拨了有反应"都做不到，留着只是让菜单多一行灰的。
+- PTY 的滚动回看：**已经做了**（↑↓ 两颗系统键 + 「回到最新」）。
+  没做的是"手指直接拖画布往上翻"——画布上现在只有 tap 与 longPress。
+- `OSC 52` 剪贴板、鼠标上报：见 A.3 的"不做"。剪贴板那一条有安全含义
+  （远端能把内容塞进你剪贴板），不是"没时间做"。
+- `CSI ? 1000` 之后的 `SGR 鼠标`、`bracketed paste`（`?2004`）：
+  后者值得做——不做的话往 `vim` 里粘一段多行文本会被自动缩进打乱。

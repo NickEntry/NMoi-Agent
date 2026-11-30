@@ -6726,3 +6726,104 @@ D454 把 `Position` 从五种扩到十种，而导入时的白名单 `POSITION_N
 
 - `LicensesScreen` 也异步读文件，但它没报 ready、也没进名单，行为正确
 - 其余报 ready 的 13 个页面都在名单里
+
+## D478 终端界面：VT 解析器 + Canvas 网格（2026-11-30）
+
+D395 那套是"命令回显式"：一行一条命令、`sh -c` 跑、输出追加到 `LazyColumn`。
+用户 2026-11-30 的原话是「read 没法继续。你看看，我说了反正是做成 termux 那种交互」，
+再往后是「问题是我这个"你好"无法回车，无法输入」。D477 已经把底座换成 `forkpty`，
+这一批补上界面侧。**这是本轮的核心交付。**
+
+### 一、解析为什么在 Kotlin
+
+`crates/core/src/pty.rs` 只搬字节，一个字节都不解释。解释放界面侧，因为"一屏"
+是视图的事：同一个字节流，窗口宽一点要重排、要能往回翻、要能选中复制。
+放 core 里等于让 Rust 知道字号。
+
+### 二、网格里三种值，混了就出错
+
+`chars: Array<String?>`
+
+- `null`：空格子
+- `""`（空串）：**续格**——被左边那个宽字符吃掉了
+- 其余：字符本身（可能是一个代理对）
+
+第一版把 `null` 既当空格子又当续格，`put` 里"覆盖到续格就清掉左半"这条判断
+在**刚写完一个半角字**时也成立（右边那格还是 `null`），于是写 `abc` 得到 `  c`。
+本机 JUnit 一跑就抓到 13 条失败，全是这个。这条写进笔记了：
+**两种"没有字符"要用两个值表示**，一个 `null` 顶不了。
+
+### 三、resize 靠重放，不靠"把行接长"
+
+网格按列存。40 列重排成 60 列时，换行位置、宽字符落在哪、光标停在哪，全都跟
+"当时有多少列"有关。真要算对只能拿原始字节按新宽度再走一遍。
+
+所以 `VtTerminal` 留一段原始字节（`REPLAY_LIMIT` = 1 MiB），`resize` 从空白网格重放。
+重放时 `responder = null`：`CSI 6n` 的应答第一次就发过了，重放再发一次会让
+shell 收到两个光标报告。
+
+### 四、一把锁，两个线程
+
+写（读循环 `feed`）在 IO 线程，读（画布每一帧）在主线程。不加锁的后果不是崩，
+是"偶发的一行花掉"。所以 `feed` / `resize` / `rebuild` / `reset` / `screenText`
+都走同一把 `ReentrantLock`，画布用 `withFrame(scrollback) { screen, view -> ... }`
+在锁里画完。
+
+不选"双缓冲 + 每帧拷一份"：一帧 24 行 × 4 个数组 = 96 次分配，60 帧一秒近 6000 次，
+GC 一抖滚动就掉帧。锁只在毫秒级持有。
+
+### 五、输入：一个 1dp 的隐藏输入框
+
+自己接 `KeyEvent` 拿不到候选词与组合状态（拼音打到一半，字母在 shell 里跳）。
+所以 `BasicTextField` 隐在画布下面（1dp、透明），靠它拿 IME，再把**内容差分**
+翻成字节写进 PTY。
+
+三条判据：
+
+1. **组合中不写**（`composition` 非空且非折叠）：半截拼音写进去会把 shell 弄乱；
+2. **差分只取公共前缀之后新增的那一段**：整段写进去会把已发过的字符再发一遍，
+   表现是"打一个字屏幕上出现两个"；
+3. **LF 换 CR**：输入法给 `\n`，终端要 `\r`。裸 LF 在 PTY 里只换行不回行首。
+
+### 六、建会话不能写在 `remember` 里
+
+`remember { openOrCreate(...) }` 是在组合阶段跑副作用。组合被取消或重跑一次
+就多开一扇 PTY（表现是"进一次终端多一个 shell"）。改成先只算 id（`existingId`），
+真正的 `openOrCreate` 放进 `LaunchedEffect`；首帧没有会话时给一屏占位。
+
+### 七、重画信号传 lambda，不传值
+
+`session.revision` 是个 `mutableStateOf`。在页面 body 里读它，终端每 16 ms 来一段
+输出就**整页重组**一次（标题、会话胶囊、状态行全白跑）。改成 `revision: () -> Int`
+传进画布、在 draw 作用域里读——快照只会让那一块重绘。
+
+### 八、`复制` / `粘贴` 真的接上剪贴板
+
+上一版 `TerminalKey.Copy` 只弹了一句"已复制 N 个字符"，`Paste` 只弹一句"走输入法"。
+现在复制真的写 `ClipData`（复制的是**当前屏**，不含历史——要历史就先翻上去，
+画面上看到的与复制到的是同一份），粘贴真的读剪贴板并写进 PTY。
+
+### 九、子进程不会变孤儿（Rust 侧）
+
+`forkpty` 之后子进程里 `prctl(PR_SET_PDEATHSIG, SIGKILL)`，再复核一次 `getppid()`——
+fork 与 prctl 之间父进程可能已经没了，那一瞬间信号不会补发。
+只在 `linux` / `android` 编（macOS 是另一套），其余平台 `let _ = parent_pid`。
+
+### 十、删掉的东西
+
+- `ShellSession.kt`：三档接口，两档是 `available() = false` 的占位。真 PTY 之后
+  三档的差别只剩"程序 + 环境变量"，改成一个 `ShellTarget` data class。
+- `ShellRules.kt` + `ShellRulesTest.kt`：全屏程序 / 交互程序的拦截清单。
+  `vim` 现在能跑了，拦它才是错的。
+- `TerminalPrefs` 里的命令历史：真 shell 自己有历史（readline / `ash`），
+  自己再存一份会跟它不一致；顺带也就不用把可能含 token 的命令行明文存进 prefs。
+
+### 验证
+
+- 本机 `cargo test -p nmoi-core --lib` **980** 绿、`-p nmoi-ffi --lib` **76** 绿
+- 本机 clippy `--workspace --all-targets -D warnings` 干净、`cargo fmt` 干净
+- 本机 kotlinc 全量类型检查：新文件**零 error**，只剩 9 条既有 `R`
+- 本机 JUnit：`VtParserTest` 34 + `TerminalViewTest` 15 + `TerminalKeysTest` 9 = **58 条绿**
+- CI run **46415424985** 七 job 全绿（含 android 的 Kotlin 单测与打包）
+- APK 20,402,165 字节 / `93cb37e7f05db8aa3eb7df8da5a91dd7`
+- **未实测**：真机上 `vim` / `top` / 中文换行 / 旋转屏幕的实际观感。清单见 V219。
