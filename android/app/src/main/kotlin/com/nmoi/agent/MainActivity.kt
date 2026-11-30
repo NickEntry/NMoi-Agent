@@ -1070,8 +1070,13 @@ private fun waitsForData(route: Route): Boolean = when (route) {
     // 存储页挂在设置分组下，不是独立路由；它的子页也要等扫完盘。
     is Route.SettingsGroupRoute -> route.group == SettingsGroup.Storage
     is Route.StorageDetail -> true
-    // 读一次索引（很小，但它在盘上）。备份页要读清单摘要与两个 pending 标记。
-    Route.Tokenizers, Route.Skills, Route.StorageIssues, Route.BackupContent, Route.Backup -> true
+    // 读一次索引（很小，但它在盘上）。
+    //
+    // **备份那两页不在这里**（D476）：`BackupScreen` 的 `withContext(IO)` 全在按钮回调里，
+    // 首帧就是最终内容；`BackupContentScreen` 只同步读一次 prefs。把它们算进"要等"，
+    // 每次进出都白等 600 ms 再遮 300 ms——用户看到的就是一个不该出现的转圈。
+    // 判据是"首帧有没有真数据要等"，不是"这一页有没有读过盘"。
+    Route.Tokenizers, Route.Skills, Route.StorageIssues -> true
 
     else -> false
 }

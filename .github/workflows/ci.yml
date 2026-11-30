@@ -183,6 +183,11 @@ jobs:
       # 翻页会看到内容左右跳动——编译能过，只有来回翻才看得出来。
       - name: 页边距对账
         run: python3 scripts/check_page_margins.py
+      # 页面 ready 名单（D476）：`waitsForData` 是一份"这一页会举手"的承诺。
+      # 承诺了却不举手，每次进出都白等 600 ms 再遮 300 ms——用户看到的就是
+      # 一个不该出现的转圈，而编译期完全看不出来。
+      - name: 页面 ready 名单对账
+        run: python3 scripts/check_page_ready.py
       # 固定签名（D170）：有 secret 就解到 $RUNNER_TEMP（不进工作树、不进 artifact），
       # 没有就什么都不做——构建会退回 AGP 的 debug 签名，那种包只能本机随手试。
       - name: 解出签名材料

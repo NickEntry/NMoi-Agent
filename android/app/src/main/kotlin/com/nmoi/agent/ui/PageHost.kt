@@ -100,6 +100,17 @@ internal object PageReady {
  * 布局稳了（数据填进来高度一定会变，稳定就等于变化结束），立刻切；最多等到
  * [PAGE_PREVIEW_MS]。轻页面四十毫秒上下换完，还在长的重页面才用满窗口。
  *
+ * # 回到已经就绪过的页：不再等（D476）
+ *
+ * `ready` 的初值不再恒为 `false`，而是看 `settled` 里有没有这一页的 key。
+ * 返回父页时 key 变回旧值，`remember(pageKey)` 重建、`ready` 回到 false，
+ * 于是**又转一圈**——用户 2026-11-30 报的「进入子页面返回后为什么也有转圈」
+ * 就是这一条。父页明明已经加载过。
+ *
+ * 底层数据该重读的照旧重读（页面自己的 `LaunchedEffect` 会跑），只是不再拿
+ * 一块转圈板盖住它。重试会先把这一页从 `settled` 摘掉：上一次它没画出来，
+ * 凭什么认为这一次会快。
+ *
  * # 抓不到的，不假装能救
  *
  * - **组合抛异常**不会走到这里。Compose 没有 error boundary，异常冒到 `AndroidComposeView`
@@ -119,13 +130,37 @@ internal fun PageHost(
     var attempt by remember(pageKey) { mutableStateOf(0) }
     var laidOut by remember(pageKey, attempt) { mutableStateOf(false) }
     var stuck by remember(pageKey, attempt) { mutableStateOf(false) }
+    // 已经就绪过的页（D476）。**不带 pageKey**：正是要跨 pageKey 变化保留。
+    //
+    // 为什么需要它：返回父页时 `pageKey` 变回旧值，下面那个 `remember(pageKey)` 会
+    // 整个重建，`ready` 回到 false——于是**再转一圈**。用户 2026-11-30 报的
+    // 「进入子页面返回后为什么也有转圈」就是这一条：父页明明已经加载过。
+    //
+    // 记一份"这一页曾经就绪"，回来时直接把 `ready` 初始化成 true：
+    // 底层数据该重读的照旧重读（页面自己的 `LaunchedEffect` 会跑），
+    // 只是不再拿一块转圈板盖住它。
+    // 普通 `remember`（不是 State）：它只在下面那个 `remember(pageKey, attempt)` 的
+    // 初始化里读一次，做成 State 只会引来多余的重组。
+    val settled = remember { mutableSetOf<Any>() }
     // 页面自己说"我读完了"（D349）。比高度稳不稳定的判定准，接了就用它。
-    var ready by remember(pageKey, attempt) { mutableStateOf(false) }
+    var ready by remember(pageKey, attempt) { mutableStateOf(pageKey in settled) }
     // 等不起了（D353）：切上去之后又等了一整段还没 ready，就把遮罩撤掉。
     // 没有这一格，一个永远不报 ready 的页面会被一块板永久盖住。
     var gaveUp by remember(pageKey, attempt) { mutableStateOf(false) }
-    val markReady: () -> Unit = remember(pageKey, attempt) { { ready = true } }
+    val markReady: () -> Unit = remember(pageKey, attempt) {
+        {
+            ready = true
+            // 记进"已就绪"，下次回到这一页不再等。
+            settled.add(pageKey)
+        }
+    }
     SideEffect { PageReady.install(markReady) }
+    // 重试要**重新等**：上一次它没画出来，凭什么认为这一次会快。
+    // 所以重试前把这一页从"已就绪"里摘掉。
+    val retry: () -> Unit = {
+        settled.remove(pageKey)
+        attempt += 1
+    }
     androidx.compose.runtime.DisposableEffect(pageKey, attempt) {
         onDispose { PageReady.install(null) }
     }
@@ -165,7 +200,7 @@ internal fun PageHost(
                 }
             }
             if (stuck) {
-                StuckBar(attempt = attempt, onRetry = { attempt += 1 }, onLeave = onLeave)
+                StuckBar(attempt = attempt, onRetry = retry, onLeave = onLeave)
             }
         }
         return
@@ -246,7 +281,7 @@ internal fun PageHost(
             }
         }
         if (stuck) {
-            StuckBar(attempt = attempt, onRetry = { attempt += 1 }, onLeave = onLeave)
+            StuckBar(attempt = attempt, onRetry = retry, onLeave = onLeave)
         }
     }
 }

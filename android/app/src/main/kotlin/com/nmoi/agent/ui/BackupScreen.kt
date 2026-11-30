@@ -270,7 +270,7 @@ internal fun BackupScreen(
                 }
 
                 ActionCard(
-                    title = if (busy != null) busy!! else "导出备份",
+                    title = busy ?: "导出备份",
                     body = "按上面那份清单打包成 .7z。数据库走 SQLite 备份 API，" +
                         "打完会在副本上校验一遍才发布。",
                     enabled = busy == null,
