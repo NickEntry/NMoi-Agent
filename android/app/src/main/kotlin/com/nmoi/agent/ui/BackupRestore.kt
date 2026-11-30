@@ -126,8 +126,16 @@ internal fun BackupRestoreConfirm(
                         modifier = Modifier.padding(top = 6.dp),
                     )
                 }
+                // 合并的语义（D479）三条，按下去之前就要说清——它们是"结果会长什么样"，
+                // 不是实现细节。尤其是"id 相同的会话会被跳过"：不说的话用户导完发现
+                // 少了几个会话，会以为导入坏了。
                 Text(
-                    text = "同名文件覆盖，别的不删。",
+                    text = if (mode == BackupImport.Mode.Merge) {
+                        "合并：会话 id 相同的那几个会跳过（不覆盖已有的）；" +
+                            "设置与模型配置不动。"
+                    } else {
+                        "完全覆盖：这几项先清空再写。聊天记录仍是下次启动才换。"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp),
@@ -198,6 +206,14 @@ internal fun restoreNotice(report: BackupImport.Report): String {
     if (report.cleared > 0) parts.add("先清掉 ${report.cleared} 个旧文件")
     parts.add("写回 ${report.files} 个文件 · ${formatBytes(report.bytes)}")
     if (report.skipped > 0) parts.add("跳过 ${report.skipped} 个（没勾或者包里认不出）")
+    // 合并结果（D479）：进来几个会话、跳过几个、多少条消息。三个数分开报——
+    // "导入了 1200 条消息" 与 "1200 条里 200 条因为会话重名没进来" 是两件事。
+    report.merged?.let { merged ->
+        parts.add("库：新增 ${merged.conversations} 个会话 / ${merged.messages} 条消息")
+        if (merged.skippedConversations > 0) {
+            parts.add("${merged.skippedConversations} 个会话因为 id 已存在被跳过")
+        }
+    }
     if (report.databasePending) parts.add("聊天记录下次启动生效")
     if (report.unknown.isNotEmpty()) {
         parts.add("包里认不出的路径：" + report.unknown.take(3).joinToString("、") +

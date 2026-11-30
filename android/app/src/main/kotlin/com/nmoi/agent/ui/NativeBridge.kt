@@ -149,6 +149,16 @@ internal object NativeBridge {
     external fun lorebookExportJson(input: String): String
 
     /**
+     * 合并导入（D479）：`{base?, src, dest}` → `MergeReport`。
+     *
+     * `base` 是现有库（合并模式给，完全覆盖给空）；`src` 是备份里的库；
+     * `dest` 是合并结果。**`base` 与 `src` 都只读**，`dest` 是新造的文件。
+     *
+     * 校验不过也回 `ok`：`problems` 非空就代表这份结果不能用。
+     */
+    external fun storageMergeJson(spec: String): String
+
+    /**
      * 备份到 `dest`，**验证通过才发布**（D48）。回 `{path, verified, problems}`。
      *
      * `verified=false` 时目标位置那份**旧备份一点没动**——所以调用方要读这个字段，

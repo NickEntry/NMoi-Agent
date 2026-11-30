@@ -1923,6 +1923,39 @@ pub extern "C" fn nmoi_storage_backup_json(handle: u64, dest: *const c_char) -> 
     })
 }
 
+/// 合并导入（D479）：`{base?, src, dest}` → `MergeReport`。
+///
+/// `base` 是**现有库**（合并模式给，完全覆盖给空）；`src` 是备份里的库；
+/// `dest` 是合并结果。`base` 与 `src` 都只读，`dest` 是这一层新造的文件。
+///
+/// **校验不过也回 `ok`**：`problems` 非空就代表这份结果不能用，界面据此
+/// 一个字节都不换。把它当错误抛出去会让"哪一条不过"丢掉。
+#[no_mangle]
+pub extern "C" fn nmoi_storage_merge_json(spec: *const c_char) -> *mut c_char {
+    run_json(|| {
+        let text = read_str(spec, "spec")?;
+        let root: Value = serde_json::from_str(text)
+            .map_err(|error| FfiError::new("bad_argument", format!("spec 不是 JSON：{error}")))?;
+        let src = root
+            .get("src")
+            .and_then(Value::as_str)
+            .ok_or_else(|| FfiError::new("bad_argument", "缺 src"))?;
+        let dest = root
+            .get("dest")
+            .and_then(Value::as_str)
+            .ok_or_else(|| FfiError::new("bad_argument", "缺 dest"))?;
+        let base = root.get("base").and_then(Value::as_str);
+        let report = nmoi_storage::merge::merge(
+            base.map(std::path::Path::new),
+            std::path::Path::new(src),
+            std::path::Path::new(dest),
+        )
+        .map_err(storage_error)?;
+        serde_json::to_value(report)
+            .map_err(|error| FfiError::new("storage", format!("报告序列化失败：{error}")))
+    })
+}
+
 /// 只读诊断一个库（不动主文件），给"备份坏了先看看"用。
 #[no_mangle]
 pub extern "C" fn nmoi_storage_diagnose_json(path: *const c_char) -> *mut c_char {

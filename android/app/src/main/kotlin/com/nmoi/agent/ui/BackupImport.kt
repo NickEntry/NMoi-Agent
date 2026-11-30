@@ -33,9 +33,24 @@ import java.io.File
  * 覆盖只清**备份里真有**的项。备份里没有的项清掉等于"删了却什么都没换回来"，
  * 那是纯损失——用户勾着十项、包里只有三项，清十项是灾难。
  *
- * 顺序也是死的：**先解包、再清空、最后写入**。解包放在最前，是因为它是唯一
- * 会因文件损坏而失败的一步；失败时本机一个字节都还没动。反过来（先清再解）
- * 一旦包是坏的，用户既没了本机数据、也没拿到备份。
+ * # 先造合并结果，校验过了才写（D479）
+ *
+ * 原来是一边解一边往 `filesDir` 里写：写一半失败，盘上就是"一半新一半旧"，
+ * 而用户看到的是"导入失败"——他不知道哪些已经变了。
+ *
+ * 现在分三步，**第三步之前 `filesDir` 一个字节都不动**：
+ *
+ * 1. 解包到 `cacheDir/nmoi-restore-*`（已有）；
+ * 2. **合并库**：`nmoi_storage_merge_json` 把"现有库 + 备份库"合到
+ *    staging 下的 `merged/nmoi.db`，并在那一份上跑
+ *    `integrity_check` + `foreign_key_check` + schema 版本。不过就把结果删掉、
+ *    报出哪一条不过；
+ * 3. 校验过了才落盘：库落成 `nmoi.db.restore-pending`（等冷启动换），
+ *    文件按条目写回。
+ *
+ * 顺序仍是**先解包、再清空、最后写入**。解包放在最前，是因为它是唯一会因文件
+ * 损坏而失败的一步；失败时本机一个字节都还没动。反过来（先清再解）一旦包是坏的，
+ * 用户既没了本机数据、也没拿到备份。
  */
 internal object BackupImport {
 
@@ -233,6 +248,34 @@ internal object BackupImport {
                 staging
             }
 
+            // ---- 第二步：合并库并校验（D479）----
+            //
+            // 这一步在**清空之前**：它只看两个库文件，不碰 `filesDir`。
+            // 合并结果落在 staging 里，校验不过就把它删掉、直接报错——
+            // 那时候本机一个字节都还没动。
+            var merged: MergeSummary? = null
+            var mergedDb: File? = null
+            val sourceDb = File(root, "nmoi.db")
+            if (selection.has(BackupContent.Kind.Chat) && sourceDb.isFile) {
+                onProgress("正在合并数据库…")
+                val out = File(root, "merged").apply { mkdirs() }
+                val target = File(out, "nmoi.db")
+                val base = if (mode == Mode.Merge) {
+                    File(filesDir, "nmoi.db").takeIf { it.isFile }
+                } else {
+                    null
+                }
+                val result = mergeDatabase(base, sourceDb, target)
+                if (result.problems.isNotEmpty()) {
+                    // **一个字节都不换**：删掉那份结果，把哪一条不过报出来。
+                    runCatching { out.deleteRecursively() }
+                    error("合并结果没通过校验，没有改动本机任何东西：\n" +
+                        result.problems.joinToString("\n") { "· $it" })
+                }
+                merged = result
+                mergedDb = target
+            }
+
             // 覆盖模式：**解包成功之后**才清。清的是"备份里真有、而且这次勾了"的项。
             //
             // 两处都满足才清，少一个都是纯损失：
@@ -290,11 +333,15 @@ internal object BackupImport {
                 }
                 if (rel == "nmoi.db") {
                     // 库不能就地覆盖，见文件头。落成 pending，冷启动换。
+                    //
+                    // 落的**是合并结果**，不是包里那一份：包里那一份还没跟本机
+                    // 合过，直接换上去等于"覆盖"，而合并模式下用户要的是合并。
                     val pending = File(filesDir, PENDING_DB)
                     if (pending.exists()) pending.delete()
-                    file.copyTo(pending, overwrite = true)
+                    val origin = mergedDb ?: file
+                    origin.copyTo(pending, overwrite = true)
                     pendingDb = true
-                    bytes += file.length()
+                    bytes += origin.length()
                     touched.add(kind)
                     return@forEach
                 }
@@ -321,6 +368,7 @@ internal object BackupImport {
                 bytes = bytes,
                 databasePending = pendingDb,
                 unknown = unknown,
+                merged = merged,
             )
         } finally {
             // 里面是聊天记录与密钥的明文副本，删迟一步就留在了缓存里。
@@ -339,6 +387,20 @@ internal object BackupImport {
         val databasePending: Boolean,
         /** 包里认不出的路径（最多留 20 条，够说明问题）。 */
         val unknown: List<String>,
+        /** 合并结果（D479）：搬了多少条、跳过了几个会话。没有库时为 null。 */
+        val merged: MergeSummary? = null,
+    )
+
+    /** `nmoi_storage_merge_json` 那份报告的界面侧形状。 */
+    internal data class MergeSummary(
+        val conversations: Int,
+        val skippedConversations: Int,
+        val messages: Int,
+        val parts: Int,
+        val attachments: Int,
+        val archive: Int,
+        /** 校验问题。**非空就代表这次导入没有落盘**。 */
+        val problems: List<String>,
     )
 
     // ------------------------------------------------------------ 清空
@@ -396,6 +458,42 @@ internal object BackupImport {
     }
 
     // ------------------------------------------------------------ 读包
+
+    /**
+     * 把 `src` 合并进 `base`，结果写到 `dest`，并在结果上跑校验（D479）。
+     *
+     * `base = null` 就是"起点是空的"（完全覆盖）。这一层只转发，语义全在
+     * `crates/storage/src/merge.rs`：那边决定 id 撞了怎么办、哪些子表跟着会话走、
+     * `settings` 要不要动。在这里再判一次只会变成两份规则。
+     *
+     * **校验不过也回结果**（`problems` 非空）：把它当异常抛出去会让"哪一条不过"
+     * 丢掉，而那句话正是用户要看的。
+     */
+    private fun mergeDatabase(base: File?, src: File, dest: File): MergeSummary {
+        if (!NativeBridge.loaded) error("原生层没加载，合并不了数据库")
+        val spec = JSONObject()
+            .put("src", src.absolutePath)
+            .put("dest", dest.absolutePath)
+        if (base != null) spec.put("base", base.absolutePath)
+        val envelope = JSONObject(NativeBridge.storageMergeJson(spec.toString()))
+        if (!envelope.ok()) error("合并不了：${envelope.errorText()}")
+        val problems = buildList {
+            val array = envelope.optJSONArray("problems") ?: return@buildList
+            for (index in 0 until array.length()) {
+                val line = array.optString(index, "")
+                if (line.isNotEmpty()) add(line)
+            }
+        }
+        return MergeSummary(
+            conversations = envelope.optInt("conversations", 0),
+            skippedConversations = envelope.optInt("skipped_conversations", 0),
+            messages = envelope.optInt("messages", 0),
+            parts = envelope.optInt("parts", 0),
+            attachments = envelope.optInt("attachments", 0),
+            archive = envelope.optInt("archive", 0),
+            problems = problems,
+        )
+    }
 
     /** 包里的条目清单。7z 走原生层；目录形态直接走文件系统。 */
     private fun listEntries(source: File): List<Entry> {

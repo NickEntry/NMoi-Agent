@@ -2463,6 +2463,28 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyAliveJson<'local>(
     to_jstring(&mut env, text)
 }
 
+/// `NativeBridge.storageMergeJson(spec)`：合并导入（D479）。
+///
+/// 一个 JSON 文本进出：`{base?, src, dest}` → `MergeReport`。
+/// 三个路径都是字符串，但只有一个参数——JNI 签名跟着参数个数变，
+/// 每加一个字段就要两边同时改，而漏一边是 `UnsatisfiedLinkError`（编译期看不出来）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_storageMergeJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match c_string(spec, "spec") {
+            Ok(c_spec) => take_json(crate::storage::nmoi_storage_merge_json(c_spec.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
 /// `NativeBridge.storageBackupJson(handle, dest)`：备份到 `dest`，验证通过才发布（D48）。
 ///
 /// 提速的判据在 `crates/storage/src/backup.rs`（D424）：步长与 `journal_mode` 两处，
