@@ -568,26 +568,27 @@ mod tests {
     }
 
     /// 丢字节要**明确报出来**，不能无声截断。
+    ///
+    /// 这一条**不能边跑边读**：读得快的话缓冲永远不超上限，测的就变成"读得够快"。
+    /// CI 上第一次就是这么挂的（本机慢、每次读得多，恰好触发；CI 快、每次读得少，
+    /// 一次都没触发）。所以先让它吐满、**等它退出**，再一次性从 0 读。
     #[test]
     fn overflow_is_reported_and_older_bytes_are_dropped() {
         let id = "t-overflow";
-        // 吐出远超上限的量：1 MB。
         open(id, &sh("head -c 1048576 /dev/zero | tr '\\0' 'x'")).expect("开得起来");
-        // 等到子进程结束。
-        let mut offset = 0u64;
-        let mut saw_drop = false;
         for _ in 0..600 {
-            let chunk = read(id, offset).expect("读得到");
-            offset = chunk.next;
-            if chunk.dropped {
-                saw_drop = true;
-            }
-            if chunk.closed {
+            if read(id, 0).expect("读得到").closed {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(saw_drop, "超上限时该报 dropped");
+        let chunk = read(id, 0).expect("读得到");
+        assert!(chunk.dropped, "超上限时该报 dropped");
+        assert!(
+            chunk.bytes.len() <= MAX_BUFFER,
+            "留下的不该超过上限：{}",
+            chunk.bytes.len()
+        );
         close(id);
     }
 

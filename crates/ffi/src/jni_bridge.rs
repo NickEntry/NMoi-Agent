@@ -2351,6 +2351,7 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_sevenzExtractJson<'lo
 /// 六个动词形状一样（一个 JSON 文本进出），这里只做转发；
 /// 真正的 PTY 在 `nmoi_core::pty`（`forkpty` + 读线程 + `TIOCSWINSZ`）。
 #[no_mangle]
+#[cfg(unix)]
 pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyOpenJson<'local>(
     mut env: JNIEnv<'local>,
     _this: JObject<'local>,
@@ -2369,6 +2370,7 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyOpenJson<'local>(
 
 /// `NativeBridge.ptyReadJson(spec)`：读增量（`since` 之后的新字节）。
 #[no_mangle]
+#[cfg(unix)]
 pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyReadJson<'local>(
     mut env: JNIEnv<'local>,
     _this: JObject<'local>,
@@ -2387,6 +2389,7 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyReadJson<'local>(
 
 /// `NativeBridge.ptyWriteJson(spec)`：把按键原样送进去。
 #[no_mangle]
+#[cfg(unix)]
 pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyWriteJson<'local>(
     mut env: JNIEnv<'local>,
     _this: JObject<'local>,
@@ -2405,6 +2408,7 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyWriteJson<'local>(
 
 /// `NativeBridge.ptyResizeJson(spec)`：改窗口大小（全屏程序靠它重排）。
 #[no_mangle]
+#[cfg(unix)]
 pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyResizeJson<'local>(
     mut env: JNIEnv<'local>,
     _this: JObject<'local>,
@@ -2423,6 +2427,7 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyResizeJson<'local>
 
 /// `NativeBridge.ptyCloseJson(spec)`：关掉（幂等）。
 #[no_mangle]
+#[cfg(unix)]
 pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyCloseJson<'local>(
     mut env: JNIEnv<'local>,
     _this: JObject<'local>,
@@ -2441,6 +2446,7 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyCloseJson<'local>(
 
 /// `NativeBridge.ptyAliveJson(spec)`：子进程还活着吗。
 #[no_mangle]
+#[cfg(unix)]
 pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyAliveJson<'local>(
     mut env: JNIEnv<'local>,
     _this: JObject<'local>,

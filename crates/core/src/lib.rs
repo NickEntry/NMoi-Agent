@@ -39,6 +39,10 @@ pub mod progress;
 pub mod provider;
 pub mod proxy;
 pub mod proxy_server;
+/// 持久 PTY（D477）。**只在 unix 上有**：`forkpty` / `TIOCSWINSZ` 都是 POSIX 的东西，
+/// Windows 那一侧没有对应物（ConPTY 是另一套 API）。CI 在 windows 上编 core，
+/// 不门控的话整条测试线都编不过。
+#[cfg(unix)]
 pub mod pty;
 pub mod redact;
 pub mod repair;
