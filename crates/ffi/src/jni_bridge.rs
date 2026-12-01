@@ -2463,6 +2463,28 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyAliveJson<'local>(
     to_jstring(&mut env, text)
 }
 
+/// `NativeBridge.ptyContainerArgvJson(spec)`：容器终端的启动命令行（D486）。
+///
+/// 那一长串 `-b` 绑定只在 `nmoi_core::shell::EnvirSpec` 里写一遍，界面不自己拼——
+/// 拼两处迟早一边绑了 `/workspace`、另一边没绑。
+#[no_mangle]
+#[cfg(unix)]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_ptyContainerArgvJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match c_string(spec, "spec") {
+            Ok(c_spec) => take_json(crate::pty::nmoi_pty_container_argv_json(c_spec.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
 /// `NativeBridge.storageKelivoPlanJson(spec)`：读 Kelivo 备份，产出四类数据的计划（D481）。
 #[no_mangle]
 pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_storageKelivoPlanJson<'local>(

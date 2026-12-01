@@ -339,7 +339,7 @@ struct TurnInput {
 
 /// 解析 `envir`（D172）。**五个字段缺一不可**：少一个就是一条拼不起来的命令行，
 /// 与其让它在 proot 那边变成一个看不懂的报错，不如在这里点名。
-fn parse_envir(root: &Value) -> FfiResult<Option<EnvirSpec>> {
+pub(crate) fn parse_envir(root: &Value) -> FfiResult<Option<EnvirSpec>> {
     let Some(value) = field(root, "envir") else {
         return Ok(None);
     };

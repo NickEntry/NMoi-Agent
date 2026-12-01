@@ -7305,3 +7305,111 @@ create(开库 → INSERT 会话 → 关库)
 - 四个页面脚本全绿
 - CI run **46635154957** 七 job 全绿
 - APK 20,590,793 字节 / `bd5be7d54caa4d02092574103fbdfe91`
+
+## D486 容器终端接上：绑定序列只留一处（2026-12-01）
+
+计划 §2.1。`ShellTargets.container` 原来是一颗灰的、写着"下一批"的按钮。
+这一批把它接上，卡点正是计划里写的那一个：**proot 那一长串 `-b` 绑定原来只在
+`EnvirSpec::command` 里拼一遍，终端要复用就得把它抽出来**。
+
+### 一、抽出来的是"前缀"，不是整条命令
+
+`EnvirSpec` 新增三个东西：
+
+- `proot_prefix(workspace, guest_cwd) -> Vec<String>`：`-0 -r rootfs -b /dev … -w <cwd>`，
+  绑定顺序、先建目录再绑、`/chat` 先于 `/chat/images`——**这些判断全在这一处**；
+- `proot_env() -> Vec<(&str, String)>`：`LD_LIBRARY_PATH` / `PROOT_LOADER` / `PROOT_TMP_DIR` /
+  `PROOT_NO_SECCOMP` 与给 guest 的 `PATH` / `HOME` / `TERM`；
+- `terminal_argv(workspace, guest) -> Vec<String>`：`proot --link2symlink --kill-on-exit` +
+  上面那段前缀 + 程序本身。
+
+`command()` 改成用同一个 `proot_prefix` + `proot_env` 拼，所以两条路**逐字相同**。
+这不是洁癖：分两处写，迟早一边绑了 `/chat`、另一边没绑，表现是"模型能读到附件、
+用户在终端里 `ls /chat` 是空的"——两边都"对"，就是不在一处。
+
+### 二、终端那一条的结尾不是 `sh -c`
+
+`command()` 结尾是 `/bin/sh -c <一条命令>`；`terminal_argv` 结尾是**程序本身**
+（`/bin/sh`）。PTY 那一层直接 `execve`，再过一层 shell 会让引号与通配符的行为对不上
+——用户在终端里敲什么，进去的就该是什么。
+
+### 三、两个 proot 开关
+
+- `--link2symlink`：容器里 `apt install` 会建硬链接，而 App 私有目录不许建硬链接
+  （SELinux，`pitfalls.md` 里那条）。proot 这个扩展把硬链接换成符号链接。
+  只给终端这一档：`WorkSpace-EnvirShell` 跑的是短命令，不值得为它多付每条命令一次拦截。
+- `--kill-on-exit`：`PR_SET_PDEATHSIG` 只杀 proot 自己，tracee 会被 reparent 到 init
+  继续跑——那正是"存了但看不见"。加了它，App 被杀时容器里的进程一起走。
+
+### 四、界面侧不自己拼
+
+`nmoi_pty_container_argv_json`（C ABI）与 `ptyContainerArgvJson`（JNI）只做一件事：
+把 `envir` 那一块 + 工作区目录交给 `terminal_argv`，回 `{argv, env}`。
+`envir` 的解析**复用 `turn_run` 那一份**（`parse_envir` 提成 `pub(crate)`），
+所以"五个必填、其余可选"的规矩只有一份。
+
+界面那边 `ShellTarget` 多了一个 `resolve: ((Context, String) -> Result<ShellLaunch>)?`：
+容器档的命令行**在开终端那一刻现算**（DNS 要现取、`nativeLibraryDir` 升级 APK 就会变、
+会话目录要先建）。`ShellTargets` 从 `val all` 改成 `fun all(context)`，
+`default(context)` 的口径是"容器能用就用容器"。
+
+### 五、`envir` 那一块也只剩一处
+
+`TurnRepository.envirJson` 抽成 `EnvirConfig.json(context, installed, sessionId)`。
+`sessionId` 可以是 `null`——终端是按**工作区**开的，不属于某一条聊天会话，
+那时只绑工作区，容器里的 `/tmp` 用 rootfs 自己那份。这是"少绑几条"而不是"绑错地方"。
+
+### 验证
+
+- core **983** 条（新增 3 条：`terminal_argv` 的形状、两条前缀逐字相同、`proot_env` 那三样）
+- ffi **80** 条（新增 4 条：`container_argv` 完整 / 缺省补 `/bin/sh` / 缺 `envir` 报错 / 缺路径点名）
+- storage **81** 条不变；clippy `-D warnings` 干净；`cargo fmt` 干净
+- 本机 kotlinc 全量类型检查：除已知 9 条 `R` 之外零 error
+- **未实测**：容器终端在真机上能不能起来（`pwd` 是不是 `/workspace`、`apt` 能不能装）。
+  这一条只能真机回答，V225 第 1–3 条。
+
+## D487 终端：手指上下拖翻历史（2026-12-01）
+
+计划 §2.4 的后一半。画布原来只有 `tap` 与 `longPress`，翻历史只能按 ↑↓ 两颗键。
+
+`TerminalCanvas` 加 `detectVerticalDragGestures`，**与 tap 分成两个 `pointerInput`**：
+合在一个块里 `detectTapGestures` 会把按下那一帧消费掉，拖动手势永远等不到 `touchSlop`
+——表现是"能点、但拖不动"。
+
+一行的距离要拖满一行才翻，**余数留着**（`carry`）：丢了的话慢拖会"卡住不动"、
+快拖会"多翻好几行"。上限取当下的 `historySize()`——翻过头是一屏空白，
+而用户看不出那是"翻到底了"还是"画面坏了"。
+
+## D488 终端：`?2004` 括号粘贴（2026-12-01）
+
+计划 §2.4 的前一半。`VtScreen` 加 `bracketedPaste`，`VtParser` 认 `CSI ? 2004 h/l`，
+`TerminalInput.pasteBytes(text, bracketed)` 在程序要了的时候把整段包进
+`ESC[200~ … ESC[201~`。
+
+不包的话，粘一段多行文本进 `vim`，它的自动缩进会把每一行越推越右——
+`vim` 把每个 `\r` 当成"用户敲了回车"，于是按缩进规则补空格。
+
+包里那一段只做 `\n` → `\r`，别的原样（路径里的空格、引号、`~` 都是）。粘贴不等于执行。
+
+## D489 合并导入：两个洞补上（2026-12-01）
+
+计划 §2.3。
+
+### 一、`nmoi-import-*.7z` 落没落在清扫前缀里
+
+**落了**。`BackupScreen` 用的是 `nmoi-import-<毫秒>.7z`，`KelivoImport` 用的是
+`nmoi-import-<时间戳>.zip` 与同名目录，三个都在 `nmoi-import-` 前缀下。
+但原来只有 `BackupImport.sweepCache` 一个私有函数，**没法单独测**——
+"删错东西"这种事不该等到真机才发现。抽成 `CacheSweep`（不碰 Android、只碰 `File`），
+新增 4 条单测：三个前缀都扫掉、前缀之外一个不碰、空目录、目录不存在。
+
+判据里钉了一条容易被改坏的：前缀**带连字符**，`nmoi-restore` 少一个连字符就不是我们的名字。
+
+### 二、`restore-pending` 没换进去时那句"为什么"
+
+原来只有"放弃它"的出口，没有"为什么没换进去"。现在换库失败时把原因写进
+`SharedPreferences`（`nmoi.restore` / `pending_problem`），备份页在"有一份导入的库在等"
+下面多一行红字：**上次没换成 · <几分钟前>：<原因>**。
+
+带时间戳是因为同一句话隔三天还挂着，用户会以为刚才又失败了一次。
+放弃那份库时这条记录跟着清掉。

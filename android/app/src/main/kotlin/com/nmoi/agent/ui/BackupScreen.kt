@@ -290,6 +290,17 @@ internal fun BackupScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
+                    // 上一次为什么没换进去（D489）：没有这一行，用户只看到"还在等"，
+                    // 看不出它已经试过一次、也看不出卡在哪一步。
+                    val problem = remember(notice) { BackupImport.pendingProblem(context) }
+                    if (problem != null) {
+                        Text(
+                            text = "上次没换成 · $problem",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
                     Text(
                         text = "放弃它",
                         style = MaterialTheme.typography.labelSmall,
@@ -298,6 +309,7 @@ internal fun BackupScreen(
                             .padding(horizontal = 4.dp, vertical = 4.dp)
                             .clickable {
                                 val freed = BackupImport.discardPendingDatabase(context.filesDir)
+                                BackupImport.forgetPendingProblem(context)
                                 notice = "已放弃那份待换的库，收回 ${formatBytes(freed)}"
                             },
                     )

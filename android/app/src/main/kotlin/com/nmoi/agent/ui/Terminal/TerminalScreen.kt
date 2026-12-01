@@ -93,9 +93,13 @@ internal fun TerminalScreen(
         val opened = TerminalSessions.openOrCreate(
             workspaceId = workspaceId,
             workspacePath = TerminalSessions.resolveCwd(workspacePath),
-            target = ShellTargets.default(),
+            // 默认那一档：容器装好了就是容器，否则系统 shell（D486）。
+            // 判据每次现问——`ShellTargets` 那个对象是进程级常量，装完 rootfs 之后
+            // 它里面那个 `available` 不会自己变。
+            target = ShellTargets.default(context),
             cols = 40,
             rows = 20,
+            context = context.applicationContext,
         )
         if (activeId.isEmpty()) activeId = opened.id
     }
@@ -172,9 +176,10 @@ internal fun TerminalScreen(
                 if (text.isEmpty()) {
                     notice = "剪贴板是空的"
                 } else {
-                    // 换行换成回车：贴进来的多行文本要逐行执行。
-                    // 裸 LF 在 PTY 里只换行、不回行首，表现是斜着一路往右下走。
-                    send(TerminalInput.bytesFor(text))
+                    // 换行换成回车（裸 LF 只换行不回行首，会斜着往右下走）；
+                    // 程序要了 `?2004` 就整段包起来（D488）——不包的话粘进 `vim`
+                    // 的每一行都会被自动缩进再推一次。
+                    send(TerminalInput.pasteBytes(text, session.terminal.bracketedPaste))
                     notice = "已粘贴 ${text.length} 个字符"
                 }
                 modifiers = emptySet()
@@ -239,9 +244,10 @@ internal fun TerminalScreen(
                         val fresh = TerminalSessions.create(
                             workspaceId = workspaceId,
                             workspacePath = TerminalSessions.resolveCwd(workspacePath),
-                            target = ShellTargets.default(),
+                            target = ShellTargets.default(context),
                             cols = session.cols,
                             rows = session.rows,
+                            context = context.applicationContext,
                         )
                         activeId = fresh.id
                     },
@@ -351,6 +357,12 @@ internal fun TerminalScreen(
                         keyboard?.show()
                     },
                     onLongPress = { scrollback = 0 },
+                    // 手指上下拖翻历史（D487）：正数往历史里走。
+                    // 上限取**当下**的历史行数——翻过头会得到一屏空白，
+                    // 而用户看不出那是"翻到底了"还是"画面坏了"。
+                    onScroll = { rows ->
+                        scrollback = (scrollback + rows).coerceIn(0, session.historySize())
+                    },
                     onGrid = { cols, rows -> session.resize(cols, rows) },
                 )
 
@@ -399,6 +411,9 @@ internal fun TerminalScreen(
     }
 
     if (sessionSheet) {
+        // 档位名单要问一次"隔离环境装没装"（读 `state.json`）。放在组合里直接读，
+        // 每重组一次就碰一次磁盘；用 `sessionSheet` 当 key，只在打开面板时读一次。
+        val targets = remember(sessionSheet) { ShellTargets.all(context) }
         MenuSheet(
             title = "终端",
             items = buildList {
@@ -428,7 +443,7 @@ internal fun TerminalScreen(
                         icon = ActionIcons.Plus,
                         onClick = {
                             sessionSheet = false
-                            TerminalSessions.restart(session, ShellTargets.byLabel(session.targetLabel))
+                            TerminalSessions.restart(session, ShellTargets.byLabel(context, session.targetLabel))
                         },
                     ),
                 )
@@ -444,7 +459,7 @@ internal fun TerminalScreen(
                         },
                     ),
                 )
-                for (candidate in ShellTargets.all) {
+                for (candidate in targets) {
                     add(
                         SheetItem(
                             label = candidate.label,

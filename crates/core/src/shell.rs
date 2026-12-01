@@ -356,40 +356,60 @@ impl EnvirSpec {
     /// 最后 `/bin/sh -c <command>`。
     pub fn command(&self, workspace: &Path, guest_cwd: Option<&str>, command: &str) -> Command {
         let mut cmd = Command::new(&self.proot);
-        cmd.arg("-0")
-            .arg("-r")
-            .arg(&self.rootfs)
-            .arg("-b")
-            .arg("/dev")
-            .arg("-b")
-            .arg("/proc")
-            .arg("-b")
-            .arg("/sys")
-            .arg("-b")
-            .arg(format!("{}:{}", workspace.display(), GUEST_WORKSPACE));
+        cmd.args(self.proot_prefix(workspace, guest_cwd));
+        cmd.arg("/bin/sh").arg("-c").arg(command);
+        for (key, value) in self.proot_env() {
+            cmd.env(key, value);
+        }
+        cmd
+    }
+
+    /// proot 的绑定前缀：`-0 -r rootfs -b /dev … -w <guest cwd>`。
+    ///
+    /// 抽出来的唯一理由是**终端要复用同一份**（D486）。容器终端与
+    /// `WorkSpace-EnvirShell` 必须是同一条绑定序列——分两处写，迟早出现
+    /// "容器里能跑命令、终端里看不到 `/workspace`"这种两边不一致的怪事。
+    ///
+    /// 顺序本身是有含义的：`/chat` 必须先于 `/chat/images`（后者的目标路径在前者里面），
+    /// `/tmp` 与 `/archive` 的宿主目录必须先建出来（目录不存在时 proot 的 `-b` 静默不生效）。
+    fn proot_prefix(&self, workspace: &Path, guest_cwd: Option<&str>) -> Vec<String> {
+        let mut args: Vec<String> = vec![
+            "-0".into(),
+            "-r".into(),
+            self.rootfs.display().to_string(),
+            "-b".into(),
+            "/dev".into(),
+            "-b".into(),
+            "/proc".into(),
+            "-b".into(),
+            "/sys".into(),
+            "-b".into(),
+            format!("{}:{}", workspace.display(), GUEST_WORKSPACE),
+        ];
         // DNS（D173）：只在拿到一份真的写了 `nameserver` 的文件时才绑。
         // 绑一个空文件比不绑更糟——它会把 rootfs 里那份原样的 `resolv.conf` 盖掉，
         // 之后再排查就少了一条线索。
         if let Some(resolv) = &self.resolv {
-            cmd.arg("-b")
-                .arg(format!("{}:/etc/resolv.conf", resolv.display()));
+            args.push("-b".into());
+            args.push(format!("{}:/etc/resolv.conf", resolv.display()));
         }
         // 会话自己的暂存目录（D234）：`/chat` 是文件，图片在 `/images`（D339）。
-        // 顺序要紧：先绑 `/chat` 再绑它里面的 `images`，否则第二条的目标路径在 guest 里还不存在。
         //
         // `/chat/images` 那条是旧的图片路径（`with_image_paths` 以前就写它）。留着不删：
         // 旧会话的提示词、旧记忆里都还写着这条，突然不通会变成"这张图不见了"。
         if let Some(chat) = &self.chat {
-            cmd.arg("-b").arg(format!("{}:/chat", chat.display()));
+            args.push("-b".into());
+            args.push(format!("{}:/chat", chat.display()));
             if let Some(images) = &self.chat_images {
-                cmd.arg("-b")
-                    .arg(format!("{}:/chat/images", images.display()));
+                args.push("-b".into());
+                args.push(format!("{}:/chat/images", images.display()));
             }
         }
         // 图片目录（D339）：`/images` 与文件工具的 `/images` 是同一份，先建好再绑。
         if let Some(images) = &self.chat_images {
             if std::fs::create_dir_all(images).is_ok() {
-                cmd.arg("-b").arg(format!("{}:/images", images.display()));
+                args.push("-b".into());
+                args.push(format!("{}:/images", images.display()));
             }
         }
         // 会话自己的 `/tmp`（D294）：容器里写的 `/tmp` 就是这个会话的暂存目录，
@@ -397,13 +417,15 @@ impl EnvirSpec {
         // `-b` 静默不生效，表现是"容器里写的 /tmp 不见了"。
         if let Some(scratch) = &self.session_tmp {
             if std::fs::create_dir_all(scratch).is_ok() {
-                cmd.arg("-b").arg(format!("{}:/tmp", scratch.display()));
+                args.push("-b".into());
+                args.push(format!("{}:/tmp", scratch.display()));
             }
         }
         // 归档（D317）：`/archive`，与文件工具那一边是同一份。同样**先建好再绑**。
         if let Some(archive) = &self.archive {
             if std::fs::create_dir_all(archive).is_ok() {
-                cmd.arg("-b").arg(format!("{}:/archive", archive.display()));
+                args.push("-b".into());
+                args.push(format!("{}:/archive", archive.display()));
             }
         }
         // 工作目录：`-w` 只认一个，模型给的相对目录就接在后面（已经过词法校验，不含 `..`）。
@@ -411,20 +433,50 @@ impl EnvirSpec {
             Some(relative) if !relative.is_empty() => format!("{GUEST_WORKSPACE}/{relative}"),
             _ => GUEST_WORKSPACE.to_string(),
         };
-        cmd.arg("-w")
-            .arg(&cwd)
-            .arg("/bin/sh")
-            .arg("-c")
-            .arg(command);
-        cmd.env("LD_LIBRARY_PATH", &self.lib_dir)
-            .env("PROOT_LOADER", &self.loader)
-            .env("PROOT_TMP_DIR", &self.tmp)
+        args.push("-w".into());
+        args.push(cwd);
+        args
+    }
+
+    /// proot 进程自己需要的那几个环境变量。
+    ///
+    /// `LD_LIBRARY_PATH` / `PROOT_LOADER` / `PROOT_TMP_DIR` 是运行时三件套的坐标
+    /// （D166 / D169）；`PATH` / `HOME` / `TERM` 是**给 guest 的**——不给的话容器里的
+    /// `sh` 继承宿主机 PATH，`head`/`uname` 全 "not found"（真机上撞过）。
+    pub fn proot_env(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("LD_LIBRARY_PATH", self.lib_dir.display().to_string()),
+            ("PROOT_LOADER", self.loader.display().to_string()),
+            ("PROOT_TMP_DIR", self.tmp.display().to_string()),
             // SELinux 拦 ptrace 时的老办法；设了不亏（真机上首次就是这么跑通的）。
-            .env("PROOT_NO_SECCOMP", "1")
-            .env("PATH", GUEST_PATH)
-            .env("HOME", "/root")
-            .env("TERM", "xterm-256color");
-        cmd
+            ("PROOT_NO_SECCOMP", "1".to_string()),
+            ("PATH", GUEST_PATH.to_string()),
+            ("HOME", "/root".to_string()),
+            ("TERM", "xterm-256color".to_string()),
+        ]
+    }
+
+    /// 容器终端要的完整命令行（D486）：`proot --link2symlink … -w /workspace <guest 程序…>`。
+    ///
+    /// 与 [`EnvirSpec::command`] 的唯一差别是结尾：那里是 `/bin/sh -c 一条命令`，
+    /// 这里是一个**长期跑着的交互程序**（`/bin/sh` 或用户要的那个）。PTY 那一层
+    /// 直接 `execve` 这条 argv，不再过一层 shell——`sh -c` 悄悄包一层会让引号与
+    /// 通配符的行为对不上。
+    ///
+    /// `--link2symlink` 只给终端这一档：容器里 `apt install` 会建硬链接，而 App 私有
+    /// 目录不许建硬链接（SELinux，见 `NMoi-Notes/pitfalls.md`）。proot 的这个扩展把
+    /// 硬链接换成符号链接，代价是每条命令多一次 ptrace 拦截。
+    pub fn terminal_argv(&self, workspace: &Path, guest: &[String]) -> Vec<String> {
+        let mut argv = vec![
+            self.proot.display().to_string(),
+            "--link2symlink".into(),
+            // App 被杀时把容器里的进程一起带走（PDEATHSIG 只杀 proot 自己，
+            // tracee 会被 reparent 到 init 继续跑——那正是"存了但看不见"）。
+            "--kill-on-exit".into(),
+        ];
+        argv.extend(self.proot_prefix(workspace, None));
+        argv.extend(guest.iter().cloned());
+        argv
     }
 }
 
@@ -1402,6 +1454,123 @@ mod tests {
             "绑之前必须先建目录：{}",
             scratch.display()
         );
+    }
+
+    /// 容器终端（D486）复用**同一条**绑定序列，只是结尾换成长期跑的程序。
+    ///
+    /// 三个判据：
+    /// 1. `--link2symlink` 与 `--kill-on-exit` 在 proot 之后、`-r` 之前（App 私有目录不许建硬链接，
+    ///    `apt install` 会撞上；App 被杀时 tracee 要跟着走）；
+    /// 2. 工作区那条 `-b` 与 `-w` 都在——终端里 `pwd` 必须是容器里的 `/workspace`；
+    /// 3. 结尾是 `/bin/sh` 本身，**不是** `sh -c 一条命令`：PTY 那一层直接 exec，
+    ///    再过一层 shell 会让引号与通配符的行为对不上。
+    #[test]
+    fn terminal_argv_reuses_the_same_bindings_and_runs_a_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let spec = EnvirSpec {
+            proot: dir.path().join("proot"),
+            loader: dir.path().join("loader"),
+            lib_dir: dir.path().join("lib"),
+            rootfs: dir.path().join("rootfs"),
+            tmp: dir.path().join("tmp"),
+            resolv: None,
+            chat: None,
+            chat_images: None,
+            session_tmp: None,
+            archive: None,
+        };
+
+        let argv = spec.terminal_argv(&workspace, &["/bin/sh".to_string()]);
+        assert_eq!(argv[0], spec.proot.display().to_string(), "{argv:?}");
+        assert_eq!(argv[1], "--link2symlink", "{argv:?}");
+        assert_eq!(argv[2], "--kill-on-exit", "{argv:?}");
+        let bind = format!("{}:{GUEST_WORKSPACE}", workspace.display());
+        assert!(
+            argv.iter().any(|arg| arg == &bind),
+            "工作区要绑到 {GUEST_WORKSPACE}：{argv:?}"
+        );
+        let w = argv.iter().position(|arg| arg == "-w").expect("要有 -w");
+        assert_eq!(argv[w + 1], GUEST_WORKSPACE, "{argv:?}");
+        assert_eq!(
+            argv.last().map(String::as_str),
+            Some("/bin/sh"),
+            "结尾应当是程序本身，不是 `sh -c 一条命令`：{argv:?}"
+        );
+        assert!(
+            !argv.iter().any(|arg| arg == "-c"),
+            "容器终端不该自己包一层 `sh -c`：{argv:?}"
+        );
+    }
+
+    /// 容器终端与 `WorkSpace-EnvirShell` 的绑定序列必须**逐字相同**。
+    ///
+    /// 分两处写迟早一边绑了 `/chat`、另一边没绑——表现是"模型能读到附件、
+    /// 用户在终端里 `ls /chat` 是空的"，两边都"对"，就是不在一处。
+    #[test]
+    fn terminal_argv_prefix_matches_the_command_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let chat = dir.path().join("chat");
+        let spec = EnvirSpec {
+            proot: dir.path().join("proot"),
+            loader: dir.path().join("loader"),
+            lib_dir: dir.path().join("lib"),
+            rootfs: dir.path().join("rootfs"),
+            tmp: dir.path().join("tmp"),
+            resolv: None,
+            chat: Some(chat),
+            chat_images: None,
+            session_tmp: None,
+            archive: None,
+        };
+
+        let from_command: Vec<String> = spec
+            .command(&workspace, None, "true")
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let stop = from_command
+            .iter()
+            .position(|arg| arg == "/bin/sh")
+            .expect("命令那一条结尾是 /bin/sh -c …");
+        let argv = spec.terminal_argv(&workspace, &["/bin/sh".to_string()]);
+        // 终端那边前三个是 proot 自己与两个开关（`--link2symlink` / `--kill-on-exit`），
+        // 之后必须与命令那一条**一模一样**。
+        assert_eq!(
+            argv[3..argv.len() - 1].to_vec(),
+            from_command[..stop].to_vec(),
+            "绑定序列分叉了：终端 {argv:?} / 命令 {from_command:?}"
+        );
+    }
+
+    /// proot 自己那几个环境变量两处都要有（少了就是"容器里 head 全 not found"）。
+    #[test]
+    fn proot_env_carries_the_guest_path_and_runtime_coordinates() {
+        let dir = Path::new("/tmp/nmoi-envir-env");
+        let spec = EnvirSpec {
+            proot: dir.join("proot"),
+            loader: dir.join("loader"),
+            lib_dir: dir.join("lib"),
+            rootfs: dir.join("rootfs"),
+            tmp: dir.join("tmp"),
+            resolv: None,
+            chat: None,
+            chat_images: None,
+            session_tmp: None,
+            archive: None,
+        };
+        let env: std::collections::BTreeMap<&str, String> = spec.proot_env().into_iter().collect();
+        assert_eq!(env.get("PATH").map(String::as_str), Some(GUEST_PATH));
+        assert_eq!(env.get("HOME").map(String::as_str), Some("/root"));
+        assert_eq!(
+            env.get("PROOT_LOADER").map(String::as_str),
+            Some(dir.join("loader").to_string_lossy().as_ref())
+        );
+        assert!(env.contains_key("PROOT_TMP_DIR"), "{env:?}");
+        assert!(env.contains_key("PROOT_NO_SECCOMP"), "{env:?}");
     }
 
     /// **不加 `#[cfg(unix)]`**：`envir_shell_without_a_runtime_spec…` 与门控那条在 Windows 上也跑，

@@ -22,6 +22,27 @@ class VtParserTest {
         cols,
     )
 
+    /** `CSI ? 2004 h/l`：程序要求粘贴要包起来（D488）。 */
+    @Test
+    fun `括号粘贴模式跟着程序开关`() {
+        val t = terminal()
+        assertFalse(t.bracketedPaste)
+        t.feed("\u001b[?2004h")
+        assertTrue(t.bracketedPaste)
+        t.feed("\u001b[?2004l")
+        assertFalse(t.bracketedPaste)
+    }
+
+    /** 别的私有模式不该顺手把 `?2004` 一起改掉（`vim` 会连着发好几条）。 */
+    @Test
+    fun `别的模式开关不影响括号粘贴`() {
+        val t = terminal()
+        t.feed("\u001b[?2004h")
+        t.feed("\u001b[?25l")
+        assertTrue(t.bracketedPaste)
+        assertFalse(t.screen.cursorVisible)
+    }
+
     @Test
     fun `普通字符落在光标处，光标跟着走`() {
         val t = terminal()

@@ -1,10 +1,10 @@
 # 下一轮计划
 
-> 2026-12-01 重写。上一版（2026-11-30 写的 A/B/C 三件事）已经全部做完并交付，
-> 这里把那份压成 §1 的一段交付记录，§2 起是**还没做的**。
+> 2026-12-01 第二次重写。§1 是上一轮（D478–D485）的交付记录，§2 是这一轮
+> （D486–D489）的，§2.5 起是**还没做的**。
 >
-> 读这份之前先读：`notes/decisions.md` 的 D478–D485、`notes/verification-sheet.md`
-> 的 V219–V224。
+> 读这份之前先读：`notes/decisions.md` 的 D478–D489、`notes/verification-sheet.md`
+> 的 V219–V225。
 
 ---
 
@@ -55,55 +55,44 @@ id 全部重分配，key 进 Vault。
 
 ---
 
-## 2. 下一轮：先做这个
+## 2. 这一轮做完的（D486–D489，2026-12-01）
 
-### 2.1 容器终端（用户最急的一档，卡在一个具体的东西上）
+计划里排的四件事，三件做完，一件**卡在只有用户能给的东西上**。
 
-**现状**：`ShellTargets.container` 是 `available = false` + 一句原因。
-真 PTY 那套（`pty.rs` + `TerminalImeView` + 画布）全都能用，**只差"用什么起 shell"**。
+**容器终端（D486）** —— `ShellTargets.container` 不再是灰的。卡点正如计划所写：
+proot 那一长串 `-b` 绑定原来只在 `EnvirSpec::command` 里拼一遍。抽成
+`proot_prefix` / `proot_env` / `terminal_argv` 三个方法，命令与终端**逐字相同**；
+界面通过 `nmoi_pty_container_argv_json` 现算命令行，不自己拼。
+`--link2symlink`（`apt` 要建硬链接）+ `--kill-on-exit`（App 被杀时 tracee 一起走）。
+**没走真机判据**：V225 第 145 条（9 项，其中 `pwd` 是 `/workspace` 是唯一判据）。
 
-**卡点**：容器终端要复用发请求时那一份 proot 配置（`envirJson`），而它现在由
-`TurnRepository` 在发请求时现拼。要抽成一个共用的 `EnvirSpec`：
+**终端两个小口子（D487 / D488）** —— 手指上下拖翻历史（余数留着，慢拖不卡、快拖不跳）；
+`?2004` 括号粘贴（粘进 `vim` 不再被自动缩进一层层推右）。
+**没走真机判据**：V225 第 146 条（5 项）。
 
-1. 从 `TurnRepository` 里把拼 proot 参数那段抽出来（`proot` 路径、rootfs、
-   `--bind` 那一串、环境变量）；
-2. 让 `ShellTargets.container` 用它拼 `argv`：`proot … --link2symlink /bin/sh`；
-3. `available()` 改成"rootfs 装没装"，不可用时那句原因照旧；
-4. 画布那边一个字都不用改。
+**合并导入的两个洞（D489）** —— 清扫抽成 `CacheSweep`（4 条单测：三个前缀都扫、
+前缀之外不碰、空目录、目录不存在）；换库失败的原因写进 `SharedPreferences`，
+备份页多一行红字「上次没换成 · N 分钟前：<原因>」。
+**没走真机判据**：V225 第 147 条（4 项）。
 
-**判据**：容器档能跑 `apt` 之外的普通命令（`ls` / `python3` / `opencode`）；
-`pwd` 显示容器里的 `/workspace` 而不是宿主的。
+**没做：Kelivo 导入的附件（原 §2.2）** —— 见下。
 
-### 2.2 Kelivo 导入：附件（图片与文件）
+---
 
-**现状**：D481 明确不搬附件——包里是它自己的目录结构（`images/`、`upload/`），
-路径要重写。
+## 2.5 下一轮第一件：Kelivo 导入的附件
+
+**卡在授权，不在能力**：这一条要**一份真的 Kelivo 备份**（`kelivo_backup_*.zip`）才做得对。
+包里是它自己的目录结构（`images/`、`upload/`），表是 `message_asset_rows` ——
+这两个名字都来自 D481 那次实测，但**没有第二份包复核**，而附件这块最容易
+"看着搬了、其实路径全错"。用户上一轮给的包已按要求删掉。
 
 **要做**：
-1. 包里的 `images/<name>` 与 `upload/<name>` 对应到我们 `sessions/<conv>/chat/<name>`；
-2. `message_asset_rows`（它那张表把消息与 asset 关联起来）→ 我们的 `attachments`；
+1. 包里 `images/<name>` / `upload/<name>` → `sessions/<conv>/chat/attachments/<name>`；
+2. `message_asset_rows`（消息 ↔ asset）→ 我们的 `attachments`（`kind` 分 `image` / `file`）；
 3. 路径映射写进报告的"丢了什么"那一栏（没搬的要能看见）。
 
 **判据**：包里有一张图 → 导完在会话里看得见；点了能放大。
-
-### 2.3 合并导入：剩下的两个洞（`notes/decisions.md` D479 §B.5）
-
-D479 只做了合并本身。计划里还有两条没做：
-
-1. **`cache/nmoi-import-*.7z` 页面被杀就留着** —— 启动清扫已经做了（`sweepCache`），
-   但**只覆盖 `nmoi-restore-*` / `nmoi-backup-stage-*` / `nmoi-import-*` 三个前缀**，
-   要确认 `BackupScreen` 里那个 `nmoi-import-<时间戳>.7z` 真的落在前缀里。
-2. **`restore-pending` 超过一次启动仍没换进去** —— 现在有"放弃它"的出口，
-   但没有"为什么没换进去"的那句话（是库坏了，还是被占着）。
-
-### 2.4 终端的两个小口子
-
-- **`bracketed paste`（`?2004`）**：不做的话往 `vim` 里粘一段多行文本会被自动缩进打乱。
-  实现是收到 `CSI ? 2004 h` 之后在粘贴内容外面包 `ESC[200~` … `ESC[201~`。
-- **手指拖画布往上翻**：现在只有 ↑↓ 两颗键与「回到最新」。画布上只有 tap 与 longPress，
-  要加 `detectVerticalDragGestures`（与左右滑不冲突：画布本身没有横滑）。
-
----
+**下一步**：请用户再给一份真备份（用完立刻删，与上一轮同一个规矩）。
 
 ## 3. 真机判据（这一轮攒下来的，按优先级）
 
@@ -116,6 +105,7 @@ D479 只做了合并本身。计划里还有两条没做：
 | **V220**（9 条） | 合并导入：坏包不动本机 / 启动清扫 / 待换库出口 | 装新 APK 直接走 |
 | **V223**（3 组） | 输入法退格回车 / 供应商启用多选左滑 / 导入耗时 | 装新 APK 直接走 |
 | **V224**（4 条） | 7z 并行：耗时与内容一致 | 装新 APK 直接走 |
+| **V225**（3 组 18 项） | 容器终端 `pwd=/workspace` + `apt` / 拖画布翻历史 + 粘进 `vim` / 换库失败那句话 | 装新 APK，**先装好隔离环境** |
 
 **V222 排在最前是因为它只能靠用户**：单测里那份库是按实测形状造的，
 验的是"读得出来、认得对"，不是"真包能读"。

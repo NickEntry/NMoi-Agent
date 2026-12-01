@@ -141,6 +141,15 @@ internal object NativeBridge {
     external fun ptyAliveJson(spec: String): String
 
     /**
+     * 容器终端的启动命令行（D486）：`{envir:{…}, workspace:"<宿主目录>", guest:["/bin/sh"]}`
+     * → `{argv:[…], env:{…}}`。
+     *
+     * 那一长串 `-b` 绑定只在 Rust 那边写一遍，界面不自己拼——拼两处迟早一边绑了
+     * `/workspace`、另一边没绑。
+     */
+    external fun ptyContainerArgvJson(spec: String): String
+
+    /**
      * 把世界书导成三种外部格式之一（D464）：`{format, files:[{name,text}], books}`。
      *
      * 返回**文件列表**而不是一个字符串：ST 一个文件只有一册，多册导出必然是多个文件。

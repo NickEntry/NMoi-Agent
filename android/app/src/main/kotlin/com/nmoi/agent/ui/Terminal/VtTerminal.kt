@@ -126,6 +126,14 @@ internal class VtTerminal(cols: Int, rows: Int) {
         out
     }
 
+    /**
+     * 程序有没有要求"粘贴要包起来"（`CSI ? 2004 h`，D488）。
+     *
+     * 读的是**这一屏**的状态：`vim` 退出（`?1049 l`）之后这个位要跟着回去，
+     * 而退出时重放会把整屏按当时的字节重建一遍，位自然回到 false。
+     */
+    val bracketedPaste: Boolean get() = lock.withLock { screen.bracketedPaste }
+
     /** 当前屏幕（不含历史）拼成一段文本，`复制` 用。 */
     fun screenText(): String = lock.withLock {
         val builder = StringBuilder()

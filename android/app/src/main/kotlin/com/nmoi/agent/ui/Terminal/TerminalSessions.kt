@@ -84,7 +84,7 @@ internal class TerminalSession(
      *
      * [scope] 是进程级的，不跟着页面走——页面销毁之后读循环还要接着跑。
      */
-    fun start(scope: CoroutineScope, target: ShellTarget) {
+    fun start(scope: CoroutineScope, target: ShellTarget, context: android.content.Context? = null) {
         stop()
         targetLabel = target.label
         if (!com.nmoi.agent.ui.NativeBridge.loaded) {
@@ -95,6 +95,20 @@ internal class TerminalSession(
             notice = target.unavailableReason ?: "这一档现在用不了"
             return
         }
+        // 容器那一档的命令行**现算**（D486）：DNS 要现取、`nativeLibraryDir` 升级 APK
+        // 就会变、会话目录要先建。算不出来就停在"起不来 + 那句原因"上，
+        // 不要拿一个空 argv 去开 PTY——那会得到一句 `argv 至少要有一个程序名`。
+        val launch = target.resolve?.let { resolve ->
+            val ctx = context ?: TerminalSessions.applicationContext()
+            if (ctx == null) {
+                notice = "这一档要应用上下文，终端还没挂上（先进一次终端页）"
+                return
+            }
+            resolve(ctx, workspacePath).getOrElse { failure ->
+                notice = "起不来：${failure.message ?: "算不出启动命令行"}"
+                return
+            }
+        } ?: ShellLaunch(target.program, target.env)
         // PTY 的 id 带上纳秒：同一条会话重开时旧的那扇还在原生层里等回收，
         // 用同一个 id 会把它的缓冲接过来（那是上一屏的内容）。
         val ptyKey = "${this.id}:${System.nanoTime()}"
@@ -103,13 +117,14 @@ internal class TerminalSession(
         gridCols = cols
         gridRows = rows
         offset = 0
-        val env = target.env.toMutableMap()
+        val env = launch.env.toMutableMap()
         // 会话标记：`ps` 里能看出这一条是 App 起的（诊断用，也方便用户自己找）。
         env["NMOI_TERMINAL"] = this.id
         val opened = PtyBridge.open(
             id = ptyKey,
+            // `cwd` 是**宿主**目录：proot 自己跑在宿主上，容器里的起点由 `-w` 决定。
             cwd = workspacePath,
-            program = target.program,
+            program = launch.argv,
             env = env,
             cols = cols,
             rows = rows,
@@ -265,6 +280,7 @@ internal object TerminalSessions {
         target: ShellTarget,
         cols: Int,
         rows: Int,
+        context: android.content.Context? = null,
     ): TerminalSession {
         val id = "t:${next++}"
         val session = TerminalSession(
@@ -278,7 +294,7 @@ internal object TerminalSessions {
         )
         _sessions[id] = session
         activeId = id
-        session.start(scope, target)
+        session.start(scope, target, context ?: appContext)
         return session
     }
 
@@ -298,15 +314,16 @@ internal object TerminalSessions {
         target: ShellTarget,
         cols: Int,
         rows: Int,
+        context: android.content.Context? = null,
     ): TerminalSession {
         val existing = _sessions.values.firstOrNull { it.workspaceId == workspaceId }
         if (existing != null) {
             activeId = existing.id
             // 之前没起来（原生层没加载、或那一档不可用）：这次再试一次。
-            if (!existing.alive) existing.start(scope, target)
+            if (!existing.alive) existing.start(scope, target, context ?: appContext)
             return existing
         }
-        return create(workspaceId, workspacePath, target, cols, rows)
+        return create(workspaceId, workspacePath, target, cols, rows, context)
     }
 
     fun rename(id: String, title: String) {
@@ -318,8 +335,11 @@ internal object TerminalSessions {
 
     /** 重开一条已有的会话（换档位、或者子进程死了重来）。 */
     fun restart(session: TerminalSession, target: ShellTarget) {
-        session.start(scope, target)
+        session.start(scope, target, appContext)
     }
+
+    /** 应用上下文（容器终端现算命令行要用）。没 [attach] 过时是 null。 */
+    fun applicationContext(): android.content.Context? = appContext
 
     /** 关掉一条会话：**先停 PTY 再删**，不然那个子进程会一直跑着而界面上找不到它。 */
     fun close(id: String) {

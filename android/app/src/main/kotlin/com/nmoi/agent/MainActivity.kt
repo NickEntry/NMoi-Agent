@@ -256,7 +256,7 @@ class MainActivity : ComponentActivity() {
         // **在换库之前**：换库那一步只看 `filesDir`，与缓存无关。
         val swept = BackupImport.sweepCache(cacheDir)
         if (swept > 0) NLog.i("Storage", "清掉了 $swept 个上次没删干净的中间目录")
-        val restored = BackupImport.applyPendingDatabase(filesDir)
+        val restored = BackupImport.applyPendingDatabase(filesDir, applicationContext)
         if (restored != null) NLog.i("Storage", restored)
         val databaseFile = File(filesDir, "nmoi.db").absolutePath
         val gateStart = Start.now()

@@ -101,6 +101,16 @@ internal class VtScreen(val cols: Int, val rows: Int) {
     var appCursorKeys = false
     var originMode = false
     var newlineMode = false
+
+    /**
+     * `CSI ? 2004 h`：程序要求"粘贴要包起来"（D488）。
+     *
+     * `vim` / `zsh` 收到 `ESC[200~ … ESC[201~` 之后会把中间那一段**当文本插入**，
+     * 不逐字解释——不包的话，粘一段多行文本进去，`vim` 的自动缩进会把每一行
+     * 越推越右。所以这个位要跟着程序的请求走，不能由我们决定。
+     */
+    var bracketedPaste = false
+
     var altScreen = false
         private set
 
@@ -172,6 +182,7 @@ internal class VtScreen(val cols: Int, val rows: Int) {
         newlineMode = false
         appCursorKeys = false
         cursorVisible = true
+        bracketedPaste = false
         altScreen = false
         mainChars = null
     }

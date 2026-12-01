@@ -87,7 +87,7 @@ internal object BackupImport {
      * **必须在任何读库之前调**：`MainActivity.onCreate` 里紧挨着 `StorageGate.ensure`。
      * 幂等——第二遍跑时 pending 已经不在了，什么都不做。
      */
-    fun applyPendingDatabase(filesDir: File): String? {
+    fun applyPendingDatabase(filesDir: File, context: Context? = null): String? {
         val pending = File(filesDir, PENDING_DB)
         if (!pending.isFile) return null
         val target = File(filesDir, "nmoi.db")
@@ -104,7 +104,10 @@ internal object BackupImport {
         if (hadOld) {
             runCatching { previous.delete() }
             if (!runCatching { target.renameTo(previous) }.getOrDefault(false)) {
-                return "旧库挪不开（${target.absolutePath}），这次不换，下次启动再试"
+                return rememberProblem(
+                    context,
+                    "旧库挪不开（${target.absolutePath}），这次没换；下次启动再试",
+                )
             }
         }
         val moved = runCatching { pending.renameTo(target) }.getOrDefault(false)
@@ -112,7 +115,10 @@ internal object BackupImport {
             // 换不进去：把旧库放回原位，pending 留着下次再试——**不要**删它，
             // 那是用户刚导入的那一份，删掉等于把导入悄悄取消。
             if (hadOld) runCatching { previous.renameTo(target) }
-            return "导入的数据库换不进去（${target.absolutePath}），下次启动再试"
+            return rememberProblem(
+                context,
+                "导入的库换不进去（${target.absolutePath}），这次没换；下次启动再试",
+            )
         }
         // 新库已经就位，旧库的两个旁路必须清掉：它们描述的是**另一份库**的页，
         // 留着会让新库读到旧页。这一步失败也不要紧（SQLite 会按 header 判废），
@@ -120,32 +126,72 @@ internal object BackupImport {
         for (suffix in listOf("-wal", "-shm")) {
             runCatching { File(filesDir, "nmoi.db$suffix").delete() }
         }
+        if (context != null) forgetPendingProblem(context)
         return "已换入导入的数据库（${target.length()} 字节）" +
             if (hadOld) "；旧库留在 ${previous.name}" else ""
     }
 
     /**
+     * 换库失败的那句话，留在盘上（D489）。
+     *
+     * 为什么不能只写日志：失败之后 `restore-pending` 会一直躺在 `filesDir` 里，
+     * 而界面上只有一行"有一份导入的库在等下次启动换进去"——用户看不出它**已经**
+     * 试过一次、也不知道为什么没成（库坏了？被占着？）。那句话必须留在能看见的地方。
+     *
+     * 存 `SharedPreferences` 而不是另一个文件：它只是一句话，且必须跟着 App 一起被清掉；
+     * 多一个文件就多一个"删不干净"的地方。
+     */
+    private const val PREFS = "nmoi.restore"
+    private const val KEY_PROBLEM = "pending_problem"
+    private const val KEY_AT = "pending_problem_at"
+
+    private fun rememberProblem(context: Context?, message: String): String {
+        if (context != null) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_PROBLEM, message)
+                .putLong(KEY_AT, System.currentTimeMillis())
+                .apply()
+        }
+        return message
+    }
+
+    /**
+     * 上一次换库为什么没成（给界面）。`null` = 没失败过，或者失败记录已经被放弃/换成功了。
+     *
+     * 带一个时间戳：同一句话隔了三天还挂着，用户会以为刚才又失败了一次。
+     */
+    fun pendingProblem(context: Context): String? {
+        val store = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val text = store.getString(KEY_PROBLEM, null)?.takeIf { it.isNotBlank() } ?: return null
+        val at = store.getLong(KEY_AT, 0L)
+        if (at <= 0L) return text
+        val minutes = ((System.currentTimeMillis() - at) / 60_000L).coerceAtLeast(0L)
+        val whenText = when {
+            minutes < 1 -> "刚刚"
+            minutes < 60 -> "$minutes 分钟前"
+            minutes < 60 * 24 -> "${minutes / 60} 小时前"
+            else -> "${minutes / (60 * 24)} 天前"
+        }
+        return "$whenText：$text"
+    }
+
+    /** 放弃待换的库之后，那条失败记录也该跟着走。 */
+    fun forgetPendingProblem(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(KEY_PROBLEM)
+            .remove(KEY_AT)
+            .apply()
+    }
+
+    /**
      * 启动时扫一遍 `cacheDir`，删掉我们自己的中间产物（D479 / 计划 §B.5）。
      *
-     * 这些目录里是聊天记录与密钥的**明文副本**：`nmoi-restore-*` 是解开的包、
-     * `nmoi-backup-stage-*` 是导出时的暂存。它们在 `finally` 里会删，但页面被杀、
-     * 进程被系统收掉、导入到一半断电——那些路径上没人跑 `finally`。
-     *
-     * **判据是前缀，不是时间**。按时间删会在"刚导入到一半 App 被杀、马上重开"时
-     * 删掉正在用的那一份。前缀只匹配我们自己造的名字，用户数据一个都不碰。
+     * 判据（前缀、不看时间）与理由在 [CacheSweep]——那一份能单独测，
+     * 而"删错东西"不该等到真机才发现。
      *
      * 返回删掉了几个（给日志）。
      */
-    fun sweepCache(cacheDir: File): Int {
-        val prefixes = listOf("nmoi-restore-", "nmoi-backup-stage-", "nmoi-import-")
-        val entries = cacheDir.listFiles() ?: return 0
-        var removed = 0
-        for (entry in entries) {
-            if (prefixes.none { entry.name.startsWith(it) }) continue
-            if (runCatching { entry.deleteRecursively() }.getOrDefault(false)) removed += 1
-        }
-        return removed
-    }
+    fun sweepCache(cacheDir: File): Int = CacheSweep.sweep(cacheDir)
 
     /**
      * 有一份导入等着换库吗（`nmoi.db.restore-pending` 在不在）。

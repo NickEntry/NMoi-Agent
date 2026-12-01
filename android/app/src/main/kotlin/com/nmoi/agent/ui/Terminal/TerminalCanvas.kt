@@ -2,6 +2,7 @@ package com.nmoi.agent.ui.Terminal
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,6 +69,8 @@ internal fun TerminalCanvas(
     modifier: Modifier = Modifier,
     onTap: () -> Unit = {},
     onLongPress: () -> Unit = {},
+    /** 手指上下拖：正数 = 看更早的内容（往历史里走）。 */
+    onScroll: (Int) -> Unit = {},
     onGrid: (Int, Int) -> Unit = { _, _ -> },
 ) {
     val measurer = rememberTextMeasurer(cacheSize = 512)
@@ -122,6 +125,30 @@ internal fun TerminalCanvas(
     Canvas(
         modifier = modifier
             .onSizeChanged { box = it }
+            // 手指上下拖 = 翻历史（D487）。与 tap / longPress 分开两个 `pointerInput`：
+            // 合在一个块里，`detectTapGestures` 会把按下那一帧消费掉，拖动手势就永远
+            // 等不到 `touchSlop`——表现是"能点、但拖不动"。
+            //
+            // 方向：手指往下拖（delta > 0）看**更早**的内容，与滚动的直觉一致。
+            // 画布本身没有横滑，所以这里不会和别的手势抢。
+            .pointerInput(cellHeight) {
+                val carry = FloatArray(1)
+                detectVerticalDragGestures(
+                    onDragStart = { carry[0] = 0f },
+                    onDragEnd = { carry[0] = 0f },
+                    onDragCancel = { carry[0] = 0f },
+                ) { change, delta ->
+                    change.consume()
+                    carry[0] += delta
+                    val rows = (carry[0] / cellHeight).toInt()
+                    if (rows != 0) {
+                        // 余数留着：一行的距离要拖满一行才翻，翻完不丢零头——
+                        // 丢了的话慢拖会"卡住不动"，快拖会"多翻好几行"。
+                        carry[0] -= rows * cellHeight
+                        onScroll(rows)
+                    }
+                }
+            }
             .pointerInput(Unit) {
                 detectTapGestures(onTap = { onTap() }, onLongPress = { onLongPress() })
             },

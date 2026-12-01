@@ -311,6 +311,9 @@ internal class VtParser(
                 7 -> screen.autowrap = on
                 25 -> screen.cursorVisible = on
                 47, 1047, 1049 -> screen.setAltScreen(on)
+                // 粘贴要包起来（D488）：`vim` / `zsh` 认这个，不认的话多行粘贴
+                // 会被自动缩进打乱。
+                2004 -> screen.bracketedPaste = on
                 else -> Unit
             }
             index++

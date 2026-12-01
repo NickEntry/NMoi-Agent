@@ -1,7 +1,6 @@
 package com.nmoi.agent.ui
 
 import android.content.Context
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -384,7 +383,7 @@ internal object TurnRepository {
                     // 速度（D402）：空 = 一个字段都不注。写进去的 wire 值由 FFI 按端口再判一次。
                     .put("speed", assistant.speed)
                     .also { row ->
-                        envir?.let { row.put("envir", envirJson(context, it, sessionId)) }
+                        envir?.let { row.put("envir", EnvirConfig.json(context, it, sessionId)) }
                     }
                     // 预设（0.14t / D178）：原文从包里读，用户改过的那份由 core 从库里读。
                     // 过滤按"这一轮真的声明了哪些工具"算，**由 core 算**——
@@ -621,39 +620,6 @@ internal object TurnRepository {
         val base = maxTokens ?: (window / 4)
         return base.coerceIn(1024, 8192).toLong()
     }
-
-    /** 交给 core 的五个宿主机路径。少一个 core 会在解析时点名，不会拼出一条半截命令。 */
-    private fun envirJson(
-        context: Context,
-        installed: EnvirRepository.Installed,
-        sessionId: String,
-    ): JSONObject = JSONObject()
-        .put("proot", EnvirRepository.prootPath(context).absolutePath)
-        .put("loader", File(EnvirRepository.runtimeDir(context), "libnmoi_proot_loader.so").absolutePath)
-        .put("lib_dir", EnvirRepository.ensureLibLinks(context).getOrThrow().absolutePath)
-        .put("rootfs", installed.rootfs)
-        .put("tmp", File(EnvirRepository.envirDir(context), "tmp").apply { mkdirs() }.absolutePath)
-        .also { row ->
-            // DNS（D173）：**现取现写**，写在容器起来之前。没有 DNS 就干脆不给这个字段，
-            // core 那边（`parse_envir`）把它当可选——离线也能跑，只是解析不出域名。
-            EnvirRepository.writeResolvConf(context)?.let { file -> row.put("resolv", file.absolutePath) }
-            // 会话自己的 `/chat`（D234）：工具产物与附件落在那儿，模型要看就自己用命令读。
-            // 附件目录单独一条绑定，是因为它不挪地方（D216 的路径写进了库与存储页）。
-            row.put("chat", ToolingRepository.chatRoot(context, sessionId).absolutePath)
-            // 附件目录**先建好再绑**：这一份配置是在用户那条消息落库之前拼的，
-            // 那时 `images/` 还不存在（第一次带图就是这样），
-            // 于是"有条...件才绑"等于永远不绑——容器里 `/images` 一直缺席。
-            val images = ToolingRepository.sessionImagesRoot(context, sessionId).apply { mkdirs() }
-            row.put("chat_images", images.absolutePath)
-            // 会话自己的 `/tmp`（D294）：容器里的 `/tmp` 与文件工具的 `/tmp` 是同一份。
-            // 同样**先建好**——目录不存在时 proot 的 `-b` 静默不生效。
-            val scratch = ToolingRepository.sessionTmpRoot(context, sessionId).apply { mkdirs() }
-            row.put("session_tmp", scratch.absolutePath)
-            // 归档（D317）：标记行里的 `/archive/<hex>.txt` 要在容器里读得到，所以绑成 `/archive`。
-            // 同样先建好——目录不存在时 proot 的 `-b` 静默不生效。
-            val archive = ToolingRepository.sessionArchiveRoot(context, sessionId).apply { mkdirs() }
-            row.put("archive", archive.absolutePath)
-        }
 
     /** 点"停止"。没在跑不算失败：`cancelled:false` 只说明它已经收尾了。 */
     suspend fun cancel(sessionId: String): Result<Boolean> =
