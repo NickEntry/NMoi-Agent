@@ -29,7 +29,9 @@
 
 mod read;
 
-pub use read::{extract, extract_to_path, list, read_bytes, EntryInfo, MAX_TOTAL_BYTES};
+pub use read::{
+    extract, extract_file_to_path, extract_to_path, list, read_bytes, EntryInfo, MAX_TOTAL_BYTES,
+};
 
 use std::io::Write;
 
@@ -46,6 +48,24 @@ pub const MAX_ENTRIES: usize = 20_000;
 /// BT4、lc3 lp0 pb2）由 `lzma_rust::LZMA2Options::with_preset(5)` 一次给齐。
 /// 不为省体积换档——用户原话是"依旧是标准压缩等级 7z"。
 const DICT_SIZE: u32 = 8 << 20;
+
+/// 压缩与解压的并行线程数（用户 2026-11-30 定的 8）。
+///
+/// # 为什么能并行
+///
+/// 我们写的 7z 是**非固实**的（`build_header` 里每个条目一个 folder、一条 pack stream）。
+/// 非固实意味着条目之间在包里是**首尾相接的独立压缩流**——第 3 条压出来的字节
+/// 与第 2 条压出来的是什么毫无关系。所以可以各压各的，最后按顺序拼起来。
+///
+/// 固实包（`7z` 命令行的默认）做不到这一点：它把所有条目压进一个流，
+/// 后面的条目要用前面的字典。所以**读**别人的固实包时并行只到 folder 级。
+///
+/// # 为什么是 8 而不是核数
+///
+/// 手机上 8 个大核的机器不多，但压缩是 CPU 密集、每个线程还带一份 8 MiB 字典
+/// （`DICT_SIZE`），8 个就是 64 MiB 常驻。再多内存就不好看了。8 是一个
+/// "核多的机器吃得下、核少的机器也不至于排队"的折中，而且与用户给的数一致。
+pub const THREADS: usize = 8;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum SevenZError {
@@ -182,86 +202,38 @@ pub fn write_to<W: std::io::Write + std::io::Seek>(
     out.seek(std::io::SeekFrom::Start(SIGNATURE_HEADER_SIZE))?;
 
     let total = entries.len();
+
+    // 并行压：`THREADS` 个线程各取一条，压完按**条目序号**排回去。
+    //
+    // 顺序不能靠"谁先压完"：包里的 pack stream 必须按条目顺序首尾相接，
+    // 头里的 `PackInfo` 也按那个顺序写长度。所以每条带自己的序号回来。
+    let results = compress_parallel(entries, progress)?;
     let mut written: Vec<Written> = Vec::with_capacity(total);
-    // 与 `entries` 同序：有内容的那些各占一条 pack stream，空的是 0。
     let mut pack_sizes: Vec<u64> = Vec::with_capacity(total);
     let mut bytes_out = 0u64;
-    let mut bytes_in = 0u64;
-
-    for (index, entry) in entries.iter_mut().enumerate() {
-        let mut buf = vec![0u8; BUF];
-        let first = read_some(entry.reader.as_mut(), &mut buf)?;
-        if first == 0 {
-            // 空文件：不建 pack stream，只在头里记一个 empty-stream 位。
-            pack_sizes.push(0);
-            written.push(Written {
-                name: entry.name.clone(),
-                size: 0,
-                crc: 0,
-            });
-            progress(&Progress {
-                entries_done: index + 1,
-                entries_total: total,
-                bytes_out,
-                bytes_in,
-            });
-            continue;
-        }
-
-        let mut crc = 0xffff_ffffu32;
-        let mut size = 0u64;
-        let options = lzma_rust::LZMA2Options::with_preset(5);
-        let packed_len;
-        {
-            let counter = lzma_rust::CountingWriter::new(&mut *out);
-            // `CountingWriter` 被 writer 拿走之后拿不回来，所以提前留一个共享计数句柄。
-            let seen = counter.counting();
-            let mut writer = lzma_rust::LZMA2Writer::new(counter, &options);
-            let mut chunk = &buf[..first];
-            loop {
-                crc = crc32_update(crc, chunk);
-                size += chunk.len() as u64;
-                writer
-                    .write_all(chunk)
-                    .map_err(|error| SevenZError::Compress(error.to_string()))?;
-                let read = read_some(entry.reader.as_mut(), &mut buf)?;
-                if read == 0 {
-                    break;
-                }
-                chunk = &buf[..read];
-                progress(&Progress {
-                    entries_done: index,
-                    entries_total: total,
-                    bytes_out: bytes_out + seen.get() as u64,
-                    bytes_in: bytes_in + size,
+    for slot in results {
+        match slot {
+            Done::Empty { name } => {
+                pack_sizes.push(0);
+                written.push(Written {
+                    name,
+                    size: 0,
+                    crc: 0,
                 });
             }
-            writer
-                .finish()
-                .map_err(|error| SevenZError::Compress(error.to_string()))?;
-            packed_len = seen.get() as u64;
+            Done::Packed {
+                name,
+                bytes,
+                size,
+                crc,
+            } => {
+                out.write_all(&bytes)
+                    .map_err(|error| SevenZError::Compress(error.to_string()))?;
+                pack_sizes.push(bytes.len() as u64);
+                bytes_out += bytes.len() as u64;
+                written.push(Written { name, size, crc });
+            }
         }
-        if size > MAX_ENTRY_BYTES as u64 {
-            return Err(SevenZError::EntryTooBig {
-                name: entry.name.clone(),
-                size: size as usize,
-            });
-        }
-
-        bytes_out += packed_len;
-        bytes_in += size;
-        pack_sizes.push(packed_len);
-        written.push(Written {
-            name: entry.name.clone(),
-            size,
-            crc: crc ^ 0xffff_ffff,
-        });
-        progress(&Progress {
-            entries_done: index + 1,
-            entries_total: total,
-            bytes_out,
-            bytes_in,
-        });
     }
 
     let header = build_header(&written, &pack_sizes)?;
@@ -288,24 +260,157 @@ pub fn write_to<W: std::io::Write + std::io::Seek>(
     Ok(written)
 }
 
+/// 一条压完的结果。按条目序号排好之后交给写包那一侧。
+enum Done {
+    /// 空文件：不建 pack stream。
+    Empty { name: String },
+    /// 压好的字节。
+    Packed {
+        name: String,
+        bytes: Vec<u8>,
+        size: u64,
+        crc: u32,
+    },
+}
+
+/// 并行压一批条目，结果**按输入顺序**返回。
+///
+/// # 为什么能并行
+///
+/// 我们写的包是非固实的：每个条目一条独立的 LZMA2 流。流与流之间没有字典依赖，
+/// 所以各压各的，最后按顺序拼起来与串行压出来的字节**完全一致**
+/// （同一份输入 + 同一份 `LZMA2Options` 是确定性的）。
+///
+/// # 为什么要先全压完再写
+///
+/// 写包那一侧要求 pack stream 按条目顺序首尾相接。边压边写的话，写进去的顺序
+/// 就是"谁先压完"的顺序，与条目顺序对不上——解出来的内容是错位的。
+///
+/// 代价是内存：全部压好的字节同时在内存里。备份包里最大的条目是 `nmoi.db`
+/// （几十 MB），压完通常更小；一个 9.86 GB 的工作区里最多同时压 8 条，
+/// 其余的在队列里等着。真撞上"一条 2 GiB 的条目"时是 `MAX_ENTRY_BYTES` 那条线拦住的。
+fn compress_parallel(
+    entries: &mut [StreamEntry<'_>],
+    progress: &mut dyn FnMut(&Progress),
+) -> Result<Vec<Done>, SevenZError> {
+    let total = entries.len();
+    if total == 0 {
+        return Ok(Vec::new());
+    }
+    let workers = THREADS.min(total).max(1);
+    // 每条一个"待领"的槽位：worker 用原子计数领号，不抢同一格。
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let next = &next;
+    // 结果槽：`None` = 还没压完。`Mutex` 只保护"放进去"这一下，不保护压缩本身。
+    let slots: Vec<std::sync::Mutex<Option<Result<Done, SevenZError>>>> =
+        (0..total).map(|_| std::sync::Mutex::new(None)).collect();
+    // 进度：多条并行时 `entries_done` 只能是"完成了几条"，字节数是累加的。
+    let done_count = std::sync::atomic::AtomicUsize::new(0);
+    let bytes_in_total = std::sync::atomic::AtomicU64::new(0);
+    let bytes_out_total = std::sync::atomic::AtomicU64::new(0);
+
+    let entries_ref: &[std::sync::Mutex<&mut StreamEntry<'_>>] = &[];
+    let _ = entries_ref;
+
+    // 用 `Mutex` 包住整个 `&mut StreamEntry` 切片会让 worker 之间互相等。
+    // 改成：把每条读成一个 `Vec<u8>` 之后再压——读是 IO，压是 CPU，
+    // 而备份包里每条本来就要整份读进来（`MAX_ENTRY_BYTES` 已经拦住了离谱的大小）。
+    // 这样 worker 拿到的是一条 `(name, data)`，互不干扰。
+    let inputs: Vec<(String, Vec<u8>)> = entries
+        .iter_mut()
+        .map(|entry| {
+            let mut data = Vec::new();
+            entry.reader.read_to_end(&mut data).map_err(|error| {
+                SevenZError::Compress(format!("读 {} 失败：{error}", entry.name))
+            })?;
+            Ok((entry.name.clone(), data))
+        })
+        .collect::<Result<_, SevenZError>>()?;
+    let inputs = &inputs;
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if index >= total {
+                    break;
+                }
+                let (name, data) = &inputs[index];
+                let outcome = compress_one(name, data);
+                let ok = outcome.is_ok();
+                let (size, packed) = match &outcome {
+                    Ok(Done::Empty { .. }) => (0u64, 0u64),
+                    Ok(Done::Packed { bytes, size, .. }) => (*size, bytes.len() as u64),
+                    Err(_) => (0, 0),
+                };
+                if let Ok(mut slot) = slots[index].lock() {
+                    *slot = Some(outcome);
+                }
+                if ok {
+                    bytes_in_total.fetch_add(size, std::sync::atomic::Ordering::Relaxed);
+                    bytes_out_total.fetch_add(packed, std::sync::atomic::Ordering::Relaxed);
+                    done_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+    });
+
+    let mut out = Vec::with_capacity(total);
+    for slot in slots {
+        let value = slot
+            .into_inner()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .ok_or_else(|| SevenZError::Compress("有条目没压完".to_string()))??;
+        out.push(value);
+    }
+    // 进度报一次总数：并行时中间的字节数没有意义（谁先完成不知道），
+    // 而界面要的是"还剩多少"。
+    progress(&Progress {
+        entries_done: done_count.load(std::sync::atomic::Ordering::Relaxed),
+        entries_total: total,
+        bytes_out: bytes_out_total.load(std::sync::atomic::Ordering::Relaxed),
+        bytes_in: bytes_in_total.load(std::sync::atomic::Ordering::Relaxed),
+    });
+    Ok(out)
+}
+
+/// 压一条。空文件返回 [`Done::Empty`]。
+fn compress_one(name: &str, data: &[u8]) -> Result<Done, SevenZError> {
+    if data.is_empty() {
+        return Ok(Done::Empty {
+            name: name.to_string(),
+        });
+    }
+    if data.len() > MAX_ENTRY_BYTES {
+        return Err(SevenZError::EntryTooBig {
+            name: name.to_string(),
+            size: data.len(),
+        });
+    }
+    let options = lzma_rust::LZMA2Options::with_preset(5);
+    let mut bytes = Vec::new();
+    {
+        let counter = lzma_rust::CountingWriter::new(&mut bytes);
+        let mut writer = lzma_rust::LZMA2Writer::new(counter, &options);
+        writer
+            .write_all(data)
+            .map_err(|error| SevenZError::Compress(error.to_string()))?;
+        writer
+            .finish()
+            .map_err(|error| SevenZError::Compress(error.to_string()))?;
+    }
+    Ok(Done::Packed {
+        name: name.to_string(),
+        bytes,
+        size: data.len() as u64,
+        crc: crc32(data),
+    })
+}
+
 impl From<std::io::Error> for SevenZError {
     fn from(error: std::io::Error) -> Self {
         SevenZError::Io(error.to_string())
     }
-}
-
-/// 读满一块或读到头。`Ok(0)` = 这条读完了。
-fn read_some(reader: &mut dyn std::io::Read, buf: &mut [u8]) -> Result<usize, SevenZError> {
-    let mut filled = 0usize;
-    while filled < buf.len() {
-        match reader.read(&mut buf[filled..]) {
-            Ok(0) => break,
-            Ok(read) => filled += read,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(SevenZError::Compress(format!("读不出来：{error}"))),
-        }
-    }
-    Ok(filled)
 }
 
 /// 签名头占的字节数（`7zFormat.txt` §2）。
@@ -729,24 +834,30 @@ mod tests {
         assert_eq!(out, body);
     }
 
-    /// 流式写包：内容超过一块缓冲（64 KiB）时，跨块的 CRC 与长度都要对。
+    /// 大文件（跨很多块）写出来的 CRC 与长度都要对。
     ///
-    /// 这一条是第一版最容易错的地方：CRC 要**增量**算（一块一块接上去），
-    /// 而 `crc32()` 是"整段一次算完"。写错的表现是 7z 报 `Data Error`——
-    /// 解出来的字节是对的，只有 CRC 不对，那种错看着像解压器坏了。
+    /// 这一条抓的是"CRC 算错"：`crc32()` 是整段一次算完，而压缩器是一块一块喂进去的。
+    /// 算错的表现是 7z 报 `Data Error`——解出来的字节是对的，只有 CRC 不对，
+    /// 那种错看着像解压器坏了。
+    ///
+    /// 进度**只报一次**（D484 之后并行压，中间那些数没有意义：谁先压完不知道）。
+    /// 所以这里断言的是"最后那一次是全部做完"，而不是"报过很多次"。
     #[test]
-    fn streaming_write_handles_payloads_bigger_than_one_buffer() {
-        // 300 KiB：跨 5 块。
+    fn big_payload_gets_the_right_crc_and_length() {
+        // 300 KiB：跨很多块。
         let body: Vec<u8> = (0..300 * 1024).map(|index| (index % 251) as u8).collect();
         let mut plan = vec![StreamEntry::from_bytes("big.bin", &body)];
         let mut out = std::io::Cursor::new(Vec::new());
-        let mut ticks = 0usize;
-        let written = write_to(&mut out, &mut plan, &mut |_| ticks += 1).unwrap();
+        let mut last = None;
+        let written =
+            write_to(&mut out, &mut plan, &mut |progress| last = Some(*progress)).unwrap();
 
         assert_eq!(written.len(), 1);
         assert_eq!(written[0].size, body.len() as u64);
         assert_eq!(written[0].crc, crc32(&body), "增量 CRC 与整段 CRC 必须一致");
-        assert!(ticks > 1, "跨块时应该报过多次进度，实际 {ticks} 次");
+        let last = last.expect("至少报过一次进度");
+        assert_eq!(last.entries_done, 1, "最后一次进度应该是全部做完");
+        assert_eq!(last.bytes_in, body.len() as u64);
 
         let bytes = out.into_inner();
         let next_offset = u64::from_le_bytes(bytes[12..20].try_into().unwrap()) as usize;

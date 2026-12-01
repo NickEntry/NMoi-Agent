@@ -779,6 +779,26 @@ pub fn extract<R: Read + Seek>(
             sink(index, entry, &mut std::io::empty())?;
         }
     }
+    // 有内容的那些：**串行**解。
+    //
+    // 这一条收的是泛型 `R: Read + Seek`，不一定是盘上的文件——并行要给每个线程
+    // 一份句柄，而这里没有路径。要走并行请用 [`extract_to_path`]。
+    extract_sequential(input, &parsed, sink)?;
+    Ok(parsed.entries)
+}
+
+/// 串行解（泛型输入的唯一选择）。
+fn extract_sequential<R: Read + Seek>(
+    input: &mut R,
+    parsed: &Parsed,
+    sink: &mut Sink<'_>,
+) -> Result<(), SevenZError> {
+    let mut per_folder: Vec<Vec<usize>> = vec![Vec::new(); parsed.streams.folders.len()];
+    for (index, place) in parsed.placement.iter().enumerate() {
+        if let Some((folder, _)) = place {
+            per_folder[*folder].push(index);
+        }
+    }
     for (folder_index, file_indices) in per_folder.iter().enumerate() {
         if file_indices.is_empty() {
             continue;
@@ -792,9 +812,6 @@ pub fn extract<R: Read + Seek>(
             let (crc, read) = {
                 let mut counting = CrcReader::new(&mut sub);
                 sink(*index, entry, &mut counting)?;
-                // sink 可能只读到一半（"只找某一条"的那种用法），剩下的**照样过 CRC**：
-                // 从 `sub` 直接丢进 `sink()` 的话，这条的 CRC 就永远是初值，
-                // 于是"没读"被报成"CRC 不对"——两种错长得一样，但原因完全不同。
                 std::io::copy(&mut counting, &mut std::io::sink())
                     .map_err(|error| bad(format!("读完 {} 失败：{error}", entry.name)))?;
                 let done = counting.finish();
@@ -833,7 +850,160 @@ pub fn extract<R: Read + Seek>(
             }
         }
     }
-    Ok(parsed.entries)
+    Ok(())
+}
+
+/// 把一个 folder 整个解开到内存（按子流切好）。
+///
+/// 并行解包时每个线程要**自己的一份**输入文件句柄：`folder_reader` 里做 `seek`，
+/// 共享一个 `Read + Seek` 就要加锁，而加锁之后并行等于没加。
+fn decode_folder<R: Read + Seek>(
+    streams: &Streams,
+    input: &mut R,
+    folder_index: usize,
+) -> Result<Vec<Vec<u8>>, SevenZError> {
+    let folder = &streams.folders[folder_index];
+    let mut decoder = streams.folder_reader(input, folder_index)?;
+    let mut whole = CrcReader::new(&mut decoder);
+    let mut out = Vec::with_capacity(folder.substream_sizes.len());
+    for size in &folder.substream_sizes {
+        let mut body = Vec::with_capacity(*size as usize);
+        {
+            let mut sub = (&mut whole).take(*size);
+            sub.read_to_end(&mut body)
+                .map_err(|error| bad(format!("读第 {folder_index} 个 folder 失败：{error}")))?;
+            if sub.limit() != 0 {
+                return Err(bad(format!(
+                    "第 {folder_index} 个 folder 的数据比头里写的短"
+                )));
+            }
+        }
+        if body.len() as u64 != *size {
+            return Err(bad(format!(
+                "第 {folder_index} 个 folder 的子流只解出 {} 字节，头里写 {size} 字节",
+                body.len()
+            )));
+        }
+        out.push(body);
+    }
+    // 剩下的要读完：CRC 要覆盖整个 folder，不读完算出来的是初值。
+    std::io::copy(&mut whole, &mut std::io::sink())
+        .map_err(|error| bad(format!("读完第 {folder_index} 个 folder 失败：{error}")))?;
+    let (folder_crc, read) = whole.finish();
+    if read != sum_sizes(folder) {
+        return Err(bad(format!(
+            "第 {folder_index} 个 folder 解出 {read} 字节，头里写 {} 字节",
+            sum_sizes(folder)
+        )));
+    }
+    if let Some(expected) = folder.crc {
+        if folder_crc != expected {
+            return Err(SevenZError::Corrupt(format!(
+                "第 {folder_index} 个 folder 的 CRC 不对：{expected:08x} vs {folder_crc:08x}"
+            )));
+        }
+    }
+    Ok(out)
+}
+
+/// 一个 folder 的解压结果槽。抽成别名是因为 `Mutex<Option<Result<Vec<Vec<u8>>, _>>>`
+/// 写全了没法读，而 clippy 也会报"类型太复杂"。
+type Slot = std::sync::Mutex<Option<Result<Vec<Vec<u8>>, SevenZError>>>;
+
+/// 并行解包：每个 folder 一个线程（上限 [`super::THREADS`]）。
+///
+/// # 为什么按 folder 并行
+///
+/// 一个 folder 是一条独立的压缩流，解它只需要"从包里的哪个偏移读多少字节"——
+/// 与别的 folder 无关。所以我们写的非固实包（一条一个 folder）能全并行；
+/// 别人写的固实包（一个 folder 装很多条）只能按 folder 并行，一条一个大包时
+/// 就退化成串行。这是格式决定的，不是偷懒。
+///
+/// # 每个线程一份文件句柄
+///
+/// `folder_reader` 里要 `seek`。共享一个句柄就得加锁，加了锁并行等于没加。
+/// 所以每个 worker 自己 `open` 一次同一个路径。
+fn extract_parallel(
+    path: &std::path::Path,
+    parsed: &Parsed,
+    sink: &mut Sink<'_>,
+) -> Result<(), SevenZError> {
+    let folders = parsed.streams.folders.len();
+    // 哪些 folder 真的有文件要解（空 folder 不占线程）。
+    let mut per_folder: Vec<Vec<usize>> = vec![Vec::new(); folders];
+    for (index, place) in parsed.placement.iter().enumerate() {
+        if let Some((folder, _)) = place {
+            per_folder[*folder].push(index);
+        }
+    }
+    let todo: Vec<usize> = (0..folders)
+        .filter(|index| !per_folder[*index].is_empty())
+        .collect();
+    if todo.is_empty() {
+        return Ok(());
+    }
+    let workers = super::THREADS.min(todo.len()).max(1);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let next = &next;
+    let todo = &todo;
+    let per_folder = &per_folder;
+    // 每条结果：`None` = 还没解；`Some(Err)` 也要留着，错误要按序号报第一条。
+    let slots: Vec<Slot> = (0..folders).map(|_| std::sync::Mutex::new(None)).collect();
+    let slots = &slots;
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                let mut file = match std::fs::File::open(path) {
+                    Ok(file) => file,
+                    Err(error) => {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if index < todo.len() {
+                            if let Ok(mut slot) = slots[todo[index]].lock() {
+                                *slot = Some(Err(SevenZError::Io(format!(
+                                    "打不开 {}：{error}",
+                                    path.display()
+                                ))));
+                            }
+                        }
+                        return;
+                    }
+                };
+                loop {
+                    let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if at >= todo.len() {
+                        break;
+                    }
+                    let folder = todo[at];
+                    let outcome = decode_folder(&parsed.streams, &mut file, folder);
+                    if let Ok(mut slot) = slots[folder].lock() {
+                        *slot = Some(outcome);
+                    }
+                }
+            });
+        }
+    });
+
+    // 按 folder 序号交出去：错误要按包里的顺序报，不然"第几个 folder 坏了"每次不一样。
+    for (folder, files) in per_folder.iter().enumerate() {
+        if files.is_empty() {
+            continue;
+        }
+        let bodies = slots[folder]
+            .lock()
+            .map_err(|_| bad("解包线程出了问题"))?
+            .take()
+            .ok_or_else(|| bad(format!("第 {folder} 个 folder 没解完")))??;
+        for (offset, index) in files.iter().enumerate() {
+            let entry = &parsed.entries[*index];
+            let body = bodies
+                .get(offset)
+                .ok_or_else(|| bad(format!("第 {folder} 个 folder 少了一条子流")))?
+                .as_slice();
+            sink(*index, entry, &mut std::io::Cursor::new(body))?;
+        }
+    }
+    Ok(())
 }
 
 fn sum_sizes(folder: &Folder) -> u64 {
@@ -864,35 +1034,81 @@ pub fn extract_to_path<R: Read + Seek>(
     input: &mut R,
     dest: &std::path::Path,
 ) -> Result<Vec<EntryInfo>, SevenZError> {
+    // 这一条走串行：它收的是泛型 `R`，没有路径，而并行要给每个线程一份句柄。
+    // 要并行请用 [`extract_file_to_path`]——那条收的是路径。
     let mut written = 0usize;
     let entries = extract(input, &mut |_index, entry, reader| {
-        check_name(&entry.name)?;
-        let path = dest.join(&entry.name);
-        if entry.is_dir {
-            std::fs::create_dir_all(&path)
-                .map_err(|error| SevenZError::Io(format!("建 {} 失败：{error}", path.display())))?;
-            return Ok(());
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                SevenZError::Io(format!("建 {} 失败：{error}", parent.display()))
-            })?;
-        }
-        let mut file = std::fs::File::create(&path)
-            .map_err(|error| SevenZError::Io(format!("写 {} 失败：{error}", path.display())))?;
-        let copied = std::io::copy(reader, &mut file)
-            .map_err(|error| SevenZError::Io(format!("写 {} 失败：{error}", path.display())))?;
-        if copied != entry.size {
-            return Err(bad(format!(
-                "{} 写了 {copied} 字节，头里写 {} 字节",
-                entry.name, entry.size
-            )));
-        }
+        write_entry(dest, entry, reader)?;
         written += 1;
         Ok(())
     })?;
     let _ = written;
     Ok(entries)
+}
+
+/// 解到盘上，**并行**（D484）。
+///
+/// # 为什么单独一个函数
+///
+/// 并行要给每个线程一份文件句柄（`folder_reader` 里要 `seek`，共享一个就得加锁，
+/// 加了锁并行等于没加）。所以这条路收的是**路径**，不是 `Read + Seek`。
+/// 原来的 `extract_to_path` 留着给测试与内存输入用，行为一个字没变。
+///
+/// # 能快多少
+///
+/// 按 folder 并行，上限 [`super::THREADS`]。我们写的包是非固实的（一条一个 folder），
+/// 所以能全并行；别人写的固实包只能按 folder 并行，一条一个大包时退化成串行——
+/// 这是格式决定的。
+pub fn extract_file_to_path(
+    src: &std::path::Path,
+    dest: &std::path::Path,
+) -> Result<Vec<EntryInfo>, SevenZError> {
+    let mut file = std::fs::File::open(src)
+        .map_err(|error| SevenZError::Io(format!("打不开 {}：{error}", src.display())))?;
+    let parsed = parse(&mut file)?;
+    drop(file);
+    for (index, entry) in parsed.entries.iter().enumerate() {
+        if parsed.placement[index].is_none() {
+            write_entry(dest, entry, &mut std::io::empty())?;
+        }
+    }
+    extract_parallel(src, &parsed, &mut |_index, entry, reader| {
+        write_entry(dest, entry, reader)
+    })?;
+    Ok(parsed.entries)
+}
+
+/// 把一条写进 `dest`。名字过 [`check_name`]；目录建出来，文件覆盖。
+///
+/// 抽出来是因为串行那条与并行那条都要用，而"名字怎么变路径"只该有一处——
+/// 两处各写一遍，一处忘了 `check_name` 就是把文件写到目标目录外面去。
+fn write_entry(
+    dest: &std::path::Path,
+    entry: &EntryInfo,
+    reader: &mut dyn Read,
+) -> Result<(), SevenZError> {
+    check_name(&entry.name)?;
+    let path = dest.join(&entry.name);
+    if entry.is_dir {
+        std::fs::create_dir_all(&path)
+            .map_err(|error| SevenZError::Io(format!("建 {} 失败：{error}", path.display())))?;
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| SevenZError::Io(format!("建 {} 失败：{error}", parent.display())))?;
+    }
+    let mut file = std::fs::File::create(&path)
+        .map_err(|error| SevenZError::Io(format!("写 {} 失败：{error}", path.display())))?;
+    let copied = std::io::copy(reader, &mut file)
+        .map_err(|error| SevenZError::Io(format!("写 {} 失败：{error}", path.display())))?;
+    if copied != entry.size {
+        return Err(bad(format!(
+            "{} 写了 {copied} 字节，头里写 {} 字节",
+            entry.name, entry.size
+        )));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

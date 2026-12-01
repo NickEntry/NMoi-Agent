@@ -144,8 +144,9 @@ pub extern "C" fn nmoi_sevenz_extract_json(spec: *const c_char) -> *mut c_char {
                 format!("{} 不是目录（同名文件占着？）", dest.display()),
             ));
         }
-        let mut file = std::fs::File::open(src).map_err(|error| open_error(src, error))?;
-        let entries = nmoi_core::sevenz::extract_to_path(&mut file, &dest)
+        // 走并行那条（D484）：它按 folder 并行，上限 8 个线程。
+        // 收的是路径而不是句柄——每个线程要自己 open 一份，共享句柄上的 seek 要加锁。
+        let entries = nmoi_core::sevenz::extract_file_to_path(std::path::Path::new(src), &dest)
             .map_err(|error| FfiError::new("sevenz", error.to_string()))?;
         Ok(json!({
             "dest": dest.display().to_string(),
