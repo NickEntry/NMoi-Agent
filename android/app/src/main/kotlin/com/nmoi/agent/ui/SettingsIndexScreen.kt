@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -30,19 +29,17 @@ import androidx.compose.ui.unit.dp
 /**
  * 设置根页（2026-11-07 重排）。
  *
- * 三条：**搜索在根页**（不在应用设置里）、**每行只有标题与当前值**（下面不再挂一句小字）、
+ * 三条：**搜索在根页**（不在应用设置里）、**每行只有标题**（右侧不挂摘要，D485）、
  * **行高压到 52**——一行一个入口，密度高才扫得快。
+ *
+ * 右侧那一列摘要原来有六行被截成带省略号的半句（用户 2026-12-01 的截图）。
+ * 半句话比没有更糟：它占着位置，却什么都没说清。
  *
  * 助手 / 供应商 / 世界书 / 网络代理直接摆在根页：它们各自是一整件事，
  * 藏在中间层里用户得先猜在哪一组。
  */
 @Composable
 internal fun SettingsIndexScreen(
-    iconSummary: String,
-    logSummary: String,
-    toolsSummary: String,
-    appSummary: String,
-    backupSummary: String,
     onOpen: (SettingsGroup) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -102,18 +99,7 @@ internal fun SettingsIndexScreen(
                         Column {
                             matched.forEachIndexed { index, group ->
                                 if (index > 0) RowLine(leading = 16.dp)
-                                GroupRow(
-                                    group = group,
-                                    summary = summaryFor(
-                                        group,
-                                        iconSummary,
-                                        logSummary,
-                                        toolsSummary,
-                                        appSummary,
-                                        backupSummary,
-                                    ),
-                                    onClick = { onOpen(group) },
-                                )
+                                GroupRow(group = group, onClick = { onOpen(group) })
                             }
                         }
                     }
@@ -124,33 +110,15 @@ internal fun SettingsIndexScreen(
     }
 }
 
-private fun summaryFor(
-    group: SettingsGroup,
-    iconSummary: String,
-    logSummary: String,
-    toolsSummary: String,
-    appSummary: String,
-    backupSummary: String,
-): String = when (group) {
-    SettingsGroup.Appearance -> iconSummary
-    SettingsGroup.App -> appSummary
-    SettingsGroup.Defaults -> "每个助手一套"
-    SettingsGroup.Providers -> "端点与密钥"
-    SettingsGroup.Assistants -> "模型与子 AGENT"
-    SettingsGroup.Lorebook -> "册与条目"
-    SettingsGroup.Proxy -> "开关与端口"
-    SettingsGroup.Tools -> toolsSummary
-    SettingsGroup.Security -> "询问与规则组"
-    SettingsGroup.Storage -> "空间与占用"
-    SettingsGroup.Backup -> backupSummary
-    // 调试与关于合成一页之后，右侧那一个数要能同时回答两件事。
-    // 日志是最常翻的那一样，所以它在前；许可写在后面（它从不变化）。
-    SettingsGroup.DebugAbout -> "$logSummary · GPL-3.0-only"
-}
-
-/** 一行入口：标题 + 当前值 + chevron。行高 52，不再挂第二行小字。 */
+/**
+ * 一行入口：标题 + chevron。**右侧不再挂摘要小字**（D485）。
+ *
+ * 用户 2026-12-01 的截图圈出来的正是那一列：「每个助手一套」「端点与密钥」
+ * 「默认窗口 1048576 · …」——十行里有六行被截断成带省略号的半句。
+ * 半句话比没有更糟：它占着位置，却什么都没说清。
+ */
 @Composable
-private fun GroupRow(group: SettingsGroup, summary: String, onClick: () -> Unit) {
+private fun GroupRow(group: SettingsGroup, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -166,14 +134,6 @@ private fun GroupRow(group: SettingsGroup, summary: String, onClick: () -> Unit)
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = summary,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 12.dp).widthIn(max = 140.dp),
         )
         Text(
             text = "›",

@@ -182,20 +182,12 @@ internal fun OtherAppImportScreen(
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "从 Kelivo 导入",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = "选它导出的 .zip。先读一遍给你看会带过来什么、" +
-                                    "会丢什么，确认之后才写。",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                        }
+                        Text(
+                            text = "从 Kelivo 导入",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
                         Icon(
                             imageVector = ActionIcons.ChevronRight,
                             contentDescription = null,
@@ -209,14 +201,6 @@ internal fun OtherAppImportScreen(
                         "绑的模型）、世界书（整册）、会话（标题 / 消息 / 角色）。\n" +
                         "不带：思考强度、温度、上下文条数这些详细参数；模型的能力与模态" +
                         "按我们自己的数据补。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
-
-                Text(
-                    text = "只按文件格式读，不复制对方应用的代码——它是 AGPL，我们是 GPL，" +
-                        "两边的许可不兼容。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp),

@@ -900,15 +900,10 @@ class MainActivity : ComponentActivity() {
                             onBack = { backStack = backStack.dropLast(1) },
                         )
 
+                        // 右侧那一列摘要已经去掉（D485）：十行里有六行被截成带省略号的半句。
+                        // 摘要的来源（iconChoice / logSummary / envirStatus / AppSettings.summary /
+                        // BackupContent.load）仍在别处用得到，这里只是不再往这一屏递。
                         Route.Settings -> SettingsIndexScreen(
-                            iconSummary = "${iconChoice.design.label} · ${iconChoice.plate.label} · ${themeMode.label}",
-                            logSummary = logSummary,
-                            // 这一行要能回答"环境装没装"，不能为了知道点进去；route 变了就重读一次。
-                            toolsSummary = (if (envirStatus.isEmpty()) "工作区" else envirStatus) + " · 原生命令",
-                            appSummary = AppSettings.summary(context),
-                            // 备份页右侧那个数：清单里开了几项。与存储页那一行同一个来源
-                            // （`BackupContent.load().summary()`），不另算一份。
-                            backupSummary = BackupContent.load(context).summary(),
                             onOpen = { group ->
                                 backStack = backStack + when (group) {
                                     SettingsGroup.Providers -> Route.Provider

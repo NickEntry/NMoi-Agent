@@ -241,19 +241,12 @@ internal fun BackupScreen(
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "备份与导入内容",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = "选哪些项进备份；也决定导入时收哪几项",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 2.dp),
-                                )
-                            }
+                            Text(
+                                text = "备份与导入内容",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
                             Text(
                                 text = summary,
                                 style = MaterialTheme.typography.labelMedium,
@@ -272,19 +265,12 @@ internal fun BackupScreen(
 
                 ActionCard(
                     title = busy ?: "导出备份",
-                    body = "按上面那份清单打包成 .7z。数据库走 SQLite 备份 API，" +
-                        "打完会在副本上校验一遍才发布。",
                     enabled = busy == null,
                     onClick = { exportLauncher.launch(BackupExport.suggestedName()) },
                 )
 
                 ActionCard(
                     title = "从备份恢复",
-                    body = if (BackupImport.hasPendingDatabase(context)) {
-                        "有一份导入的聊天记录等着下次启动换进去（现在还没生效）。"
-                    } else {
-                        "选一个 .7z 包。先读清单给你看，确认之后才写回；可以选合并或完全覆盖。"
-                    },
                     enabled = busy == null,
                     danger = BackupImport.hasPendingDatabase(context),
                     onClick = { importLauncher.launch(arrayOf("*/*")) },
@@ -319,8 +305,6 @@ internal fun BackupScreen(
 
                 ActionCard(
                     title = "从其他应用导入",
-                    body = "目前支持从 Kelivo 的备份导入。先读一遍给你看会带过来什么、" +
-                        "会丢什么，确认之后才写；写入方式是合并（本机已有的不动）。",
                     enabled = busy == null,
                     onClick = onOpenOtherApps,
                 )
@@ -336,8 +320,12 @@ internal fun BackupScreen(
                     )
                 }
 
+                // 这两句原来是挂在按钮下面的说明，现在收在页尾（D485）：
+                // 它们是"用之前要扫一眼"的事，不是"这一颗按钮在做什么"。
                 Text(
-                    text = "密钥会进备份，但只有这台机器解得开——换机之后要重填。",
+                    text = "导出的是 .7z，数据库走 SQLite 备份 API 并在副本上校验过才发布；" +
+                        "恢复会先读清单给你看，确认之后才写回。\n" +
+                        "密钥会进备份，但只有这台机器解得开——换机之后要重填。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp),
@@ -348,11 +336,18 @@ internal fun BackupScreen(
     }
 }
 
-/** 一颗动作 + 一句说明。`enabled=false` 时灰着，不接点击。 */
+/**
+ * 一颗动作。**整张卡可点**，只有标题，没有说明小字。
+ *
+ * 为什么去掉那句说明（用户 2026-12-01）：一张卡里两行字、三张卡连着排，
+ * 说明那段把一屏撑满而信息量几乎为零——"导出备份"这四个字已经说完了。
+ * 需要细看的那几句（密钥换机要重填、合并会跳过哪些）留在页面末尾，不跟着每一颗按钮走。
+ *
+ * `enabled=false` 时灰着，不接点击。
+ */
 @Composable
 private fun ActionCard(
     title: String,
-    body: String,
     enabled: Boolean,
     danger: Boolean = false,
     onClick: () -> Unit,
@@ -362,29 +357,18 @@ private fun ActionCard(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge,
-                color = when {
-                    !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                    danger -> MaterialTheme.colorScheme.error
-                    else -> MaterialTheme.colorScheme.primary
-                },
-                modifier = Modifier
-                    .clickable(enabled = enabled, onClick = onClick)
-                    .padding(vertical = 4.dp),
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = body,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (danger) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = when {
+                !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                danger -> MaterialTheme.colorScheme.error
+                else -> MaterialTheme.colorScheme.primary
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = enabled, onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 18.dp),
+        )
     }
 }
