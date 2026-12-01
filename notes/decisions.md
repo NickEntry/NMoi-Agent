@@ -7413,3 +7413,109 @@ create(开库 → INSERT 会话 → 关库)
 
 带时间戳是因为同一句话隔三天还挂着，用户会以为刚才又失败了一次。
 放弃那份库时这条记录跟着清掉。
+
+## D490 Kelivo 导入：会话里的图片与文件（2026-12-02）
+
+计划 §2.5 那一件。上一轮把它记成"卡在要一份真备份"——**那个判断是错的**：
+格式事实可以从它公开的 schema 里查清，不必等包。这一轮查清了三样：
+
+```text
+asset_rows(id, content_hash, path, byte_size, width, height, thumbnail_path,
+           created_at, last_referenced_at, extras_json)
+message_asset_rows(conversation_id, revision_id, asset_id, kind)   kind='image' / 'file'
+
+path 是它自己的 URI：kelivo-file:///<受管根>/<相对路径>
+受管根：upload / images / avatars / fonts / drafts / generations
+```
+
+（Drift 的表定义与 `KelivoFileUri` 的解码规则，都只看**格式**，没抄代码。）
+
+### 一、计划里多一个 `attachments`，只给"哪一段 + 哪个文件"
+
+`PlanMessage.attachments`，每条是 `{kind, root, relative, bytes, name}`。
+`root` + `relative` 是 URI 拆出来的两段，**不拼宿主路径**——那是解包那一侧的事。
+
+认不出来的 URI **跳过那一条**，不去猜宿主机路径。猜错会把一个不存在的文件
+当成附件写进库，界面上显示成"图片打不开"，而"打不开"和"没导入"是两件事。
+
+拒绝的四种：前缀不是 `kelivo-file:///`（含带 authority 的）、段里有空段/`.`/`..`、
+第一段不在受管根里、带 query 或 fragment。`%XX` 要解码（`报告.md` 在 URI 里是
+`%E6%8A%A5%E5%91%8A.md`），但 `+` **不**当空格——那不是路径编码的一部分。
+
+### 二、附件必须跟消息在**同一个事务**里落
+
+这是这一条最要紧的设计决定。
+
+`import_conversations` 算消息 id（`MessageId::new(session, seq)`），而它只把
+**置顶的那几个会话 id** 交回去，消息 id 一个都没有。让界面"先导入、再回头补附件"
+等于要它把 id 反推一遍，反推错了就是"图挂到隔壁那条消息下面"——界面上看着
+也像导进来了。
+
+所以字节跟着这一批一起进来：`ImportMessage.attachments[].source` 是**已经在宿主上的
+文件路径**，Rust 在同一个事务里落盘 + 写 `attachments` 行。要么图和消息一起进来，
+要么一起不进来。
+
+`place_attachment` 手写 INSERT 而不复用 `put_attachment`：那两个方法是 `&mut self` 上的、
+自己开事务，而这里已经在一个事务里了。再开一层会拿到另一个连接上的写锁，
+SQLite 在同一个库里等自己，直接卡死。
+
+### 三、落点跟"用户自己发的那张图"完全一致
+
+- 图片 → `sessions/<会话>/images/<附件 id>.<扩展名>`
+- 文件 → `sessions/<会话>/chat/attachments/<附件 id 后 8 位>-<原名>`
+
+不另开一条路，是因为界面上这两类东西分别归"图片"页与"文件"页，而那两个页面
+认的是这两个目录（还有 `kind` 列）。落错地方 = 导进来了但翻不到。
+
+为此把 `attachment_dir` / `chat_dir` 的路径算法抽成模块级纯函数
+（`attachment_dir_at` / `chat_dir_at` / `session_dir_at`），两条路共用一份。
+
+### 四、只带附件、没有字的消息要保住
+
+原来那条过滤是"正文与思考都空就跳过"。**只看这两样会丢图**：用户只发一张图
+（很常见）的那条消息会被整条跳过，图连挂的地方都没有，而报告里只有一句"附件 0 个"。
+
+现在三样都空才跳过。只有附件没有字时，正文补一句占位——**与界面发消息那条路
+同一套口径**（`ChatScreen` 的「（图片）」/「（文件）」）：`Message::validate` 拒空消息，
+而这句话是那条消息的正文，界面上看得见，不是藏在别处的元数据。
+
+### 五、跳过要说清是哪一条
+
+`ImportReport` 多两个字段：`attachments`（落进去几个）与 `skipped_attachments`
+（一条一句：缺文件、不是普通文件、空文件、超上限、认不出图片格式、写库失败）。
+界面上合成一条警告。
+
+超上限跟用户自己发的那一条一致：图片 8 MiB、文件 16 MiB。
+`kind=image` 但扩展名推不出 `image/*` 时**跳过并说出来**——写进去只是一个打不开的格子。
+
+### 六、界面侧：从 zip 解到暂存，再交路径
+
+`AttachmentStage.extract(zip, root, relative, seq)`：拼 `<root>/<relative>` 当 zip 条目名，
+解到 `staging/att/<序号>`。单独一份是因为它只碰 `File` 与 `ZipFile`——
+**能在 JVM 单测里直接跑**，而"路径拼错"的表现是"每张图都没搬"，
+看起来却像"这份包本来就没有附件"。
+
+逃逸挡两次：`relative` 在 Rust 侧挡过一遍，这里再挡一遍（每一段不许 `..`/`.`/空，
+解出来的文件必须仍在 `att` 之下）。两处都挡不是重复，是哪一处被改坏都还有另一处。
+
+### 验证
+
+- storage lib **89** 条（81 → 89，+8）。新增的八条：
+  `attachments_land_on_disk_and_on_the_right_message`、
+  `a_message_with_only_an_attachment_is_kept`、
+  `a_missing_source_file_is_reported_not_written`、
+  `mime_comes_from_the_extension_but_never_guesses`、
+  `attachment_file_names_cannot_escape_the_session_directory`、
+  `managed_uri_only_accepts_known_roots_without_dot_segments`、
+  `a_library_without_asset_tables_says_which_table_is_missing`、
+  `attachments_land_on_the_message_they_belong_to`
+- core **983**、ffi **80**；clippy `-D warnings` 干净、`cargo fmt` 干净
+- 本机 kotlinc 全量类型检查：除已知 9 条 `R` 之外零 error
+- `KelivoAttachmentStageTest` 5 条本机跑过；`..` 守卫做过**先红后绿**
+  （去掉守卫 → 那条红；放回去 → 绿）
+- **CI 第一次红在 `test (windows-latest)`**：断言里写死了 `/chat/attachments/`，
+  而 Windows 的分隔符是 `\`。改成按**路径分量**比（`components()`），
+  第二次 run 七 job 全绿。这是测试不可移植，不是代码错——但红得对，
+  因为它说明这条判据在别的平台上没被真正验过。
+- **未实测**：真包里的附件能不能导出来（V226）。单测那份库是按实测形状造的，
+  验的是"读得出来、挂得对、落得对"，不是"真包能读"。
