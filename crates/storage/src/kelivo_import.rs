@@ -140,6 +140,39 @@ pub struct PlanMessage {
     pub created_at: i64,
     pub text: String,
     pub reasoning: String,
+    /// 这条消息带的附件（D490）。**只给计划**：字节由 Kotlin 侧从 zip 里取，
+    /// 因为包是它解开的、路径也在它那边。
+    #[serde(default)]
+    pub attachments: Vec<PlanAttachment>,
+}
+
+/// 一条消息上的一个附件（D490）。
+///
+/// # 它是怎么来的
+///
+/// 它那边的结构是"资产库 + 消息引用"两张表：
+///
+/// ```text
+/// asset_rows(id, content_hash, path, byte_size, width, height, thumbnail_path, …)
+/// message_asset_rows(conversation_id, revision_id, asset_id, kind)   kind='image' / 'file'
+/// ```
+///
+/// `asset_rows.path` 是**它自己的 URI**，形如 `kelivo-file:///images/<名>`（受管根是
+/// `upload` / `images` / `avatars` / `fonts` / `drafts` / `generations`）。
+/// 备份包里同一份文件就在这个相对路径下，所以这一层只要把 URI 拆成
+/// `["images", "<名>"]` 就够了——**不拼宿主路径**，那是解包那一侧的事。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PlanAttachment {
+    /// `image` / `file`（它那边的 `kind`，认不出的一律当 `file`）。
+    pub kind: String,
+    /// URI 里的第一段（`images` / `upload` / …），已小写。
+    pub root: String,
+    /// URI 里的文件名（可能带子目录，用 `/` 连接）。
+    pub relative: String,
+    /// 它记的字节数。**只用于报告**，实际大小以包里的文件为准。
+    pub bytes: i64,
+    /// 显示名：URI 的文件名。文件附件用它当芯片上的名字。
+    pub name: String,
 }
 
 /// 读一份 Kelivo 的 SQLite 快照，产出一份计划。
@@ -205,9 +238,32 @@ pub fn plan(db: &Path) -> Result<KelivoPlan, StorageError> {
             }
         }
     }
-    out.skipped.push(
-        "会话里的图片与文件：包里是它自己的目录结构，这一版没搬（正文与思考照搬）".to_string(),
-    );
+    // 附件（D490）：两张表都在才会搬。缺一张就说清是缺哪张——
+    // "图片没导进来"和"这份库根本没有附件表"是两件事。
+    let has_assets = tables.iter().any(|name| name == "asset_rows");
+    let has_links = tables.iter().any(|name| name == "message_asset_rows");
+    if !has_assets || !has_links {
+        let missing = if !has_assets {
+            "asset_rows"
+        } else {
+            "message_asset_rows"
+        };
+        out.skipped.push(format!(
+            "会话里的图片与文件：这个库里没有 {missing}，一个都没导"
+        ));
+    }
+    // 认不出 URI 的那几条：数量单独说，别混进"没搬"里——
+    // 前者是"它存了个我们不认识的路径"，后者是"这一版不做"。
+    let orphan = out
+        .conversations
+        .iter()
+        .flat_map(|conversation| conversation.messages.iter())
+        .map(|message| message.attachments.len())
+        .sum::<usize>();
+    if has_assets && has_links && orphan == 0 {
+        out.skipped
+            .push("会话里的图片与文件：库里没有消息带附件（表在，但一条引用都没有）".to_string());
+    }
     out.skipped
         .push("群聊 / 主动消息 / 定时任务：这一版没有对应概念".to_string());
 
@@ -405,13 +461,20 @@ fn read_conversations(
     tables: &[String],
 ) -> Result<Vec<PlanConversation>, StorageError> {
     let has_parts = tables.iter().any(|name| name == "message_part_rows");
+    let assets = read_assets(conn, tables)?;
     // 一次把全部消息按会话 + 顺序读出来，再在内存里分组。
     // 逐会话查一遍是 N+1（这份备份 82 个会话），而消息表本身有
     // `(conversation_id, message_order)` 的唯一约束，扫一遍就够。
     let mut by_conv: std::collections::BTreeMap<String, Vec<PlanMessage>> = Default::default();
+    // 消息 id → 它在 `by_conv` 里的位置。附件按 `revision_id` 挂回来时要用它。
+    //
+    // **键用消息 id，不用 (会话, 角色, 时间)**：同一秒里连着两条同角色的消息
+    // （用户连发两句）会被并成一条，正文粘在一起、附件也挂到同一条上——
+    // 那不是"少了一点"，是内容变了。
+    let mut slots: std::collections::BTreeMap<String, (String, usize)> = Default::default();
     if has_parts {
         let sql = "
-            SELECT m.conversation_id, m.role, m.timestamp,
+            SELECT m.conversation_id, m.id, m.role, m.timestamp,
                    COALESCE(p.kind, ''), COALESCE(p.payload, '')
               FROM message_rows m
               LEFT JOIN message_part_rows p ON p.revision_id = m.id
@@ -421,28 +484,30 @@ fn read_conversations(
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, String>(3)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
                 row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
             ))
         })?;
-        // 同一条消息可能有多块（多个 part 行）：按 (conv, role, ts) 归并到同一个
+        // 同一条消息可能有多块（多个 part 行）：按消息 id 归并到同一个
         // `PlanMessage` 上。用"上一条的键"判断，而不是再查一次库。
-        let mut current: Option<(String, String, i64)> = None;
+        let mut current: Option<String> = None;
         for row in rows {
-            let (conv, role, micros, kind, payload) = row?;
+            let (conv, message_id, role, micros, kind, payload) = row?;
             let at = micros_to_ms(micros);
-            let key = (conv.clone(), role.clone(), at);
-            let is_new = current.as_ref() != Some(&key);
-            let list = by_conv.entry(conv).or_default();
+            let is_new = current.as_ref() != Some(&message_id);
+            let list = by_conv.entry(conv.clone()).or_default();
             if is_new {
                 list.push(PlanMessage {
                     role: role.clone(),
                     created_at: at,
                     text: String::new(),
                     reasoning: String::new(),
+                    attachments: assets.get(&message_id).cloned().unwrap_or_default(),
                 });
-                current = Some(key);
+                slots.insert(message_id.clone(), (conv, list.len() - 1));
+                current = Some(message_id);
             }
             let Some(last) = list.last_mut() else {
                 continue;
@@ -450,10 +515,52 @@ fn read_conversations(
             match kind.as_str() {
                 "text" => last.text.push_str(&payload),
                 "reasoning" => last.reasoning.push_str(&payload),
-                // `tool_call` / `image` / `file` / 诊断类：这一版不搬（正文与思考照搬）。
+                // `tool_call` / `image` / `file` / 诊断类：正文与思考照搬，
+                // 图片与文件走 `message_asset_rows`（见 `read_assets`）。
                 _ => {}
             }
         }
+    }
+    // 只有附件、没有正文块的消息：上面那个 LEFT JOIN 会给它一行 `kind=''`，
+    // 所以它已经在 `by_conv` 里了。这里再补一遍，是给"消息表有、part 表完全没有"
+    // 那种库用的——那种库里消息本身就是正文，只是没有分块。
+    for (message_id, list) in &assets {
+        if slots.contains_key(message_id) {
+            continue;
+        }
+        let Some(conv) = conn
+            .query_row(
+                "SELECT conversation_id FROM message_rows WHERE id = ?1",
+                [message_id],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+        else {
+            continue;
+        };
+        let role = conn
+            .query_row(
+                "SELECT role FROM message_rows WHERE id = ?1",
+                [message_id],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap_or_default();
+        let at = conn
+            .query_row(
+                "SELECT timestamp FROM message_rows WHERE id = ?1",
+                [message_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(micros_to_ms)
+            .unwrap_or(0);
+        let bucket = by_conv.entry(conv).or_default();
+        bucket.push(PlanMessage {
+            role,
+            created_at: at,
+            text: String::new(),
+            reasoning: String::new(),
+            attachments: list.clone(),
+        });
     }
 
     let mut stmt = conn.prepare(
@@ -497,6 +604,148 @@ fn micros_to_ms(value: i64) -> i64 {
         value
     } else {
         value / 1000
+    }
+}
+
+// ---------------------------------------------------------------- 附件
+
+/// 一条消息上的附件，键是它的消息 id（`message_asset_rows.revision_id`）。
+///
+/// # 为什么先单独读一遍
+///
+/// 消息表那一遍是 `LEFT JOIN message_part_rows`，一行一条 part。附件是另一张表
+/// （`message_asset_rows`），两边一对多，直接再 JOIN 一次会把消息行乘成
+/// parts × assets 条——正文会被重复拼好几遍。所以先把它读成一张
+/// `消息 id → 附件` 的表，等消息归并完再挂上去。
+///
+/// # 认不出来的时候
+///
+/// - 没有 `asset_rows` 或 `message_asset_rows`：整块跳过，报告里说一句"这一份没带附件表"。
+/// - `asset_rows.path` 不是 `kelivo-file:///…`：**跳过那一条**，不去猜宿主机路径。
+///   猜错会把一个不存在的文件当成附件写进库，而界面上会显示成"图片打不开"。
+/// - URI 的受管根不认识（不是 `upload` / `images` / …）：同样跳过。
+fn read_assets(
+    conn: &Connection,
+    tables: &[String],
+) -> Result<std::collections::BTreeMap<String, Vec<PlanAttachment>>, StorageError> {
+    let has_assets = tables.iter().any(|name| name == "asset_rows");
+    let has_links = tables.iter().any(|name| name == "message_asset_rows");
+    let mut out: std::collections::BTreeMap<String, Vec<PlanAttachment>> = Default::default();
+    if !has_assets || !has_links {
+        return Ok(out);
+    }
+    let sql = "
+        SELECT l.revision_id, l.kind, a.path, a.byte_size, a.content_hash
+          FROM message_asset_rows l
+          JOIN asset_rows a ON a.id = l.asset_id
+         ORDER BY l.revision_id, l.kind, a.path";
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, Option<String>>(4)?,
+        ))
+    })?;
+    for row in rows {
+        let (revision, kind, path, bytes, _hash) = row?;
+        let Some((root, relative)) = parse_managed_uri(&path) else {
+            continue;
+        };
+        let name = relative.rsplit('/').next().unwrap_or(&relative).to_string();
+        out.entry(revision).or_default().push(PlanAttachment {
+            kind: if kind == "image" { "image" } else { "file" }.to_string(),
+            root,
+            relative,
+            bytes,
+            name,
+        });
+    }
+    Ok(out)
+}
+
+/// 受管根。**与它那边 `KelivoFileUri._managedRoots` 同一份清单**：
+/// 认不出来的一律不当附件（见 [`parse_managed_uri`]）。
+const MANAGED_ROOTS: [&str; 6] = [
+    "upload",
+    "images",
+    "avatars",
+    "fonts",
+    "drafts",
+    "generations",
+];
+
+/// 把 `kelivo-file:///images/<名>` 拆成 `("images", "<名>")`。
+///
+/// 只认三种形状之外的一律返回 `None`：
+///
+/// - 前缀不是 `kelivo-file:///`（含 `kelivo-file://host/…` 那种带 authority 的）；
+/// - 段里有空段、`.`、`..`；
+/// - 第一段不在 [`MANAGED_ROOTS`] 里。
+///
+/// 这三条不是洁癖：`..` 能走出目录，而"第一段不认识"意味着它是别的什么 URI
+/// （`data:`、`http:` 混进来的），当成附件写进库只会得到一个打不开的格子。
+fn parse_managed_uri(uri: &str) -> Option<(String, String)> {
+    let head = "kelivo-file:///";
+    let rest = uri.strip_prefix(head)?;
+    if rest.is_empty() {
+        return None;
+    }
+    if rest.contains('?') || rest.contains('#') {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for raw in rest.split('/') {
+        if raw.is_empty() || raw == "." || raw == ".." {
+            return None;
+        }
+        let decoded = percent_decode(raw)?;
+        if decoded.is_empty() || decoded == "." || decoded == ".." {
+            return None;
+        }
+        if decoded.contains('/') || decoded.contains('\\') {
+            return None;
+        }
+        parts.push(decoded);
+    }
+    if parts.len() < 2 {
+        return None;
+    }
+    let root = parts[0].to_ascii_lowercase();
+    if !MANAGED_ROOTS.contains(&root.as_str()) {
+        return None;
+    }
+    Some((root, parts[1..].join("/")))
+}
+
+/// 只解 `%XX`。**不做** `+` → 空格（那不是路径编码的一部分）。
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hi = *bytes.get(index + 1)?;
+            let lo = *bytes.get(index + 2)?;
+            let value = (hex(hi)? << 4) | hex(lo)?;
+            out.push(value);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
 }
 
@@ -559,6 +808,11 @@ mod tests {
                                             revision_id TEXT, ordinal INTEGER, kind TEXT, payload TEXT,
                                             created_at INTEGER, updated_at INTEGER);
             CREATE TABLE assistant_memory_rows (id TEXT PRIMARY KEY, assistant_id TEXT, payload TEXT);
+            CREATE TABLE asset_rows (id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, path TEXT,
+                                     byte_size INTEGER, width INTEGER, height INTEGER,
+                                     thumbnail_path TEXT, created_at INTEGER, last_referenced_at INTEGER,
+                                     extras_json TEXT);
+            CREATE TABLE message_asset_rows (conversation_id TEXT, revision_id TEXT, asset_id TEXT, kind TEXT);
             "#,
         )
         .expect("建表");
@@ -654,6 +908,36 @@ mod tests {
             [],
         )
         .expect("插记忆");
+
+        // 附件（D490）：m1 带一张图，m2 带一份文件。
+        //
+        // 路径是**它那边的 URI**（`kelivo-file:///images/<名>`），不是宿主路径——
+        // 这一层只拆 URI，落盘是 Kotlin 那侧的事。
+        for (id, hash, path, size) in [
+            ("as1", "h1", "kelivo-file:///images/abc123.png", 2048_i64),
+            (
+                "as2",
+                "h2",
+                "kelivo-file:///upload/%E6%8A%A5%E5%91%8A.md",
+                512_i64,
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO asset_rows VALUES (?1, ?2, ?3, ?4, NULL, NULL, NULL, 0, 0, '{}')",
+                rusqlite::params![id, hash, path, size],
+            )
+            .expect("插资产");
+        }
+        conn.execute(
+            "INSERT INTO message_asset_rows VALUES ('c1', 'm1', 'as1', 'image')",
+            [],
+        )
+        .expect("插图片引用");
+        conn.execute(
+            "INSERT INTO message_asset_rows VALUES ('c1', 'm2', 'as2', 'file')",
+            [],
+        )
+        .expect("插文件引用");
     }
 
     #[test]
@@ -745,7 +1029,92 @@ mod tests {
         let plan = plan(&db).expect("读");
         let all = plan.skipped.join("\n");
         assert!(all.contains("助手记忆"), "{all}");
-        assert!(all.contains("图片与文件"), "{all}");
+    }
+
+    /// 附件（D490）：两张表都在时，图与文件各自挂到**它原来那条消息**上。
+    ///
+    /// 判据是"挂在哪一条"，不是"挂上了几条"：挂到隔壁那条上，界面上看着也像
+    /// 导进来了，但打开会话会发现图在别人说的话下面。
+    #[test]
+    fn attachments_land_on_the_message_they_belong_to() {
+        let db = tmp("att.db");
+        seed(&db);
+        let plan = plan(&db).expect("读");
+        let messages = &plan.conversations[0].messages;
+        assert_eq!(messages.len(), 2);
+
+        // m1 是用户那句"你好"，带一张图。
+        assert_eq!(messages[0].role, "user");
+        assert_eq!(messages[0].attachments.len(), 1, "{:?}", messages[0]);
+        let image = &messages[0].attachments[0];
+        assert_eq!(image.kind, "image");
+        assert_eq!(image.root, "images");
+        assert_eq!(image.relative, "abc123.png");
+        assert_eq!(image.name, "abc123.png");
+        assert_eq!(image.bytes, 2048);
+
+        // m2 是助手那句，带一份文件；文件名是**解码后**的（URI 里是 %E6%8A%A5…）。
+        assert_eq!(messages[1].role, "assistant");
+        assert_eq!(messages[1].attachments.len(), 1, "{:?}", messages[1]);
+        let file = &messages[1].attachments[0];
+        assert_eq!(file.kind, "file");
+        assert_eq!(file.root, "upload");
+        assert_eq!(file.name, "报告.md");
+        assert_eq!(file.relative, "报告.md");
+    }
+
+    /// 没有附件表时，报告里要说清是**缺哪一张表**，不能混进"这一版不做"。
+    #[test]
+    fn a_library_without_asset_tables_says_which_table_is_missing() {
+        let db = tmp("noasset.db");
+        seed(&db);
+        {
+            let conn = Connection::open(&db).expect("开");
+            conn.execute_batch("DROP TABLE message_asset_rows; DROP TABLE asset_rows;")
+                .expect("删表");
+        }
+        let plan = plan(&db).expect("读");
+        let all = plan.skipped.join("\n");
+        assert!(all.contains("asset_rows"), "{all}");
+    }
+
+    /// `kelivo-file:///` 只认受管根，且不许 `..` 走出去。
+    ///
+    /// 这几条不是洁癖：认错了会把一个不存在的路径写进库，界面上就是"图片打不开"，
+    /// 而"打不开"和"没导入"在用户眼里是两件事。
+    #[test]
+    fn managed_uri_only_accepts_known_roots_without_dot_segments() {
+        assert_eq!(
+            parse_managed_uri("kelivo-file:///images/a.png"),
+            Some(("images".to_string(), "a.png".to_string()))
+        );
+        assert_eq!(
+            parse_managed_uri("kelivo-file:///Images/A.PNG"),
+            Some(("images".to_string(), "A.PNG".to_string()))
+        );
+        assert_eq!(
+            parse_managed_uri("kelivo-file:///upload/%E6%8A%A5%E5%91%8A.md"),
+            Some(("upload".to_string(), "报告.md".to_string()))
+        );
+
+        for bad in [
+            "",
+            "kelivo-file:///",
+            "kelivo-file:///images",
+            "kelivo-file://host/images/a.png",
+            "kelivo-file:/images/a.png",
+            "https://example.com/a.png",
+            "data:image/png;base64,AAAA",
+            "kelivo-file:///images/../etc/passwd",
+            "kelivo-file:///images/./a.png",
+            "kelivo-file:///images//a.png",
+            "kelivo-file:///nope/a.png",
+            "kelivo-file:///images/a.png?x=1",
+            "kelivo-file:///images/a.png#frag",
+            "kelivo-file:///images/%2E%2E/x",
+        ] {
+            assert_eq!(parse_managed_uri(bad), None, "应当拒绝：{bad:?}");
+        }
     }
 
     #[test]

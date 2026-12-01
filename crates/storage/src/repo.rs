@@ -106,6 +106,20 @@ fn chat_relative(root: &std::path::Path, full: &std::path::Path) -> Option<Strin
     }
 }
 
+/// 会话私有目录的纯函数版（D490）：`<库目录>/sessions/<会话>/chat/`。
+///
+/// 与 [`Storage::chat_dir`] 是**同一个落点**：导入附件那条路已经在一个事务里、
+/// 手上没有 `&mut Storage`，但落点必须跟"用户自己发的文件"一致，否则
+/// 文件页与存储页都翻不到它。
+pub(crate) fn chat_dir_at(root: &std::path::Path, session: SessionId) -> std::path::PathBuf {
+    session_dir_at(root, session).join("chat")
+}
+
+/// `<库目录>/sessions/<会话>/`。
+pub(crate) fn session_dir_at(root: &std::path::Path, session: SessionId) -> std::path::PathBuf {
+    root.join("sessions").join(session.to_string())
+}
+
 /// 图片扩展名：只用于文件名，读的时候不靠它判断类型（类型看 `mime` 列）。
 ///
 /// 认不出的 `image/*` 用子类型本身（`image/avif` → `avif`），不再一律落成 `.bin`：
@@ -849,7 +863,19 @@ impl Storage {
     /// 与库同级是刻意的：备份/导出只要带上库和这个目录就齐了；
     /// 会话删掉时整目录一起删（见 `delete_conversation`）。
     pub fn attachment_dir(&self, session: SessionId) -> std::path::PathBuf {
-        self.session_dir(session).join("images")
+        Self::attachment_dir_at(&self.data_root(), session)
+    }
+
+    /// 会话私有目录的**纯函数版**（D490）：`<库目录>/sessions/<会话>/images/`。
+    ///
+    /// 抽出来是为了让"已经在一个事务里、但手上没有 `&mut Storage`"的调用点
+    /// （导入附件那条路）算出**同一个**落点。两处各拼一遍路径，迟早一处漏改，
+    /// 而那种错表现为"图导进来了、图片页里没有"。
+    pub(crate) fn attachment_dir_at(
+        root: &std::path::Path,
+        session: SessionId,
+    ) -> std::path::PathBuf {
+        session_dir_at(root, session).join("images")
     }
 
     /// 会话自己的 `/chat`（D337）：用户发来的文件落 `attachments/` 那一层（D423），
@@ -857,7 +883,7 @@ impl Storage {
     ///
     /// 与 `images` 同级，删会话时整目录一起删。
     pub fn chat_dir(&self, session: SessionId) -> std::path::PathBuf {
-        self.session_dir(session).join("chat")
+        chat_dir_at(&self.data_root(), session)
     }
 
     /// 会话自己的暂存目录：`<库目录>/sessions/<会话 id>/tmp/`（D294）。
@@ -943,7 +969,7 @@ impl Storage {
         ))
     }
 
-    fn data_root(&self) -> std::path::PathBuf {
+    pub(crate) fn data_root(&self) -> std::path::PathBuf {
         self.path
             .parent()
             .map(|parent| parent.to_path_buf())

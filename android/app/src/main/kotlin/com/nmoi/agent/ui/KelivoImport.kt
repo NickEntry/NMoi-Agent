@@ -110,6 +110,22 @@ internal object KelivoImport {
         val createdAt: Long,
         val text: String,
         val reasoning: String,
+        val attachments: List<PlanAttachment> = emptyList(),
+    )
+
+    /**
+     * 一条消息上的一个附件（D490）。
+     *
+     * [root] 是它那边受管目录的名字（`images` / `upload` / …），[relative] 是那一层
+     * 之下的相对路径。包里同名条目就在 `zip` 的这个位置——**不拼宿主路径**，
+     * 拼法只有一处（[extractAttachment]）。
+     */
+    internal class PlanAttachment(
+        val kind: String,
+        val root: String,
+        val relative: String,
+        val bytes: Long,
+        val name: String,
     )
 
     /** 一次导入的落地结果。 */
@@ -121,6 +137,8 @@ internal object KelivoImport {
         val conversations: Int,
         val messages: Int,
         val pinned: Int,
+        /** 落进去的附件个数（D490）。 */
+        val attachments: Int,
         val skipped: List<String>,
         val warnings: List<String>,
     )
@@ -190,6 +208,28 @@ internal object KelivoImport {
         )
         if (!envelope.ok()) error("读不了这份库：${envelope.errorText()}")
         return Prepared(zip = zip, staging = staging, plan = decodePlan(envelope))
+    }
+
+    /** 一条消息上的附件。缺字段就跳过那一条，不猜。 */
+    private fun decodeAttachments(message: JSONObject): List<PlanAttachment> {
+        val array = message.optJSONArray("attachments") ?: return emptyList()
+        return buildList {
+            for (index in 0 until array.length()) {
+                val row = array.optJSONObject(index) ?: continue
+                val root = row.optString("root")
+                val relative = row.optString("relative")
+                if (root.isEmpty() || relative.isEmpty()) continue
+                add(
+                    PlanAttachment(
+                        kind = row.optString("kind").ifEmpty { "file" },
+                        root = root,
+                        relative = relative,
+                        bytes = row.optLong("bytes", 0L),
+                        name = row.optString("name").ifEmpty { relative.substringAfterLast('/') },
+                    ),
+                )
+            }
+        }
     }
 
     private fun decodePlan(root: JSONObject): Plan {
@@ -310,6 +350,7 @@ internal object KelivoImport {
                                 createdAt = message.optLong("created_at", 0L),
                                 text = message.optString("text"),
                                 reasoning = message.optString("reasoning"),
+                                attachments = decodeAttachments(message),
                             ),
                         )
                     }
@@ -518,6 +559,7 @@ internal object KelivoImport {
         var conversationsWritten = 0
         var messagesWritten = 0
         var pinnedWritten = 0
+        var attachmentsWritten = 0
         if (plan.conversations.isNotEmpty()) {
             val fallbackAssistant = assistantIds.values.firstOrNull()
                 ?: runBlockingIoValue {
@@ -526,16 +568,57 @@ internal object KelivoImport {
                 }
                 ?: AssistantRepository.DEFAULT_ID
             val batch = JSONArray()
+            // 附件要**先解到暂存目录**再把路径交给原生层（D490）：
+            // 原生层只认宿主路径，zip 里的条目名它看不到。
+            //
+            // 解到哪：`staging/att/<序号>`，序号是全局递增的，与条目名无关——
+            // 它那边一个 asset 可以被多条消息引用，同名条目重复解一次是浪费，
+            // 但**按消息解**能让"这一条没解出来"只影响这一条。
+            val attachmentRoot = File(prepared.staging, "att").apply { mkdirs() }
+            var attachmentSeq = 0
             for (conversation in plan.conversations) {
                 val messages = JSONArray()
                 for (message in conversation.messages) {
-                    if (message.text.isBlank() && message.reasoning.isBlank()) continue
+                    // 三样都空才算空消息：只带附件、不带字的那条（很常见）
+                    // 如果在这里被跳过，图就没有地方挂了。
+                    if (
+                        message.text.isBlank() &&
+                        message.reasoning.isBlank() &&
+                        message.attachments.isEmpty()
+                    ) {
+                        continue
+                    }
+                    val attached = JSONArray()
+                    for (attachment in message.attachments) {
+                        attachmentSeq += 1
+                        val host = AttachmentStage.extract(
+                            prepared.zip,
+                            attachmentRoot,
+                            attachment.root,
+                            attachment.relative,
+                            attachmentSeq,
+                        )
+                        if (host == null) {
+                            warnings.add(
+                                "附件「${attachment.name}」没搬：包里找不到 " +
+                                    "${attachment.root}/${attachment.relative}",
+                            )
+                            continue
+                        }
+                        attached.put(
+                            JSONObject()
+                                .put("kind", attachment.kind)
+                                .put("name", attachment.name)
+                                .put("source", host.absolutePath),
+                        )
+                    }
                     messages.put(
                         JSONObject()
                             .put("role", normalizeRole(message.role))
                             .put("text", message.text)
                             .put("reasoning", message.reasoning)
-                            .put("created_at", message.createdAt),
+                            .put("created_at", message.createdAt)
+                            .put("attachments", attached),
                     )
                 }
                 if (messages.length() == 0) continue
@@ -557,6 +640,17 @@ internal object KelivoImport {
                         onSuccess = { envelope ->
                             conversationsWritten = envelope.optInt("conversations", 0)
                             messagesWritten = envelope.optInt("messages", 0)
+                            attachmentsWritten = envelope.optInt("attachments", 0)
+                            // 原生层跳过的附件（缺文件、太大、格式认不出）也要报出来：
+                            // "图少了"和"图打不开"在用户眼里是两件事。
+                            val skippedAttachments = envelope.optJSONArray("skipped_attachments")
+                            if (skippedAttachments != null) {
+                                for (index in 0 until skippedAttachments.length()) {
+                                    skippedAttachments.optString(index, "")
+                                        .takeIf { it.isNotEmpty() }
+                                        ?.let { warnings.add("附件没搬：$it") }
+                                }
+                            }
                             // 置顶不在 `conversations` 表里，是 settings 里那份文档。
                             // 拿回来跟已有的合并，一次写入。
                             val pinned = buildList {
@@ -595,6 +689,7 @@ internal object KelivoImport {
             conversations = conversationsWritten,
             messages = messagesWritten,
             pinned = pinnedWritten,
+            attachments = attachmentsWritten,
             skipped = plan.skipped,
             warnings = warnings,
         )
@@ -681,7 +776,10 @@ internal object KelivoImport {
         if (done.assistants > 0) parts.add("${done.assistants} 个助手")
         if (done.books > 0) parts.add("${done.books} 册世界书（${done.entries} 条）")
         if (done.conversations > 0) {
-            parts.add("${done.conversations} 个会话（${done.messages} 条消息）")
+            parts.add(
+                "${done.conversations} 个会话（${done.messages} 条消息" +
+                    if (done.attachments > 0) "、${done.attachments} 个附件）" else "）",
+            )
         }
         val head = if (parts.isEmpty()) "什么都没导进来" else "已导入：" + parts.joinToString("、")
         return if (done.warnings.isEmpty()) {

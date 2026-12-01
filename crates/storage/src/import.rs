@@ -63,6 +63,35 @@ pub struct ImportMessage {
     /// 毫秒。0 或负数 = 用会话的创建时间。
     #[serde(default)]
     pub created_at: i64,
+    /// 这条消息带的附件（D490）。
+    #[serde(default)]
+    pub attachments: Vec<ImportAttachment>,
+}
+
+/// 一个附件要落的东西（D490）。
+///
+/// # 为什么字节在这一层
+///
+/// 附件必须挂在**刚建出来的那条消息**上，而消息 id 是这个函数算的
+/// （`MessageId::new(session, seq)`）——调用方拿到结果时，会话 id 只回传了置顶那几个，
+/// 消息 id 一个都没有。让 Kotlin 侧"先导入、再回头补附件"等于要它把 id 反推一遍，
+/// 而反推错了就是"图挂到隔壁那条消息下面"。
+///
+/// 所以字节跟着这一批一起进来，在同一个事务里落盘、同一批写库：
+/// 要么图和消息一起进来，要么一起不进来。
+#[derive(Debug, Clone, Deserialize)]
+pub struct ImportAttachment {
+    /// `image` / `file`。
+    #[serde(default)]
+    pub kind: String,
+    /// 显示名（文件附件芯片上那个名字；图片可以是空）。
+    #[serde(default)]
+    pub name: String,
+    /// MIME。空 = 按扩展名推一个。
+    #[serde(default)]
+    pub mime: String,
+    /// **文件已经在宿主上的位置**。调用方负责把包里的那一条解到这个路径。
+    pub source: String,
 }
 
 /// 写进去了多少。
@@ -70,12 +99,200 @@ pub struct ImportMessage {
 pub struct ImportReport {
     pub conversations: usize,
     pub messages: usize,
+    /// 落进去的附件个数（D490）。
+    pub attachments: usize,
+    /// 没落进去的附件，一条一句（缺文件、太大、类型不对）。**必须回传给界面**：
+    /// "图少了"和"图打不开"在用户眼里是两件事，而这一栏是唯一能区分它们的地方。
+    pub skipped_attachments: Vec<String>,
     /// 要置顶的那几个会话 id。
     ///
     /// 置顶不在 `conversations` 表里，而在 `settings(conversation, pinned)` 那份文档
     /// （`ConversationRepository.pinned` / `setPinned`）。这一层不碰 settings，
     /// 所以把 id 交回去，由调用方与已有那份合并后一次写入。
     pub pinned: Vec<String>,
+}
+
+/// 把一个附件落到会话目录 + 写进 `attachments` 表（D490）。
+///
+/// # 落点跟"用户自己发的那张图"完全一致
+///
+/// - 图片 → `sessions/<会话>/images/<附件 id>.<扩展名>`（`put_attachment` 的落点）；
+/// - 文件 → `sessions/<会话>/chat/attachments/<附件 id 后 8 位>-<原名>`（`put_file_attachment` 的落点）。
+///
+/// 不另开一条路，是因为界面上这两类东西分别归"图片"页与"文件"页，
+/// 而那两个页面认的是这两个目录（还有 `kind` 列）。落错地方 = 导进来了但翻不到。
+///
+/// # 为什么手写 INSERT 而不复用 `put_attachment`
+///
+/// 那两个方法是 `&mut self` 上的（它们自己开事务），而这里已经在一个事务里了。
+/// 再开一层会拿到另一个连接上的写锁——SQLite 在同一个库里等自己，直接卡死。
+fn place_attachment(
+    tx: &rusqlite::Transaction<'_>,
+    root: &std::path::Path,
+    session: SessionId,
+    message: &MessageId,
+    attachment: &ImportAttachment,
+) -> Result<(), String> {
+    let source = std::path::Path::new(&attachment.source);
+    let meta = std::fs::metadata(source).map_err(|error| format!("找不到文件（{error}）"))?;
+    if !meta.is_file() {
+        return Err("不是普通文件".to_string());
+    }
+    let size = meta.len() as usize;
+    if size == 0 {
+        return Err("文件是空的".to_string());
+    }
+    // 显示名：优先用它给的；没给就用源文件名。
+    //
+    // **MIME 也从这里推**，不从 `attachment.name` 单独推：图片那一条的名字常常是空的
+    // （URI 里那个文件名不是"用户起的名字"），拿空串去推只会得到
+    // `application/octet-stream`，于是图被落成 `.bin`——界面上看着像坏文件。
+    let raw_name = if attachment.name.trim().is_empty() {
+        source
+            .file_name()
+            .map(|raw| raw.to_string_lossy().to_string())
+            .unwrap_or_default()
+    } else {
+        attachment.name.clone()
+    };
+    let mime = if attachment.mime.trim().is_empty() {
+        guess_mime(&raw_name)
+    } else {
+        attachment.mime.trim().to_string()
+    };
+    let is_image = attachment.kind == "image" || mime.starts_with("image/");
+    // 它说是图片，但扩展名推不出 `image/*`：**跳过并说出来**。
+    // 写进去只是一个打不开的格子，而"打不开"和"没导入"在界面上是两件事。
+    if attachment.kind == "image" && !mime.starts_with("image/") {
+        return Err(format!("认不出图片格式（{raw_name}）"));
+    }
+    // 上限跟用户自己发的那一条一致：图片 8 MiB、文件 16 MiB。**超了就跳过并说出来**，
+    // 不静默写一个界面上打不开的格子。
+    if is_image && size > crate::repo::MAX_ATTACHMENT_BYTES {
+        return Err(format!("图片 {size} 字节，超过上限"));
+    }
+    if !is_image && size > crate::repo::MAX_FILE_BYTES {
+        return Err(format!("文件 {size} 字节，超过上限"));
+    }
+    let bytes = std::fs::read(source).map_err(|error| format!("读不出来（{error}）"))?;
+
+    let id = uuid::Uuid::now_v7().to_string();
+    let (file, name, kind, mime) = if is_image {
+        let dir = Storage::attachment_dir_at(root, session);
+        std::fs::create_dir_all(&dir).map_err(|error| format!("建目录失败（{error}）"))?;
+        let file = dir.join(format!("{id}.{}", extension_for_mime(&mime)));
+        // 图片的 `name` 留空：界面上那块图不显示文件名，`files_for` 也不列它。
+        (file, String::new(), "image", mime)
+    } else {
+        let dir = crate::repo::chat_dir_at(root, session).join("attachments");
+        std::fs::create_dir_all(&dir).map_err(|error| format!("建目录失败（{error}）"))?;
+        let short = &id[id.len().saturating_sub(8)..];
+        let name = safe_name(&raw_name);
+        (dir.join(format!("{short}-{name}")), name, "file", mime)
+    };
+    std::fs::write(&file, &bytes).map_err(|error| format!("写不进去（{error}）"))?;
+    let path = file.to_string_lossy().to_string();
+    let inserted = tx.execute(
+        "INSERT INTO attachments(id, conv_id, message_id, name, mime, bytes, path, size, created_at, kind)
+         VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9)",
+        rusqlite::params![
+            id,
+            session.to_string(),
+            message.to_string(),
+            name,
+            mime,
+            path,
+            bytes.len() as i64,
+            crate::validate::now_ms(),
+            kind,
+        ],
+    );
+    if let Err(error) = inserted {
+        // 库里没写进去就把盘上那份删掉：留一个没人认领的文件，下次备份会把它带上，
+        // 而界面上永远指不出来它是什么（铁律 ②）。
+        let _ = std::fs::remove_file(&file);
+        return Err(format!("写库失败（{error}）"));
+    }
+    Ok(())
+}
+
+/// 扩展名 → MIME。**只覆盖备份包里会出现的那些**：认不出就给
+/// `application/octet-stream`，不假装知道。
+fn guess_mime(name: &str) -> String {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        "bmp" => "image/bmp",
+        "avif" => "image/avif",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "txt" | "md" | "log" => "text/plain",
+        "json" => "application/json",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "zip" => "application/zip",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        _ => "application/octet-stream",
+    }
+    .to_string()
+}
+
+/// 图片落盘用的扩展名（与 `repo::extension_for` 同一套判断，只是那一份是私有的）。
+fn extension_for_mime(mime: &str) -> String {
+    match mime {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/heic" => "heic",
+        "image/heif" => "heif",
+        "image/bmp" => "bmp",
+        _ => {
+            let sub = mime.strip_prefix("image/").unwrap_or("");
+            let clean: String = sub
+                .chars()
+                .filter(|ch| ch.is_ascii_alphanumeric())
+                .take(8)
+                .collect();
+            if clean.is_empty() {
+                "bin"
+            } else {
+                return clean;
+            }
+        }
+    }
+    .to_string()
+}
+
+/// 文件附件的落盘名（与 `repo::sanitize_file_name` 同一套规则）。
+///
+/// 名字从别的 App 的包里来，**不能假设它干净**：`../../evil` 会把字节写到会话目录之外。
+fn safe_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
+    let mut out = String::with_capacity(base.len().min(120));
+    for ch in base.chars() {
+        if out.chars().count() >= 120 {
+            break;
+        }
+        let keep =
+            !ch.is_control() && !matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
+        out.push(if keep { ch } else { '_' });
+    }
+    let trimmed = out.trim_matches('.').trim();
+    if trimmed.is_empty() {
+        "file".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// 一批会话 + 它们的消息，一次提交。
@@ -90,6 +307,9 @@ pub fn import_conversations(
     }
     let now = crate::validate::now_ms();
     let device = storage.device_id().to_string();
+    // 附件落点要用的根目录（`<库目录>`）。**在借用 conn 之前取出来**：
+    // `storage.conn.transaction()` 是可变借用，之后就不能再读 `storage` 了。
+    let data_root = storage.data_root();
 
     let tx = storage.conn.transaction()?;
     let mut report = ImportReport::default();
@@ -130,9 +350,32 @@ pub fn import_conversations(
         let mut seq: u64 = 0;
         let mut written = 0usize;
         for message in &conversation.messages {
-            if message.text.is_empty() && message.reasoning.is_empty() {
+            // 正文、思考、附件三样都没有才是空消息。**只看前两样会丢图**：
+            // 只带一张图、不带字的那条消息（很常见）会被整条跳过，
+            // 于是图连挂的地方都没有，而报告里只有一句"附件 0 个"。
+            if message.text.is_empty()
+                && message.reasoning.is_empty()
+                && message.attachments.is_empty()
+            {
                 continue;
             }
+            // 只有附件、没有字：正文补一句占位。
+            //
+            // 这与界面发消息那条路**同一套口径**（`ChatScreen` 里"只有图/文件没有字"
+            // 补「（图片）」/「（文件）」）：`Message::validate` 拒空消息，
+            // 而这句话是**这条消息的正文**，界面上看得见，不是藏在别处的元数据。
+            let text = if message.text.is_empty()
+                && message.reasoning.is_empty()
+                && !message.attachments.is_empty()
+            {
+                if message.attachments.iter().any(|row| row.kind == "image") {
+                    "（图片）".to_string()
+                } else {
+                    "（文件）".to_string()
+                }
+            } else {
+                message.text.clone()
+            };
             seq += 1;
             let role = parse_role(&message.role);
             let at = if message.created_at > 0 {
@@ -142,11 +385,11 @@ pub fn import_conversations(
             };
             let id = MessageId::new(session, seq);
             let mut built = Message::text(
-                id,
+                id.clone(),
                 role,
                 SourceTag::History,
-                message.text.clone(),
-                estimate_tokens(&message.text),
+                text.clone(),
+                estimate_tokens(&text),
                 at,
                 LogicalClock::new(seq),
             );
@@ -160,6 +403,17 @@ pub fn import_conversations(
             // 还要把整条读回来比对——导入时那是纯开销（内容是我们自己造的）。
             insert_unit_rows(&tx, session, &unit)?;
             written += 1;
+            // 附件跟着消息走（D490）：**同一个事务**里落盘 + 写库。
+            // 单独一步会把"消息进来了、图没进来"变成一种可能的状态，而那种状态
+            // 在界面上看不出是导入失败，只看到一张打不开的图。
+            for attachment in &message.attachments {
+                match place_attachment(&tx, &data_root, session, &id, attachment) {
+                    Ok(()) => report.attachments += 1,
+                    Err(reason) => report
+                        .skipped_attachments
+                        .push(format!("{}：{reason}", attachment.name)),
+                }
+            }
         }
         report.conversations += 1;
         report.messages += written;
@@ -207,6 +461,7 @@ mod tests {
                     text: text.to_string(),
                     reasoning: reasoning.to_string(),
                     created_at: 0,
+                    attachments: Vec::new(),
                 })
                 .collect(),
         }
@@ -302,11 +557,188 @@ mod tests {
         assert_eq!(sessions, 0);
     }
 
+    /// 附件（D490）：图落到 `images/`、文件落到 `chat/attachments/`，
+    /// 而且**挂在它原来那条消息**上。
+    ///
+    /// 这三条一起验，是因为它们各自都能"看起来成功"：落错目录时库里有行、
+    /// 界面上翻不到；挂错消息时图片页里能看见、打开会话发现在别人说的话下面。
+    #[test]
+    fn attachments_land_on_disk_and_on_the_right_message() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let path = dir.path().join("nmoi.db");
+        let mut storage = match Storage::open(path.clone()).expect("开库") {
+            OpenOutcome::Ready(storage) => storage,
+            OpenOutcome::Blocked(_) => panic!("新库不该被拦"),
+        };
+        // 源文件放在库外面（跟"从 zip 解到 cache 再搬进来"同一个形状）。
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(&src).expect("建源目录");
+        let image = src.join("a.png");
+        std::fs::write(&image, b"\x89PNG\r\n\x1a\n-fake").expect("写图");
+        let file = src.join("报告.md");
+        std::fs::write(&file, "# 标题").expect("写文件");
+
+        let mut batch = conversation(
+            "带附件的会话",
+            &[("user", "看这张图", ""), ("assistant", "还有这份文件", "")],
+        );
+        batch.messages[0].attachments = vec![ImportAttachment {
+            kind: "image".to_string(),
+            name: String::new(),
+            mime: String::new(),
+            source: image.to_string_lossy().to_string(),
+        }];
+        batch.messages[1].attachments = vec![ImportAttachment {
+            kind: "file".to_string(),
+            name: "报告.md".to_string(),
+            mime: "text/markdown".to_string(),
+            source: file.to_string_lossy().to_string(),
+        }];
+        let report = import_conversations(&mut storage, &[batch]).expect("导入");
+        assert_eq!(report.attachments, 2, "{:?}", report.skipped_attachments);
+        assert!(report.skipped_attachments.is_empty());
+
+        // 落点：图片在 `sessions/<会话>/images/`，文件在 `sessions/<会话>/chat/attachments/`。
+        let mut stmt = storage
+            .conn
+            .prepare("SELECT message_id, kind, path, name, size FROM attachments ORDER BY kind")
+            .expect("准备");
+        let rows: Vec<(String, String, String, Option<String>, i64)> = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .expect("查")
+            .collect::<Result<_, _>>()
+            .expect("收");
+        assert_eq!(rows.len(), 2);
+
+        // 排序是 file 在前（'file' < 'image'），所以先看文件那条。
+        let (file_message, file_kind, file_path, file_name, _) = &rows[0];
+        assert_eq!(file_kind, "file");
+        assert_eq!(file_name.as_deref(), Some("报告.md"));
+        assert!(
+            file_path.contains("/chat/attachments/") && file_path.ends_with("-报告.md"),
+            "{file_path}"
+        );
+        assert!(std::path::Path::new(file_path).is_file(), "{file_path}");
+
+        let (image_message, image_kind, image_path, _, image_size) = &rows[1];
+        assert_eq!(image_kind, "image");
+        assert!(image_path.contains("/images/"), "{image_path}");
+        assert!(image_path.ends_with(".png"), "{image_path}");
+        assert!(std::path::Path::new(image_path).is_file(), "{image_path}");
+        // 8 字节的 PNG 头 + `-fake` 5 字节。
+        assert_eq!(*image_size, 13);
+
+        // 两条附件挂在**不同**的消息上（挂错那条时这里会相等）。
+        assert_ne!(file_message, image_message);
+    }
+
+    /// 只带附件、没有正文的消息也要进来（D490）。
+    ///
+    /// 判据是"图在不在、挂在哪条消息上"，不是"消息数对不对"：这种消息很常见
+    /// （用户只发一张图），整条跳过的话图连挂的地方都没有。
+    #[test]
+    fn a_message_with_only_an_attachment_is_kept() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let path = dir.path().join("nmoi.db");
+        let mut storage = match Storage::open(path.clone()).expect("开库") {
+            OpenOutcome::Ready(storage) => storage,
+            OpenOutcome::Blocked(_) => panic!("新库不该被拦"),
+        };
+        let image = dir.path().join("only.png");
+        std::fs::write(&image, b"\x89PNG\r\n\x1a\n").expect("写图");
+        let mut batch = conversation("只带图", &[("user", "", "")]);
+        batch.messages[0].attachments = vec![ImportAttachment {
+            kind: "image".to_string(),
+            name: String::new(),
+            mime: String::new(),
+            source: image.to_string_lossy().to_string(),
+        }];
+        let report = import_conversations(&mut storage, &[batch]).expect("导入");
+        assert_eq!(report.messages, 1, "只带图的那条也要算一条消息");
+        assert_eq!(report.attachments, 1);
+        let messages: i64 = storage
+            .conn
+            .query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))
+            .expect("数消息");
+        assert_eq!(messages, 1);
+        // 正文补了占位句，与界面发消息那条路同一套口径（`ChatScreen` 的「（图片）」）。
+        // 判据是**看得见**：这句话是那条消息的正文，不是藏在别处的元数据。
+        let body: String = storage
+            .conn
+            .query_row(
+                "SELECT body FROM message_parts WHERE kind = 'text'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("读正文");
+        assert!(body.contains("（图片）"), "{body}");
+    }
+
+    /// 源文件不在了：跳过并**说出是哪一条**，不要静默写一个打不开的格子。
+    #[test]
+    fn a_missing_source_file_is_reported_not_written() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let path = dir.path().join("nmoi.db");
+        let mut storage = match Storage::open(path.clone()).expect("开库") {
+            OpenOutcome::Ready(storage) => storage,
+            OpenOutcome::Blocked(_) => panic!("新库不该被拦"),
+        };
+        let mut batch = conversation("缺文件", &[("user", "看图", "")]);
+        batch.messages[0].attachments = vec![ImportAttachment {
+            kind: "image".to_string(),
+            name: "没了.png".to_string(),
+            mime: "image/png".to_string(),
+            source: dir.path().join("nope.png").to_string_lossy().to_string(),
+        }];
+        let report = import_conversations(&mut storage, &[batch]).expect("导入");
+        assert_eq!(report.attachments, 0);
+        assert_eq!(report.skipped_attachments.len(), 1);
+        assert!(
+            report.skipped_attachments[0].contains("没了.png"),
+            "{:?}",
+            report.skipped_attachments
+        );
+        let rows: i64 = storage
+            .conn
+            .query_row("SELECT COUNT(*) FROM attachments", [], |row| row.get(0))
+            .expect("数");
+        assert_eq!(rows, 0);
+    }
+
+    /// 扩展名 → MIME 只认表里那些，认不出就 `application/octet-stream`（不假装知道）。
+    #[test]
+    fn mime_comes_from_the_extension_but_never_guesses() {
+        assert_eq!(guess_mime("a.PNG"), "image/png");
+        assert_eq!(guess_mime("报告.md"), "text/plain");
+        assert_eq!(guess_mime("x.weird"), "application/octet-stream");
+        assert_eq!(guess_mime("noext"), "application/octet-stream");
+        // 名字里带路径也只看最后一段。
+        assert_eq!(guess_mime("a/b/c.jpg"), "image/jpeg");
+    }
+
+    /// 落盘名不许带路径分隔符（`../../evil` 会把字节写到会话目录之外）。
+    #[test]
+    fn attachment_file_names_cannot_escape_the_session_directory() {
+        assert_eq!(safe_name("../../evil.md"), "evil.md");
+        assert_eq!(safe_name("a/b.md"), "b.md");
+        assert_eq!(safe_name(".."), "file");
+        assert_eq!(safe_name(""), "file");
+        assert!(!safe_name("a:b?c*.md").contains(':'));
+    }
+
     #[test]
     fn opening_a_real_database_and_importing_keeps_it_valid() {
         let path = std::env::temp_dir().join(format!("nmoi-import-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let mut storage = match Storage::open(&path).expect("开库") {
+        let mut storage = match Storage::open(path.clone()).expect("开库") {
             OpenOutcome::Ready(storage) => storage,
             OpenOutcome::Blocked(_) => panic!("新库不该被拦"),
         };
