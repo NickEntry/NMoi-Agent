@@ -72,16 +72,18 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      20,590,793
-sha256   bd5be7d54caa4d02092574103fbdfe91（前 32）
-commit   5810ca4（D485：去掉三处黑框里的小字）
-CI run   46635154957（七 job 全绿）
-JNI      98 个（未变）
+字节      20,605,289
+sha256   fe4ff38a9115b39e5dc9145dda803b50（前 32）
+commit   43b2c4f（D486–D489：容器终端 / 拖画布翻历史 / 括号粘贴 / 换库失败那句话）
+CI run   46675605488（七 job 全绿）
+JNI      99 个（+1：ptyContainerArgvJson）
 schema   v22（未变）
 四样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致
+          JNI 对账：Kotlin 声明的 99 个在 .so 里都有（脚本当场跑过）
 
-上一份      20,596,685 / c590538f12effee31bfc9e1a4a9a82d1 / fa85b24（run 46581128616，D484）
+上一份      20,590,793 / bd5be7d54caa4d02092574103fbdfe91 / 5810ca4（run 46635154957，D485）
+再上一份    20,596,685 / c590538f12effee31bfc9e1a4a9a82d1 / fa85b24（run 46581128616，D484）
 再上一份    20,559,805 / f93713713db0690317668d53fdc4444e / aedd9fd（run 46567331712，D482/D483）
 再上一份    20,528,621 / db6131f38fcdb024b121dec852ff5da5 / 01152bb（run 46478526431，D481）
 再上一份    20,472,281 / 482467e2fa0932ac3ab0449a13b7cf8f / 9f262c7（run 46454641573，D480）
