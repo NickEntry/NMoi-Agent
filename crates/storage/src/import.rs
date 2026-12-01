@@ -618,19 +618,33 @@ mod tests {
             .expect("收");
         assert_eq!(rows.len(), 2);
 
+        // 判据用**路径分量**比，不用字符串 `contains`：Windows 上的分隔符是 `\`，
+        // 写死 `/chat/attachments/` 在那里永远不成立，而那是测试不可移植，不是代码错。
+        let has_dirs = |path: &str, dirs: &[&str]| {
+            let parts: Vec<String> = std::path::Path::new(path)
+                .components()
+                .filter_map(|part| match part {
+                    std::path::Component::Normal(part) => Some(part.to_string_lossy().to_string()),
+                    _ => None,
+                })
+                .collect();
+            dirs.iter().all(|dir| parts.iter().any(|part| part == dir))
+        };
+
         // 排序是 file 在前（'file' < 'image'），所以先看文件那条。
         let (file_message, file_kind, file_path, file_name, _) = &rows[0];
         assert_eq!(file_kind, "file");
         assert_eq!(file_name.as_deref(), Some("报告.md"));
+        assert!(has_dirs(file_path, &["chat", "attachments"]), "{file_path}");
         assert!(
-            file_path.contains("/chat/attachments/") && file_path.ends_with("-报告.md"),
-            "{file_path}"
+            file_path.ends_with("-报告.md"),
+            "落盘名是 `<id 后 8 位>-<原名>`：{file_path}"
         );
         assert!(std::path::Path::new(file_path).is_file(), "{file_path}");
 
         let (image_message, image_kind, image_path, _, image_size) = &rows[1];
         assert_eq!(image_kind, "image");
-        assert!(image_path.contains("/images/"), "{image_path}");
+        assert!(has_dirs(image_path, &["images"]), "{image_path}");
         assert!(image_path.ends_with(".png"), "{image_path}");
         assert!(std::path::Path::new(image_path).is_file(), "{image_path}");
         // 8 字节的 PNG 头 + `-fake` 5 字节。
