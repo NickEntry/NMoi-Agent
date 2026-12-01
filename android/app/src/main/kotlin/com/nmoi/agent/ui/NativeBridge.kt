@@ -157,6 +157,17 @@ internal object NativeBridge {
     external fun storageKelivoPlanJson(spec: String): String
 
     /**
+     * 批量导入会话（D483）：一次开库、一个事务。
+     *
+     * `spec = {conversations:[{title, assistant_id, pinned, created_at, messages:[…]}]}`，
+     * 回 `{conversations, messages, pinned:[会话 id]}`。
+     *
+     * 为什么要单独一条：上一版是**每条消息开一次库**，本机一次约 530 ms。
+     * 82 个会话、1100 条消息就是一千多次开关库——那是"导入太慢"的全部原因。
+     */
+    external fun importConversationsJson(handle: Long, spec: String): String
+
+    /**
      * 合并导入（D479）：`{base?, src, dest}` → `MergeReport`。
      *
      * `base` 是现有库（合并模式给，完全覆盖给空）；`src` 是备份里的库；

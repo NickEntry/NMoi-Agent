@@ -219,33 +219,52 @@ internal object AssistantRepository {
                 .map { }
         }
 
+    /**
+     * 一次开库写完一批助手（D483）。
+     *
+     * 与 `ProviderRepository.saveMany` 同一个理由：`save` 每条都开一次库，
+     * 导入时那是十几、几十次开关库。返回成功写进去的那几个 id。
+     */
+    suspend fun saveMany(databasePath: String, entries: List<AssistantEntry>): Result<List<String>> =
+        withStorageHandle(databasePath) { handle ->
+            val written = mutableListOf<String>()
+            for (entry in entries) {
+                val put = NmoiFfi.settingsPut(handle, SettingsScope.Assistant, entry.id, encodeDoc(entry))
+                if (put.isSuccess) written.add(entry.id)
+            }
+            Result.success(written)
+        }
+
+    /** 把一份助手编成设置文档。`save` 与 `saveMany` 共用这一份形状。 */
+    fun encodeDoc(entry: AssistantEntry): JSONObject = JSONObject()
+        .put("name", entry.name.trim().ifEmpty { entry.id })
+        .put("provider_id", entry.providerId)
+        .put("model_id", entry.modelId)
+        .put("thinking", entry.thinking)
+        .put("speed", entry.speed)
+        .put(
+            "sub_agent",
+            JSONObject()
+                .put("enabled", entry.subAgent.enabled)
+                .put("id", entry.subAgent.callId.trim())
+                .put("description", entry.subAgent.description.trim())
+                .put("session", entry.subAgent.session)
+                // 指定模型（0.15x）：空串 = 没指定，读的时候按"用助手自己的"处理。
+                .put("provider_id", entry.subAgent.providerId.trim())
+                .put("model_id", entry.subAgent.modelId.trim()),
+        )
+        .put("stream", entry.stream)
+        .put("workspace_id", entry.workspaceId.ifBlank { WorkspaceRepository.DEFAULT_ID })
+        .put("lorebooks", org.json.JSONArray(entry.lorebooks))
+        .put("system", entry.system)
+        .also { row ->
+            entry.temperature?.let { row.put("temperature", it) }
+            entry.maxTokens?.let { row.put("max_tokens", it) }
+        }
+
     suspend fun save(databasePath: String, entry: AssistantEntry): Result<Unit> =
         withStorageHandle(databasePath) { handle ->
-            val doc = JSONObject()
-                .put("name", entry.name.trim().ifEmpty { entry.id })
-                .put("provider_id", entry.providerId)
-                .put("model_id", entry.modelId)
-                .put("thinking", entry.thinking)
-                .put("speed", entry.speed)
-                .put(
-                    "sub_agent",
-                    JSONObject()
-                        .put("enabled", entry.subAgent.enabled)
-                        .put("id", entry.subAgent.callId.trim())
-                        .put("description", entry.subAgent.description.trim())
-                        .put("session", entry.subAgent.session)
-                        // 指定模型（0.15x）：空串 = 没指定，读的时候按"用助手自己的"处理。
-                        .put("provider_id", entry.subAgent.providerId.trim())
-                        .put("model_id", entry.subAgent.modelId.trim()),
-                )
-                .put("stream", entry.stream)
-                .put("workspace_id", entry.workspaceId.ifBlank { WorkspaceRepository.DEFAULT_ID })
-                .put("lorebooks", org.json.JSONArray(entry.lorebooks))
-                .put("system", entry.system)
-                .also { row ->
-                    entry.temperature?.let { row.put("temperature", it) }
-                    entry.maxTokens?.let { row.put("max_tokens", it) }
-                }
+            val doc = encodeDoc(entry)
             NmoiFfi.settingsPut(handle, SettingsScope.Assistant, entry.id, doc)
                 .onSuccess {
                     NLog.i(
@@ -323,7 +342,9 @@ internal object AssistantRepository {
     /** 聊天页/助手页那个选择器要的：所有 (供应商, 模型) 组合，**只放聊天型**。 */
     suspend fun choices(databasePath: String): Result<List<Pair<ProviderEntry, ProviderModel>>> =
         ProviderRepository.list(databasePath).map { page ->
-            page.rows.flatMap { provider ->
+            // **关掉的供应商不进选择器**（D483）：关掉它就是为了让选模型那一屏短一点。
+            // 但它还在列表里、还能改、还能删——"不出现"只针对选择器。
+            page.rows.filter { it.enabled }.flatMap { provider ->
                 // 嵌入 / 图像模型出现在聊天页的选择器里，点下去只会得到一轮 400（D191）。
                 // 类型在模型页里填，供应商的模型列表上也写着它是什么型。
                 provider.models.filter { it.isChat }.map { model -> provider to model }
@@ -348,9 +369,10 @@ internal object AssistantRepository {
     /** 从供应商目录里推一份可跑的配置（不写库）。挑不着就原样返回，界面会提示"还没选模型"。 */
     private suspend fun derive(entry: AssistantEntry, databasePath: String): AssistantEntry {
         val page = ProviderRepository.list(databasePath).getOrNull() ?: return entry
-        val provider = page.activeId?.let { id -> page.rows.firstOrNull { it.id == id } }
-            ?: page.rows.firstOrNull { it.id == "default" }
-            ?: page.rows.singleOrNull()
+        val usable = page.rows.filter { it.enabled }
+        val provider = page.activeId?.let { id -> usable.firstOrNull { it.id == id } }
+            ?: usable.firstOrNull { it.id == "default" }
+            ?: usable.singleOrNull()
             ?: return entry
         val model = provider.models.firstOrNull { it.isChat } ?: return entry
         return entry.copy(

@@ -1984,6 +1984,42 @@ pub extern "C" fn nmoi_storage_kelivo_plan_json(spec: *const c_char) -> *mut c_c
     })
 }
 
+/// 批量导入会话（D483）：`{conversations:[{title, assistant_id, pinned, created_at, messages:[…]}]}`
+///
+/// **一次开库、一个事务、一次写完**。上一版是"每条消息开一次库"，一次开库本机
+/// 量到 530 ms 上下——82 个会话、1100 条消息就是一千多次开关库。这一条把它压成一次。
+///
+/// 一个事务还有一个副作用是对的：要么全进来，要么一条都没进来。
+///
+/// 出参：`{conversations, messages, pinned:[会话 id]}`。置顶不在 `conversations` 表里
+/// （那是 `settings(conversation, pinned)` 的一份文档），所以把 id 交回去，
+/// 由调用方与已有那份合并后写。
+#[no_mangle]
+pub extern "C" fn nmoi_storage_import_conversations_json(
+    handle: u64,
+    spec: *const c_char,
+) -> *mut c_char {
+    run_json(|| {
+        let text = read_str(spec, "spec")?;
+        let root: Value = serde_json::from_str(text)
+            .map_err(|error| FfiError::new("bad_argument", format!("spec 不是 JSON：{error}")))?;
+        let batch: Vec<nmoi_storage::import::ImportConversation> = serde_json::from_value(
+            root.get("conversations")
+                .cloned()
+                .unwrap_or(Value::Array(vec![])),
+        )
+        .map_err(|error| {
+            FfiError::new("bad_argument", format!("conversations 读不出来：{error}"))
+        })?;
+        with_storage(handle, |storage| {
+            let report = nmoi_storage::import::import_conversations(storage, &batch)
+                .map_err(storage_error)?;
+            serde_json::to_value(report)
+                .map_err(|error| FfiError::new("storage", format!("报告序列化失败：{error}")))
+        })
+    })
+}
+
 /// 只读诊断一个库（不动主文件），给"备份坏了先看看"用。
 #[no_mangle]
 pub extern "C" fn nmoi_storage_diagnose_json(path: *const c_char) -> *mut c_char {

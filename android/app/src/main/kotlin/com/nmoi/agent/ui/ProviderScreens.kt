@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,6 +31,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -86,9 +88,19 @@ internal fun ProviderListScreen(
 ) {
     val context = LocalContext.current
     val databasePath = remember { ProviderRepository.databasePath(context) }
+    val scope = rememberCoroutineScope()
     var page by remember { mutableStateOf<ProviderList?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
+
+    // 多选（D483）：一个圆角方形图标触发，与模型页那一套同一个手势语言。
+    var selecting by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    /**
+     * 批量删除的"上膛"（D214 的老规矩）：勾了多条时第一下只是上膛，第二下才真删。
+     * 全选 + 删除一次就能清掉十几份配置，不给这一步留缓冲太危险。
+     */
+    var deleteArmed by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) { ProviderRepository.list(databasePath) }.fold(
@@ -110,7 +122,12 @@ internal fun ProviderListScreen(
         }
     }
 
-    val scope = rememberCoroutineScope()
+    // 退出多选时把选中态一起清掉：留着它，下次进来会看到几个"莫名其妙被勾上"的行。
+    fun exitSelection() {
+        selecting = false
+        selected = emptySet()
+        deleteArmed = false
+    }
 
     fun moveRow(from: Int, to: Int) {
         val current = page ?: return
@@ -130,17 +147,140 @@ internal fun ProviderListScreen(
         }
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            ScreenTopBar(title = "供应商", onBack = onBack) {
-                IconActionButton(
-                    image = ActionIcons.Plus,
-                    description = "新建供应商",
-                    onClick = onCreate,
+    /** 启用 / 停用。**只写这一个字段**，不动顺序、不动别的供应商。 */
+    fun toggleEnabled(entry: ProviderEntry) {
+        val next = entry.copy(enabled = !entry.enabled)
+        // 先改界面：开关要有即时反馈，等库写完再变会像"没点上"。
+        page = page?.let { current ->
+            current.copy(rows = current.rows.map { if (it.id == entry.id) next else it })
+        }
+        scope.launch {
+            withContext(Dispatchers.IO) { ProviderRepository.save(databasePath, next) }
+                .onFailure {
+                    // 写失败要把界面改回去，否则用户看到的是"开了"而库里是"关着"。
+                    page = page?.let { current ->
+                        current.copy(rows = current.rows.map { if (it.id == entry.id) entry else it })
+                    }
+                    notice = "没存上：${it.message}"
+                }
+        }
+    }
+
+    fun deleteOne(entry: ProviderEntry) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                ProviderRepository.delete(context, databasePath, entry.id)
+            }.fold(
+                onSuccess = {
+                    page = page?.let { current ->
+                        current.copy(
+                            rows = current.rows.filterNot { it.id == entry.id },
+                            activeId = current.activeId.takeIf { it != entry.id },
+                        )
+                    }
+                    notice = "删掉了「${entry.name.ifBlank { entry.id }}」"
+                },
+                onFailure = { notice = "删不掉：${it.message}" },
+            )
+        }
+    }
+
+    fun deleteSelected() {
+        val targets = rows.filter { it.id in selected }
+        if (targets.isEmpty()) return
+        if (targets.size > 1 && !deleteArmed) {
+            deleteArmed = true
+            notice = "再点一次「确认删除」：会删掉 ${targets.size} 个供应商（密钥一起）"
+            return
+        }
+        scope.launch {
+            var done = 0
+            var failed = 0
+            for (target in targets) {
+                withContext(Dispatchers.IO) {
+                    ProviderRepository.delete(context, databasePath, target.id)
+                }.fold(onSuccess = { done += 1 }, onFailure = { failed += 1 })
+            }
+            page = page?.let { current ->
+                current.copy(
+                    rows = current.rows.filterNot { it.id in selected },
+                    activeId = current.activeId.takeIf { it !in selected },
                 )
             }
+            // 删完顺手把顺序里的那几条也去掉，不然 `order` 文档会越攒越长。
+            val ids = page?.rows?.map { it.id }.orEmpty()
+            withContext(Dispatchers.IO) { ProviderRepository.saveOrder(databasePath, ids) }
+            notice = if (failed == 0) {
+                "删掉了 $done 个供应商"
+            } else {
+                "删掉 $done 个，$failed 个没删掉（见日志）"
+            }
+            exitSelection()
+        }
+    }
 
-            if (rows.isNotEmpty()) {
+    // 多选模式里按返回：先退多选，不要直接退页（D482 的返回链）。
+    BackHandler(enabled = selecting) { exitSelection() }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (selecting) {
+                // 多选时顶栏换成"已选 N 项 + 全选 / 反选 / 删除 / 退出"，
+                // 与模型页那一套完全一致——同一个动作在两页不该有两种形状。
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BackButton(onBack = { exitSelection() })
+                    Text(
+                        text = "已选 ${selected.size} 项",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f).padding(start = 4.dp),
+                    )
+                    TextAction(
+                        label = "全选",
+                        onClick = {
+                            deleteArmed = false
+                            selected = shown.map { it.id }.toSet()
+                        },
+                    )
+                    TextAction(
+                        label = "反选",
+                        onClick = {
+                            deleteArmed = false
+                            selected = shown.filterNot { it.id in selected }.map { it.id }.toSet()
+                        },
+                    )
+                    TextAction(
+                        label = if (deleteArmed) "确认删除" else "删除",
+                        danger = true,
+                        onClick = { deleteSelected() },
+                    )
+                }
+            } else {
+                ScreenTopBar(title = "供应商", onBack = onBack) {
+                    // 多选入口（D483）：**加号左边**一个圆角方形、里面一个对号。
+                    // 为什么不是"长按进多选"：长按已经被拖排序占了（2 秒）。
+                    if (rows.size >= 1) {
+                        IconActionButton(
+                            image = ActionIcons.CheckSquare,
+                            description = "多选（可以批量删除）",
+                            onClick = {
+                                deleteArmed = false
+                                selecting = true
+                            },
+                        )
+                    }
+                    IconActionButton(
+                        image = ActionIcons.Plus,
+                        description = "新建供应商",
+                        onClick = onCreate,
+                    )
+                }
+            }
+
+            if (rows.isNotEmpty() && !selecting) {
                 SearchRow(
                     value = query,
                     onChange = { query = it },
@@ -154,19 +294,34 @@ internal fun ProviderListScreen(
                     page == null && notice == null -> Unit
                     rows.isEmpty() -> EmptyProviders(onCreate = onCreate)
                     shown.isEmpty() -> Hint("没有匹配「${query.trim()}」的供应商")
+                    // 搜索时不能拖（拖完顺序对不上"看得见的那一屏"），也不给左滑：
+                    // 那一屏是筛出来的，删掉一条之后剩下的顺序没有意义。
                     query.isNotBlank() -> GroupCard {
                         shown.forEachIndexed { index, entry ->
                             if (index > 0) RowDivider(leading = 52.dp)
                             ProviderRow(
                                 entry = entry,
                                 active = entry.id == page?.activeId,
+                                selecting = selecting,
+                                selected = entry.id in selected,
+                                onToggleSelect = {
+                                    deleteArmed = false
+                                    selected = if (entry.id in selected) {
+                                        selected - entry.id
+                                    } else {
+                                        selected + entry.id
+                                    }
+                                },
                                 onClick = { onOpen(entry.id) },
+                                onToggleEnabled = { toggleEnabled(entry) },
                             )
                         }
                     }
                     else -> GroupCard {
                         ReorderableColumn(
                             keys = shown.map { it.id },
+                            // 多选时不许拖：拖与勾是两种手势，混在一起必然误触。
+                            enabled = !selecting,
                             onMove = { from, to -> moveRow(from, to) },
                             onDrop = { dropRow() },
                         ) { index, dragging, drag ->
@@ -189,11 +344,38 @@ internal fun ProviderListScreen(
                             ) {
                                 if (index > 0) RowDivider(leading = 52.dp)
                                 val entry = shown[index]
-                                ProviderRow(
-                                    entry = entry,
-                                    active = entry.id == page?.activeId,
+                                // 左滑删除（D483）：多选时不接滑动（想勾却滑开是最烦的一种误触）。
+                                SwipeDeleteRow(
+                                    resetKey = entry.id,
+                                    rowColor = if (entry.enabled) {
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    } else {
+                                        // 停用的行底色压一档：一眼看出"这一条不参与"。
+                                        MaterialTheme.colorScheme.surfaceContainer
+                                    },
+                                    swipeEnabled = !selecting && !dragging,
                                     onClick = { onOpen(entry.id) },
-                                )
+                                    onDelete = { deleteOne(entry) },
+                                    deleteLabel = "删除",
+                                    contentPadding = PaddingValues(0.dp),
+                                ) {
+                                    ProviderRow(
+                                        entry = entry,
+                                        active = entry.id == page?.activeId,
+                                        selecting = selecting,
+                                        selected = entry.id in selected,
+                                        onToggleSelect = {
+                                            deleteArmed = false
+                                            selected = if (entry.id in selected) {
+                                                selected - entry.id
+                                            } else {
+                                                selected + entry.id
+                                            }
+                                        },
+                                        onClick = { onOpen(entry.id) },
+                                        onToggleEnabled = { toggleEnabled(entry) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -204,10 +386,15 @@ internal fun ProviderListScreen(
                     Text(
                         text = line,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
+                        color = if (line.startsWith("删掉") || line.startsWith("再点")) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     )
                 }
+                Spacer(Modifier.height(24.dp))
             }
         }
     }
@@ -1358,24 +1545,74 @@ private fun Segmented(
 
 /** 列表里的一行供应商：首字圆标 + 名字 + 类型/模型数 + 「当前」标记。 */
 @Composable
-private fun ProviderRow(entry: ProviderEntry, active: Boolean, onClick: () -> Unit) {
+private fun ProviderRow(
+    entry: ProviderEntry,
+    active: Boolean,
+    selecting: Boolean,
+    selected: Boolean,
+    onToggleSelect: () -> Unit,
+    onClick: () -> Unit,
+    onToggleEnabled: () -> Unit,
+) {
+    // 停用 = 整体压暗（D483）。用的是 `onSurface` 的透明度而不是换一套颜色：
+    // 换色会在深浅两套主题下各错一次，压暗只需要一个 alpha。
+    val dim = !entry.enabled
+    val titleColor = if (dim) {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val subColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+        alpha = if (dim) 0.45f else 1f,
+    )
+    val avatarColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(
+        alpha = if (dim) 0.5f else 1f,
+    )
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable { if (selecting) onToggleSelect() else onClick() }
             .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // 多选时行首换成勾选框（不是"在头像旁边再加一个"——那一行会挤成两层信息）。
+        if (selecting) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .background(
+                        if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        },
+                        RoundedCornerShape(6.dp),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = ActionIcons.Check,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+        }
+
         Box(
             modifier = Modifier
                 .size(30.dp)
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape),
+                .background(avatarColor, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = entry.name.take(1).ifEmpty { "?" },
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = subColor,
             )
         }
         Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
@@ -1383,11 +1620,11 @@ private fun ProviderRow(entry: ProviderEntry, active: Boolean, onClick: () -> Un
                 Text(
                     text = entry.name.ifBlank { entry.id },
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = titleColor,
                     maxLines = 1,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (active) {
+                if (active && !dim) {
                     Text(
                         text = "当前",
                         style = MaterialTheme.typography.labelSmall,
@@ -1405,16 +1642,62 @@ private fun ProviderRow(entry: ProviderEntry, active: Boolean, onClick: () -> Un
                     entry.model?.let { append(" · ${it.id}") }
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = subColor,
                 maxLines = 1,
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
+
+        if (selecting) {
+            // 多选时不摆启用开关：那一屏只做一件事，多一个可点的东西就多一种误触。
+            Spacer(Modifier.width(8.dp))
+        } else {
+            // 启用 / 停用胶囊（D483）。**它不影响排序、左滑删除、多选删除**——
+            // 关掉的供应商在列表里位置不变、照样能滑、照样能勾。
+            EnabledPill(enabled = entry.enabled, onToggle = onToggleEnabled)
+            Text(
+                text = "›",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 8.dp),
+            )
+        }
+    }
+}
+
+/**
+ * 启用 / 停用那颗胶囊（D483）。
+ *
+ * 用胶囊而不是 switch：switch 占的位置比文字宽一倍，而这一行右边还要放箭头；
+ * 而且这个动作的语义是"这一条现在参与不参与"，不是"某个开关处于什么状态"。
+ *
+ * 颜色：启用 = 主色淡底 + 主色字；停用 = 中性淡底 + 次要字。**不用红色**——
+ * 停用不是错误，用错误色会让人以为这一条坏了。
+ */
+@Composable
+private fun EnabledPill(enabled: Boolean, onToggle: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = if (enabled) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest
+        },
+        modifier = Modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = onToggle,
+        ),
+    ) {
         Text(
-            text = "›",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 6.dp),
+            text = if (enabled) "启用" else "停用",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (enabled) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
         )
     }
 }

@@ -16,6 +16,7 @@ pub mod backup;
 pub mod blockedit;
 pub mod calibrate;
 pub mod heal;
+pub mod import;
 pub mod kelivo_import;
 pub mod merge;
 pub mod migrate;

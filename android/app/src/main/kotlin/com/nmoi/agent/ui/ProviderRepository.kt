@@ -155,6 +155,16 @@ internal data class ProviderEntry(
      * 与单 Key 的数据不共用，开关只是"用哪一边"。
      */
     val multiKey: Boolean = false,
+    /**
+     * 启用（D483）。关掉的供应商**不出现在助手的模型选择器里**，
+     * 也不参与「当前供应商」的兜底——但它在列表里还在、还能改、还能删。
+     *
+     * 为什么要有它：一个人配了十几个中转，常用的就两三个。没有开关时，
+     * 选模型那一屏会把十几个都摆出来；有开关之后，关掉的那几个只是"还在那儿"。
+     *
+     * **不影响排序**：顺序是用户拖出来的，与启用与否无关（同一份 `order` 文档）。
+     */
+    val enabled: Boolean = true,
 ) {
     /** 当前模型：按 `activeModel` 找，找不到就退回第一个（别让界面显示成"没有模型"）。 */
     val model: ProviderModel?
@@ -273,12 +283,19 @@ internal object ProviderRepository {
      */
     suspend fun active(databasePath: String): Result<ProviderEntry> =
         list(databasePath).mapCatching { page ->
-            val chosen = page.activeId?.let { id -> page.rows.firstOrNull { it.id == id } }
-                ?: page.rows.firstOrNull { it.id == "default" }
-                ?: page.rows.singleOrNull()
+            val enabled = page.rows.filter { it.enabled }
+            val chosen = page.activeId?.let { id -> enabled.firstOrNull { it.id == id } }
+                ?: enabled.firstOrNull { it.id == "default" }
+                ?: enabled.singleOrNull()
                 ?: throw NmoiFfiException(
                     "no_provider",
-                    "还没选当前供应商（设置 → 模型与提示词 → 模型服务）",
+                    if (page.rows.isEmpty()) {
+                        "还没配供应商（设置 → 模型与提示词 → 模型服务）"
+                    } else if (enabled.isEmpty()) {
+                        "供应商全被关掉了，先去打开一个"
+                    } else {
+                        "还没选当前供应商（设置 → 模型与提示词 → 模型服务）"
+                    },
                 )
             chosen
         }
@@ -305,19 +322,7 @@ internal object ProviderRepository {
                 entry.models,
                 inferred,
             )
-            val doc = JSONObject()
-                .put("name", entry.name.trim())
-                .put("kind", entry.kind)
-                .put("base_url", entry.baseUrl.trim())
-                .put(
-                    "models",
-                    JSONArray().apply {
-                        entry.models.forEach { model -> put(encodeModel(model)) }
-                    },
-                )
-                .put("active_model", entry.activeModel.trim())
-                .put("field_sources", encodeSources(sources))
-                .apply { if (entry.multiKey) put("multi_key", true) }
+            val doc = encodeDoc(entry, sources)
             NmoiFfi.settingsPut(handle, SettingsScope.Provider, entry.id, doc)
                 .onSuccess {
                     NLog.i(
@@ -329,6 +334,45 @@ internal object ProviderRepository {
                 .onFailure { NLog.w("Provider", "保存失败 ${entry.id}：${it.message}") }
                 .map { }
         }
+
+    /**
+     * 一次开库写完一批供应商（D483）。
+     *
+     * `save` 每条都 `withStorageHandle`（一次开库约 530 ms）。导入十几份配置时
+     * 那就是十几次开关库——而它们本来可以在同一个句柄上连着写。
+     *
+     * 返回**成功写进去的那几个 id**：某一条失败不该把整批算失败（与 `save` 的
+     * 语义一致，它也是逐条报）。
+     */
+    suspend fun saveMany(databasePath: String, entries: List<ProviderEntry>): Result<List<String>> =
+        withStorageHandle(databasePath) { handle ->
+            val written = mutableListOf<String>()
+            for (entry in entries) {
+                val doc = encodeDoc(entry)
+                val put = NmoiFfi.settingsPut(handle, SettingsScope.Provider, entry.id, doc)
+                if (put.isSuccess) written.add(entry.id)
+            }
+            Result.success(written)
+        }
+
+    /** 把一份配置编成设置文档。`save` 与 `saveMany` 共用这一份形状。 */
+    fun encodeDoc(entry: ProviderEntry, sources: Map<String, Map<String, FieldSource>> = entry.fieldSources): JSONObject =
+        JSONObject()
+            .put("name", entry.name.trim())
+            .put("kind", entry.kind)
+            .put("base_url", entry.baseUrl.trim())
+            .put(
+                "models",
+                JSONArray().apply {
+                    entry.models.forEach { model -> put(encodeModel(model)) }
+                },
+            )
+            .put("active_model", entry.activeModel.trim())
+            .put("field_sources", encodeSources(sources))
+            .apply { if (entry.multiKey) put("multi_key", true) }
+            // 默认启用：老文档里没有这个键，读出来就是 `true`（见 `parse`）。
+            // 只写 `false`，不写 `true`——少一个键，老版本读到的仍是"启用"。
+            .apply { if (!entry.enabled) put("enabled", false) }
 
     /**
      * 删掉一个供应商：设置文档 + 它自己的密钥文件。
@@ -685,6 +729,7 @@ internal object ProviderRepository {
             },
             fieldSources = decodeSources(doc.optJSONObject("field_sources")),
             multiKey = doc.optBoolean("multi_key", false),
+            enabled = doc.optBoolean("enabled", true),
         )
     }
 }

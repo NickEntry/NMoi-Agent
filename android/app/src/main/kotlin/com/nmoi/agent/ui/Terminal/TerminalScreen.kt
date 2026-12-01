@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -27,6 +25,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -36,10 +35,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,8 +60,8 @@ import com.nmoi.agent.ui.SheetItem
  * # 输入为什么藏着一个 1dp 的输入框
  *
  * 自己接 `KeyEvent` 拿不到输入法的候选词与组合状态：拼音打到一半，你只看到字母
- * 在 shell 里跳。所以留一个 `BasicTextField` 在画布下面，靠它拿 IME，
- * 再把内容变化翻成字节写进 PTY。
+ * 在 shell 里跳。所以画布下面挂一个 `TerminalImeView`（D482）——它自己实现
+ * `InputConnection`，IME 想上屏、想退格、想回车，都原样变成字节写进 PTY。
  *
  * # 组合输入不能边打边写
  *
@@ -358,37 +354,29 @@ internal fun TerminalScreen(
                     onGrid = { cols, rows -> session.resize(cols, rows) },
                 )
 
-                // 隐藏的输入框：拿 IME 与候选词。1dp、透明、不占位。
-                var field by remember(activeId) { mutableStateOf(TextFieldValue("")) }
-                BasicTextField(
-                    value = field,
-                    onValueChange = { next ->
-                        val composition = next.composition
-                        if (composition != null && !composition.collapsed) {
-                            // 组合中（拼音候选阶段）：只更新，不写字节。
-                            field = next
-                            return@BasicTextField
-                        }
-                        val inserted = TerminalInput.diff(field.text, next.text)
-                        field = TextFieldValue("", selection = TextRange(0))
-                        if (inserted.isEmpty()) return@BasicTextField
-                        if (modifiers.isNotEmpty()) {
-                            if (TerminalKeys.isSingleLetter(inserted)) {
-                                send(TerminalKeys.bytesForLetter(inserted[0], modifiers))
-                            } else {
-                                notice = "组合键只接单个字母，已取消"
+                // IME 的接收端（D482）：自己实现 InputConnection，不用 `BasicTextField`。
+                //
+                // 上一版藏一个 `BasicTextField` 靠"文本变了"推断敲了什么，退格与回车
+                // **都收不到**——输入框的值永远是空串，`deleteSurroundingText` 没有内容
+                // 可删就不触发回调；`ImeAction.None` 时 IME 也不画确认键。
+                AndroidView(
+                    factory = { viewContext ->
+                        TerminalImeView(viewContext).apply {
+                            onBytes = { bytes ->
+                                if (modifiers.isNotEmpty()) {
+                                    val text = String(bytes, Charsets.UTF_8)
+                                    if (TerminalKeys.isSingleLetter(text)) {
+                                        send(TerminalKeys.bytesForLetter(text[0], modifiers))
+                                    } else {
+                                        notice = "组合键只接单个字母，已取消"
+                                    }
+                                    modifiers = emptySet()
+                                } else {
+                                    send(bytes)
+                                }
                             }
-                            modifiers = emptySet()
-                            return@BasicTextField
                         }
-                        send(TerminalInput.bytesFor(inserted))
                     },
-                    textStyle = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 1.sp,
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.None),
                     modifier = Modifier
                         .size(1.dp)
                         .focusRequester(focusRequester)
@@ -404,25 +392,9 @@ internal fun TerminalScreen(
                 onLongPressEmpty = { keysSheet = true },
             )
 
-            // 系统键一排：退格、回车、翻历史。**不进可配的那两排**——
-            // 它们每天都要用，配到哪一格都可能被换掉。
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp)
-                    .padding(bottom = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                SystemKey("⌫", Modifier.weight(1f)) { send(byteArrayOf(0x7F)) }
-                SystemKey("⏎", Modifier.weight(1f)) { send(byteArrayOf(0x0D)) }
-                SystemKey("↑", Modifier.weight(1f)) {
-                    scrollback = (scrollback + 1).coerceAtMost(session.historySize())
-                }
-                SystemKey("↓", Modifier.weight(1f)) {
-                    scrollback = (scrollback - 1).coerceAtLeast(0)
-                }
-                SystemKey("⇤", Modifier.weight(1f)) { send(byteArrayOf(0x09)) }
-            }
+            // 底下那一排系统键已经删了（D482）：⏎ 与 ↑↓ 在可配的两排里本来就有，
+            // ⌫ / ⇤ 由输入法自己发（`TerminalImeView`），再摆一排等于同一件事三个入口。
+            Spacer(Modifier.padding(bottom = 6.dp))
         }
     }
 
@@ -631,27 +603,6 @@ private fun KeyPad(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun SystemKey(label: String, modifier: Modifier, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = modifier.heightIn(min = 40.dp).clickable(onClick = onClick),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-            )
         }
     }
 }

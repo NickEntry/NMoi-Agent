@@ -120,6 +120,7 @@ internal object KelivoImport {
         val entries: Int,
         val conversations: Int,
         val messages: Int,
+        val pinned: Int,
         val skipped: List<String>,
         val warnings: List<String>,
     )
@@ -353,31 +354,42 @@ internal object KelivoImport {
         // ---- 1. 供应商 ----
         val providerIds = mutableMapOf<String, String>()
         var providersWritten = 0
-        runBlockingIo {
-            for (provider in plan.providers) {
-                val id = ProviderRepository.newId()
-                // 模型：模态与能力**不抄它的**，留空让资源更新页按我们的快照补。
-                // `kind` 认它给的（chat / embedding / image），认不出按 chat。
-                val models = provider.models.map { model ->
-                    ProviderModel(
-                        id = model.id,
-                        name = model.name,
-                        kind = ModelKinds.normalize(model.kind.ifBlank { ModelKinds.CHAT }),
-                    )
-                }
-                val entry = ProviderEntry(
+        // 先把每一份都编好，再**一次开库全写**（D483）。逐条 `save` 每条都开一次库，
+        // 十几份配置就是十几次——而它们本来可以在同一个句柄上连着写。
+        val providerEntries = plan.providers.map { provider ->
+            val id = ProviderRepository.newId()
+            // 模型：模态与能力**不抄它的**，留空让资源更新页按我们的快照补。
+            // `kind` 认它给的（chat / embedding / image），认不出按 chat。
+            val models = provider.models.map { model ->
+                ProviderModel(
+                    id = model.id,
+                    name = model.name,
+                    kind = ModelKinds.normalize(model.kind.ifBlank { ModelKinds.CHAT }),
+                )
+            }
+            Triple(
+                provider,
+                id,
+                ProviderEntry(
                     id = id,
                     name = provider.name.ifBlank { provider.sourceId },
                     kind = wireKind(provider.kind),
                     baseUrl = provider.baseUrl.trim(),
                     models = models,
                     activeModel = models.firstOrNull()?.id.orEmpty(),
-                )
-                val saved = ProviderRepository.save(databasePath, entry)
-                if (saved.isFailure) {
-                    warnings.add(
-                        "供应商「${entry.name}」没写进去：${saved.exceptionOrNull()?.message}",
-                    )
+                ),
+            )
+        }
+        runBlockingIo {
+            val saved = ProviderRepository.saveMany(databasePath, providerEntries.map { it.third })
+                .getOrElse { error ->
+                    warnings.add("供应商整批没写进去：${error.message}")
+                    emptyList()
+                }
+            val ok = saved.toSet()
+            for ((provider, id, entry) in providerEntries) {
+                if (entry.id !in ok) {
+                    warnings.add("供应商「${entry.name}」没写进去")
                     continue
                 }
                 // key 进 Vault。空 key 是允许的（本地端点可以不带）。
@@ -401,7 +413,7 @@ internal object KelivoImport {
         runBlockingIo {
             val existing = AssistantRepository.list(databasePath).getOrNull()
             val taken = existing?.rows?.map { it.name }.orEmpty().toMutableSet()
-            for (assistant in plan.assistants) {
+            val planned = plan.assistants.map { assistant ->
                 val id = AssistantRepository.newId()
                 // 名字撞了就加后缀：两个「默认助手」并排出现，用户分不清哪个是哪个。
                 var name = assistant.name.ifBlank { "来自 Kelivo 的助手" }
@@ -410,18 +422,28 @@ internal object KelivoImport {
                     name = "${assistant.name} ($suffix)"
                     suffix += 1
                 }
-                val entry = AssistantEntry(
-                    id = id,
-                    name = name,
-                    providerId = providerIds[assistant.providerSourceId].orEmpty(),
-                    modelId = assistant.modelId,
-                    system = assistant.systemPrompt,
+                Triple(
+                    assistant,
+                    id,
+                    AssistantEntry(
+                        id = id,
+                        name = name,
+                        providerId = providerIds[assistant.providerSourceId].orEmpty(),
+                        modelId = assistant.modelId,
+                        system = assistant.systemPrompt,
+                    ),
                 )
-                val saved = AssistantRepository.save(databasePath, entry)
-                if (saved.isFailure) {
-                    warnings.add(
-                        "助手「$name」没写进去：${saved.exceptionOrNull()?.message}",
-                    )
+            }
+            // 一次开库全写（D483），理由同供应商那一批。
+            val saved = AssistantRepository.saveMany(databasePath, planned.map { it.third })
+                .getOrElse { error ->
+                    warnings.add("助手整批没写进去：${error.message}")
+                    emptyList()
+                }
+            val ok = saved.toSet()
+            for ((assistant, id, entry) in planned) {
+                if (entry.id !in ok) {
+                    warnings.add("助手「${entry.name}」没写进去")
                     continue
                 }
                 assistantIds[assistant.sourceId] = id
@@ -486,48 +508,81 @@ internal object KelivoImport {
             }
         }
 
-        // ---- 4. 会话 ----
+        // ---- 4. 会话（批量，D483）----
+        //
+        // **一次开库、一个事务**。上一版是每个会话开一次库建会话、每条消息再开一次库
+        // 追加（一次开库本机约 530 ms）——82 个会话、1100 条消息就是一千多次开关库，
+        // 那就是用户说的"导入太慢"。
+        //
+        // 这一条还有一个副作用是对的：要么全进来，要么一条都没进来。
         var conversationsWritten = 0
         var messagesWritten = 0
-        runBlockingIo {
+        var pinnedWritten = 0
+        if (plan.conversations.isNotEmpty()) {
             val fallbackAssistant = assistantIds.values.firstOrNull()
-                ?: AssistantRepository.list(databasePath).getOrNull()
-                    ?.rows?.firstOrNull()?.id
-                ?: AssistantRepository.DEFAULT_ID
-            for (conversation in plan.conversations) {
-                val assistantId = assistantIds[conversation.assistantSourceId] ?: fallbackAssistant
-                val session = ConversationRepository.create(
-                    databasePath,
-                    conversation.title.ifBlank { "来自 Kelivo 的会话" },
-                    assistantId,
-                ).getOrElse {
-                    warnings.add("会话「${conversation.title}」没建起来：${it.message}")
-                    return@runBlockingIo
+                ?: runBlockingIoValue {
+                    AssistantRepository.list(databasePath).getOrNull()
+                        ?.rows?.firstOrNull()?.id
                 }
-                var written = 0
+                ?: AssistantRepository.DEFAULT_ID
+            val batch = JSONArray()
+            for (conversation in plan.conversations) {
+                val messages = JSONArray()
                 for (message in conversation.messages) {
                     if (message.text.isBlank() && message.reasoning.isBlank()) continue
-                    val role = normalizeRole(message.role)
-                    // 正文与思考分两条消息写：我们的 `appendText` 一次只吃一段正文。
-                    // 思考在前、正文在后——那是它自己的块顺序，也是界面上读得通的顺序。
-                    if (message.reasoning.isNotBlank()) {
-                        ChatRepository.append(databasePath, session, role, message.reasoning)
-                    }
-                    if (message.text.isNotBlank()) {
-                        val result =
-                            ChatRepository.append(databasePath, session, role, message.text)
-                        if (result.isFailure) {
-                            warnings.add(
-                                "「${conversation.title}」里有一条消息没写进去：" +
-                                    result.exceptionOrNull()?.message,
-                            )
-                            continue
-                        }
-                    }
-                    written += 1
+                    messages.put(
+                        JSONObject()
+                            .put("role", normalizeRole(message.role))
+                            .put("text", message.text)
+                            .put("reasoning", message.reasoning)
+                            .put("created_at", message.createdAt),
+                    )
                 }
-                conversationsWritten += 1
-                messagesWritten += written
+                if (messages.length() == 0) continue
+                batch.put(
+                    JSONObject()
+                        .put("title", conversation.title.ifBlank { "来自 Kelivo 的会话" })
+                        .put(
+                            "assistant_id",
+                            assistantIds[conversation.assistantSourceId] ?: fallbackAssistant,
+                        )
+                        .put("pinned", conversation.pinned)
+                        .put("created_at", conversation.createdAt)
+                        .put("messages", messages),
+                )
+            }
+            if (batch.length() > 0) {
+                runBlockingIo {
+                    importBatch(databasePath, batch.toString()).fold(
+                        onSuccess = { envelope ->
+                            conversationsWritten = envelope.optInt("conversations", 0)
+                            messagesWritten = envelope.optInt("messages", 0)
+                            // 置顶不在 `conversations` 表里，是 settings 里那份文档。
+                            // 拿回来跟已有的合并，一次写入。
+                            val pinned = buildList {
+                                val array = envelope.optJSONArray("pinned") ?: JSONArray()
+                                for (index in 0 until array.length()) {
+                                    array.optString(index, "")
+                                        .takeIf { it.isNotEmpty() }?.let { add(it) }
+                                }
+                            }
+                            if (pinned.isNotEmpty()) {
+                                val existing = ConversationRepository.pinned(databasePath)
+                                    .getOrNull().orEmpty()
+                                val merged = (existing + pinned).distinct()
+                                ConversationRepository.setPinned(databasePath, merged)
+                                    .onSuccess { pinnedWritten = pinned.size }
+                                    .onFailure {
+                                        warnings.add("置顶没写进去：${it.message}")
+                                    }
+                            }
+                        },
+                        onFailure = { error ->
+                            // 整批回滚：不会留下"会话建了、消息只写了一半"。
+                            warnings.add("会话整批没导进去（已回滚）：${error.message}")
+                        },
+                    )
+                }
             }
         }
 
@@ -539,6 +594,7 @@ internal object KelivoImport {
             entries = entriesWritten,
             conversations = conversationsWritten,
             messages = messagesWritten,
+            pinned = pinnedWritten,
             skipped = plan.skipped,
             warnings = warnings,
         )
@@ -564,6 +620,48 @@ internal object KelivoImport {
         "tool", "function" -> "tool"
         else -> "user"
     }
+
+    /**
+     * 一次开库、一个事务写完一批会话。
+     *
+     * 不走 `ConversationRepository.create` + `ChatRepository.append`：那两个每次都
+     * 开库、每次一个事务，加起来是一千多次开关库。这一条直接落到
+     * `nmoi_storage_import_conversations_json`。
+     */
+    private suspend fun importBatch(databasePath: String, spec: String): Result<JSONObject> {
+        if (!NativeBridge.loaded) {
+            return Result.failure(NmoiFfiException("not_loaded", "原生层没加载"))
+        }
+        StorageGate.ensure(databasePath)
+        val opened = runCatching { StorageGate.open(databasePath) }.getOrElse {
+            return Result.failure(NmoiFfiException("native_call", "打开库时报错：${it.message}"))
+        }
+        if (!opened.ok()) {
+            return Result.failure(
+                NmoiFfiException(opened.errorKind(), "打开库失败：${opened.errorText()}"),
+            )
+        }
+        if (opened.optString("state", "") != "ready") {
+            return Result.failure(
+                NmoiFfiException("blocked", "库没通过校验（state=${opened.optString("state")}）"),
+            )
+        }
+        val handle = opened.optLong("handle", 0L)
+        return try {
+            val envelope = JSONObject(NativeBridge.importConversationsJson(handle, spec))
+            if (envelope.ok()) {
+                Result.success(envelope)
+            } else {
+                Result.failure(NmoiFfiException(envelope.errorKind(), envelope.errorText()))
+            }
+        } finally {
+            runCatching { NativeBridge.closeStorageJson(handle) }
+        }
+    }
+
+    /** `suspend` 的一段要拿一个值回来时用。 */
+    private fun <T> runBlockingIoValue(block: suspend () -> T): T =
+        kotlinx.coroutines.runBlocking { block() }
 
     /** 这些写入点都是 `suspend`，而导入是一段顺序流程，包一层省得到处 `launch`。 */
     private fun runBlockingIo(block: suspend () -> Unit) {

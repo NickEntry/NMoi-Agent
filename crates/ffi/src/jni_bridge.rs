@@ -2483,6 +2483,30 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_storageKelivoPlanJson
     to_jstring(&mut env, text)
 }
 
+/// `NativeBridge.importConversationsJson(handle, spec)`：批量导入会话（D483）。
+///
+/// 一次开库、一个事务。上一版是每条消息开一次库（本机一次约 530 ms）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_importConversationsJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match c_string(spec, "spec") {
+            Ok(c_spec) => take_json(crate::storage::nmoi_storage_import_conversations_json(
+                handle as u64,
+                c_spec.as_ptr(),
+            )),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
 /// `NativeBridge.storageMergeJson(spec)`：合并导入（D479）。
 ///
 /// 一个 JSON 文本进出：`{base?, src, dest}` → `MergeReport`。
