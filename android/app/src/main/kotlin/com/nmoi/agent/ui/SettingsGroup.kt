@@ -22,6 +22,15 @@ package com.nmoi.agent.ui
  * 分成两页之后每页只有两三行，翻起来反而更绕。
  *
  * `keywords` 只给根页的搜索用，不上界面。
+ *
+ * # 这一页里每一个组都必须有落点
+ *
+ * 12 个成员，6 个在根页转成独立路由（供应商 / 助手 / 世界书 / 网络代理 / 安全 /
+ * 备份&恢复），6 个由 `Route.SettingsGroupRoute` 渲染。**漏一个不会有编译错**——
+ * 以前那个 `else -> GroupScreen` 把这类漏洞吞成了一张空板。
+ *
+ * 现在 `when` 是穷尽的（少一个分支编译不过），另外配了一条脚本
+ * `python3 scripts/check_settings_groups.py` 交叉核对枚举与两处 when。
  */
 internal enum class SettingsGroup(val title: String, val keywords: String) {
     Defaults("默认模型&提示词", "默认 模型 提示词 压缩 上下文 窗口 水位线 档位 预设 视觉"),
@@ -36,30 +45,4 @@ internal enum class SettingsGroup(val title: String, val keywords: String) {
     Proxy("网络代理", "代理 网络 端口 绕过 容器"),
     Backup("备份&恢复", "备份 恢复 导入 导出 打包 还原 覆盖 合并"),
     DebugAbout("调试&关于", "调试 日志 原生 版本 关于 许可 开源 声明 构建号"),
-}
-
-/** 一行"还没接线"的灰行。**不给假开关**：点了没反应比没有这个开关更坏。 */
-internal data class PendingRow(val title: String, val subtitle: String, val pending: String)
-
-/** 各页里那些还没接的功能。接了哪一项，就从这里删掉一行，别留在界面上当装饰。 */
-internal fun pendingRows(group: SettingsGroup): List<PendingRow> = when (group) {
-    SettingsGroup.Defaults -> listOf(
-        PendingRow("视觉覆盖", "开着时主模型一个媒体块都不收，先给视觉模型看（D62）", "待接 P3.3"),
-    )
-
-    SettingsGroup.Appearance -> listOf(
-        PendingRow("主题", "现在只有深色；浅色要跟图标包的 backing: surface 一起调（D105）", "待接 P6.6"),
-    )
-
-    SettingsGroup.Tools -> listOf(
-        PendingRow("工作区根目录", "绑定一个文件夹后文件工具才可用（D85 / P7.6）", "待接 P7"),
-        PendingRow("技能", "只注入 name + description（D80），按对话开关", "待接 P5.5"),
-        PendingRow("MCP", "两级门：设置级加载 + 会话级生效", "待接 P7"),
-    )
-
-    SettingsGroup.DebugAbout -> listOf(
-        PendingRow("构建号与提交", "骨架阶段 0.0.1-dev；等 release 链路接上再显示提交号", "待接 P9"),
-    )
-
-    else -> emptyList()
 }

@@ -51,6 +51,7 @@ internal fun DebugScreen(
     /** 进「开源许可」（D475：原来在「关于」那一页）。 */
     onOpenLicenses: () -> Unit = {},
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
@@ -174,7 +175,15 @@ internal fun DebugScreen(
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp),
                 )
                 Text(
-                    text = "骨架阶段 0.0.1-dev · GPL-3.0-only · 构建号等 release 链路接上再显示（P9）",
+                    text = buildString {
+                        append("版本 ")
+                        append(BuildInfo.versionName(context))
+                        append(" · GPL-3.0-only")
+                        // 提交号真的没有：`buildConfig = false`，而且提交历史按约定
+                        // 不写进仓库任何文件（见 NMoi-Notes/constraints.md）。
+                        // 所以这里只说"版本号从包里读、提交号没有"，不写一句会过期的话。
+                        append(" · 提交号没有接（要从构建时注入，见 P9）")
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp),

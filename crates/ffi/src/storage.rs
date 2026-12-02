@@ -1496,6 +1496,7 @@ pub extern "C" fn nmoi_storage_unit_previews_json(
                         "role": row.role,
                         "at": row.at,
                         "preview": row.preview,
+                        "seq": row.first_seq,
                     })
                 })
                 .collect();

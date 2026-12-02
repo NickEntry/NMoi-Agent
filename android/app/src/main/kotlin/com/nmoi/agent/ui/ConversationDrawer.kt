@@ -366,6 +366,7 @@ internal fun ConversationDrawer(
                 onHint = { hint = it },
                 activeAssistant = activeAssistant,
                 onOpenAssistantMenu = { assistantMenu = true },
+                onEditAssistant = onEditAssistant,
                 onOpenConversation = onOpenConversation,
                 drafts = drafts,
                 runningIds = runningIds,
@@ -444,6 +445,8 @@ private fun DrawerPanel(
     activeAssistant: AssistantEntry,
     assistants: List<AssistantEntry>,
     onOpenAssistantMenu: () -> Unit,
+    /** 点头像进这个助手的编辑页（与助手列表里那颗铅笔同一个动作）。 */
+    onEditAssistant: (AssistantEntry) -> Unit = {},
     onOpenConversation: (ConversationRow) -> Unit,
     drafts: Map<String, String> = emptyMap(),
     runningIds: Set<String> = emptySet(),
@@ -705,7 +708,8 @@ private fun DrawerPanel(
                 modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // 点头像 = 助手设置（待接）；点名字/箭头 = 助手列表。
+                // 点头像 = 这个助手的编辑页（与助手列表里那颗铅笔同一个动作）；
+                // 点名字/箭头 = 助手列表。
                 Row(
                     modifier = Modifier
                         .clickable { onOpenAssistantMenu() }
@@ -713,9 +717,10 @@ private fun DrawerPanel(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                         Box(
-                            modifier = Modifier.clickable {
-                                onHint("改助手的名字要等助手页（P3.6）；现在能在聊天页顶部换模型")
-                            },
+                            // 助手页（D174）早就有了，这一颗以前写的是"要等助手页（P3.6）"，
+                            // 点下去只弹一句过期的话。现在直接进编辑页——改名、子 AGENT、
+                            // 删除都在那儿，与列表里那颗铅笔打开的是同一屏。
+                            modifier = Modifier.clickable { onEditAssistant(activeAssistant) },
                         ) {
                             DrawerAvatar(
                                 label = activeAssistant.name.take(1).ifBlank { "助" },

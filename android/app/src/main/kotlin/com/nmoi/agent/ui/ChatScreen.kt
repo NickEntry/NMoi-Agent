@@ -129,10 +129,11 @@ import java.util.Locale
  * - **助手**：左侧。**没有气泡**——头像 + 名字 + 时间，正文直接铺在背景上，
  *   走 [MarkdownBody] 渲染。思考块与工具卡在这里仍然是卡片（它们是"过程"，不是"回答"）。
  * - **长按 = 进入选择模式**（不是复制）：整行泛出选中底色，顶部换成选择条，
- *   可以逐条点选，然后复制。删除还灰着（`delete` 的 FFI 还没有）。
+ *   可以逐条点选，然后复制。删除也在选择条里（`delete` 的 FFI 早就有了）。
  *
- * 名字与头像现在都是占位：库里还没有"助手"这个实体（助手设置页未接），
- * 所以写死「我」/「助手」+ 首字母圆标。等助手设置接上，从 D122 的助手文档里取名字与头像。
+ * 名字与头像仍是占位（写死「我」/「助手」+ 首字母圆标）：助手页（D174）已经有了、
+ * 能改名，但 `Assistant` 上还没有头像字节，所以这里不按名字取头像。
+ * 名字这一块要等头像存储（D140）接上，那时两处一起换。
  */
 @Composable
 internal fun ChatScreen(
@@ -171,14 +172,21 @@ internal fun ChatScreen(
     onRenamed: (String) -> Unit = {},
     /** 默认标题的字面量：等于它才自动起名，用户改过的标题不动。 */
     defaultTitle: String = "新会话",
-    /** 终端（D395）：工具面板右边那颗按钮。 */
-    onTerminal: () -> Unit = {},
+    /**
+     * 终端入口**只有工具面板里那一行**（`onOpenTerminal(id)`）。
+     *
+     * 这里原来还有一个 `onTerminal: () -> Unit`，一路传到 `Composer`，而 `Composer`
+     * 的函数体里一次都没用它、`MainActivity` 也从没传过——一个点了不动的空参数。
+     * 用户 2026-11-24 明确"文件页和终端按钮都要在工具菜单里面"，所以入口就那一个。
+     */
     /** 从工具菜单里打开某个工作区的文件页（D401）。 */
     onOpenFiles: (String) -> Unit = {},
     /** 从工具菜单里打开某个工作区的终端（D401）。 */
     onOpenTerminal: (String) -> Unit = {},
     /** 从工具菜单里进隔离环境页（D401）。 */
     onOpenEnvir: () -> Unit = {},
+    /** 从「＋」面板进「技能」那一页（D444）：与设置 → 应用设置 → 技能是同一屏。 */
+    onOpenSkills: () -> Unit = {},
     /** 从工具菜单的工作区那一行进「设置 → 工具与工作区 → 工作区 → 这一个」（D403）。 */
     onOpenWorkspacePage: (String) -> Unit = {},
 ) {
@@ -1771,6 +1779,8 @@ internal fun ChatScreen(
     var railTick by remember { mutableStateOf(0L) }
     var railHoldMs by remember { mutableStateOf(RAIL_HOLD_MS) }
     val railVisible = railTick != 0L
+    /** 迷你地图（整条会话的目录）。关掉时不留任何东西。 */
+    var miniMapOpen by remember(sessionId) { mutableStateOf(false) }
     // 自己出来：停 1 秒。按了键：停 1.5 秒——连点「下一条」逐条走的时候它不该走一半消失。
     val pokeRail = {
         railHoldMs = RAIL_HOLD_MS
@@ -1958,6 +1968,16 @@ internal fun ChatScreen(
                                 retryTurn(target)
                             }
                         },
+                        // 翻译（D306）：动作行那颗图标与「更多 → 翻译这条」走同一个动作。
+                        // 源按 id 现取（铁律 ①）——列表是快照，翻译要用的是库里那一份。
+                        onTranslateMessage = { id ->
+                            val target = allMessages.firstOrNull { it.id == id }
+                            if (target == null) {
+                                notice = "这条消息已经不在列表里了：先刷新再看"
+                            } else {
+                                translateMessage(target)
+                            }
+                        },
                         // 「更多 → 分享」= 选中这一条并直接打开分享面板：
                         // 分享本来就是"选几条再导"，让它从一条开始，少两步。
                         onShareMessage = { id ->
@@ -2023,6 +2043,12 @@ internal fun ChatScreen(
                         starts = messageStarts.value,
                         visible = railVisible,
                         onHold = { holdRail() },
+                        // 迷你地图（整条会话压成几十行）：点一行就从那一轮开始读一页。
+                        onMiniMap = if (sessionId != null) {
+                            { miniMapOpen = true }
+                        } else {
+                            null
+                        },
                         onHead = {
                             val page = snapshot?.page
                             if (page != null && page.truncated) {
@@ -2109,7 +2135,6 @@ internal fun ChatScreen(
                     onPlus = { plusMenu = true },
                     onTools = { toolsPanel = true },
                     onFiles = { filesPanel = true },
-                    onTerminal = onTerminal,
                     imageCapability = imageCapability,
                     contextImageCount = contextImages.size,
                     contextImageLimit = AppSettings.imageLimit(context),
@@ -2153,6 +2178,10 @@ internal fun ChatScreen(
                 onOpenLorebook = {
                     plusMenu = false
                     lorebookPick = true
+                },
+                onOpenSkills = {
+                    plusMenu = false
+                    onOpenSkills()
                 },
                 onDismiss = { plusMenu = false },
             )
@@ -2508,6 +2537,20 @@ internal fun ChatScreen(
                     }
                 },
                 onDismiss = { thinkingSheet = false },
+            )
+        }
+
+        if (miniMapOpen && sessionId != null) {
+            MiniMapSheet(
+                sessionId = sessionId,
+                onJump = { seq ->
+                    miniMapOpen = false
+                    // 从那一轮开始读一页（`After` 给的是"这一条之前那个 seq"，
+                    // 所以传 `seq - 1` 才是"从这一条开始"）。`seq` 从 1 起，减不到 0 以下。
+                    anchor = PageAnchor.After((seq - 1).coerceAtLeast(0))
+                    wantTop = true
+                },
+                onDismiss = { miniMapOpen = false },
             )
         }
 
@@ -3201,6 +3244,13 @@ private fun JumpRail(
     onHead: () -> Unit = {},
     /** 换回最新一页（D365）。 */
     onTail: () -> Unit = {},
+    /**
+     * 打开迷你地图（整条会话压成几十行）。
+     *
+     * 为什么挂在位置键上：这一排本来就是"在长会话里找位置"的东西，
+     * 而位置键一次只能走一条。`null` = 这一屏不给（预览/测试）。
+     */
+    onMiniMap: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
@@ -3227,6 +3277,13 @@ private fun JumpRail(
         modifier = modifier,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (onMiniMap != null) {
+                RailKey(double = false, up = true, name = "整条会话（迷你地图）", enabled = visible, map = true) {
+                    onHold()
+                    NLog.i("Perf", "位置键 迷你地图（当前第 ${anchorAt()} 条）")
+                    onMiniMap()
+                }
+            }
             RailKey(double = true, up = true, name = "滑到最上方", enabled = visible) {
                 onHold()
                 NLog.i("Perf", "位置键 最上方（当前第 ${anchorAt()} 条）")
@@ -3281,13 +3338,19 @@ private fun JumpRail(
     }
 }
 
-/** 一颗位置键：视觉 36、热区 44（看得见的大小与点得到的大小不是一件事）。 */
+/**
+ * 一颗位置键：视觉 36、热区 44（看得见的大小与点得到的大小不是一件事）。
+ *
+ * `map = true` 是第三种形态（迷你地图）：画一条竖线加三个点，不画箭头——
+ * 它不做"上一条 / 下一条"那种位移，它打开的是整条会话的目录。
+ */
 @Composable
 private fun RailKey(
     double: Boolean,
     up: Boolean,
     name: String,
     enabled: Boolean,
+    map: Boolean = false,
     onClick: () -> Unit,
 ) {
     val tint = MaterialTheme.colorScheme.onSurfaceVariant
@@ -3305,32 +3368,47 @@ private fun RailKey(
                     .clickable(enabled = enabled, onClick = onClick),
                 contentAlignment = Alignment.Center,
             ) {
-                val icon = if (up) ActionIcons.ChevronUp else ActionIcons.ChevronDown
-                if (double) {
+                if (map) {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy((-6).dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
+                        listOf(6.dp, 9.dp, 6.dp).forEach { width ->
+                            Box(
+                                modifier = Modifier
+                                    .size(width = width, height = 2.dp)
+                                    .background(tint, RoundedCornerShape(999.dp)),
+                            )
+                        }
+                    }
+                } else {
+                    val icon = if (up) ActionIcons.ChevronUp else ActionIcons.ChevronDown
+                    if (double) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy((-6).dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = name,
+                                tint = tint,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    } else {
                         Icon(
                             imageVector = icon,
                             contentDescription = name,
                             tint = tint,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = tint,
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(19.dp),
                         )
                     }
-                } else {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = name,
-                        tint = tint,
-                        modifier = Modifier.size(19.dp),
-                    )
                 }
             }
         }
@@ -3404,6 +3482,11 @@ private fun MessageArea(
     /** 点变更芯片（D381）。`null` = 这一屏不接。 */
     onOpenChange: ((ChangeRow) -> Unit)? = null,
     onOpenAllChanges: ((List<ChangeRow>) -> Unit)? = null,
+    /**
+     * 翻译这一条（D306）。**动作行第 4 颗图标与「更多 → 翻译这条」共用它**。
+     * `null` = 这一屏不接（预览/测试里挂的），那颗图标会灰着。
+     */
+    onTranslateMessage: ((String) -> Unit)? = null,
 ) {
     if (snapshot == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -4066,6 +4149,8 @@ private fun UnitBlock(
     retryEnabled: Boolean = false,
     /** 点重试（0.15av）：只传 id，动作发生时再按 id 现取。 */
     onRetryMessage: (String) -> Unit = {},
+    /** 点翻译（D306）：动作行那颗图标与「更多 → 翻译这条」共用同一个动作。 */
+    onTranslateMessage: ((String) -> Unit)? = null,
     /**
      * 这一条画不画动作行（复制 / 刷新 / 语音 / 翻译 / ⋯ / 版本）。
      *
@@ -4140,6 +4225,9 @@ private fun UnitBlock(
                         } else {
                             null
                         },
+                        onTranslate = onTranslateMessage?.let { translate ->
+                            { translate(message.id) }
+                        },
                     )
 
                     else -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -4175,6 +4263,9 @@ private fun UnitBlock(
                                 { onRetryMessage(message.id) }
                             } else {
                                 null
+                            },
+                            onTranslate = onTranslateMessage?.let { translate ->
+                                { translate(message.id) }
                             },
                         )
                     }
@@ -4237,8 +4328,13 @@ private fun stampFormatFor(context: Context): DateTimeFormatter {
         }
 }
 
-/** 0 表示库里没给，宁可不显示也不写一个假时间。 */
-private fun stampOf(context: Context, epochMillis: Long): String? =
+/**
+ * 0 表示库里没给，宁可不显示也不写一个假时间。
+ *
+ * `internal` 而不是 private：迷你地图那一屏也要用它。两处各写一份时间格式，
+ * 迟早会出现"聊天页 14:05、迷你地图 2:05 PM"。
+ */
+internal fun stampOf(context: Context, epochMillis: Long): String? =
     if (epochMillis <= 0L) null else stampFormatFor(context).format(Instant.ofEpochMilli(epochMillis))
 
 private fun putClipboard(context: Context, label: String, text: String) {
@@ -4249,8 +4345,9 @@ private fun putClipboard(context: Context, label: String, text: String) {
 /**
  * 首字母圆标。
  *
- * 先不引图片：`Assistant` 还没有实体（助手设置页未接），拿不到名字与头像字节。
- * 用首字母圆标是"诚实的占位"——它明确地不是一张脸，也不会假装自己是谁。
+ * 先不引图片：`Assistant` 已经有实体（D174，助手页能改名），但还没有头像字节——
+ * 头像存储那一条（D140）没接。所以这里用首字母圆标，它是"诚实的占位"：
+ * 明确地不是一张脸，也不会假装自己是谁。
  */
 @Composable
 private fun InitialAvatar(letter: String, size: Dp, mine: Boolean) {
@@ -4537,6 +4634,8 @@ private fun UserMessage(
     onVersion: (Long, String) -> Unit,
     /** 重试（0.15av）。`null` = 现在不能重试，按钮灰着。 */
     onRetry: (() -> Unit)? = null,
+    /** 翻译这一条（D306）。`null` = 这一条现在不能翻（那颗图标灰着）。 */
+    onTranslate: (() -> Unit)? = null,
     /** 还没落库的那一条（0.15ah）：动作行换成「发送中」，别给一排点了没反应的按钮。 */
     sending: Boolean = false,
     /** 随这一条一起发出去、还没从库里读回来的图。 */
@@ -4670,6 +4769,8 @@ private fun UserMessage(
                 onMore = onMore,
                 onRetry = onRetry,
                 retryNote = "重试这条之后",
+                onTranslate = onTranslate,
+                translateNote = "翻译这条",
                 versionControl = { VersionControl(message = message, onPick = onVersion) },
             )
         }
@@ -4697,6 +4798,8 @@ private fun AssistantMessage(
     onVersion: (Long, String) -> Unit,
     /** 重试（0.15av）。`null` = 现在不能重试，按钮灰着。 */
     onRetry: (() -> Unit)? = null,
+    /** 翻译这一条（D306）。`null` = 这一条现在不能翻（那颗图标灰着）。 */
+    onTranslate: (() -> Unit)? = null,
     /** 这一轮正在写的思考展开没有（0.15ak：和落库那条共用一份展开状态）。 */
     liveThinkingOpen: Boolean = false,
     onToggleLiveThinking: () -> Unit = {},
@@ -4780,6 +4883,8 @@ private fun AssistantMessage(
                 onMore = onMore,
                 onRetry = onRetry,
                 retryNote = "重试这一轮",
+                onTranslate = onTranslate,
+                translateNote = "翻译这条",
                 versionControl = { VersionControl(message = message, onPick = onVersion) },
             )
         }
@@ -5452,6 +5557,16 @@ private fun MessageActionRow(
     onRetry: (() -> Unit)? = null,
     /** 读屏与长按提示念的那句。灰着的时候它就是"为什么灰"。 */
     retryNote: String = "重试",
+    /**
+     * 翻译（D306）。`null` = 这一条现在不能翻（会话还没落库、或者没有「翻译」角色）。
+     *
+     * 两个入口打开的是**同一个动作**：这一排第 4 颗图标，和「更多 → 翻译这条」。
+     * 以前这里只有「更多」那一处是真的，图标那颗写死 `enabled = false`——
+     * 一个灰一个通，用户会以为翻译根本没做（`compress.md` §6.5 B 记的就是这一条）。
+     */
+    onTranslate: (() -> Unit)? = null,
+    /** 读屏与长按提示念的那句。灰着的时候它就是"为什么灰"。 */
+    translateNote: String = "翻译",
     versionControl: @Composable () -> Unit = {},
 ) {
     Row(
@@ -5460,8 +5575,7 @@ private fun MessageActionRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // 一排四个动作（用户 2026-10-24 定的最终形状）：复制 / 刷新 / 文字转语音 / 翻译。
-        // 后三个现在是灰的：turn_run、TTS、翻译都还没接。灰着而不是藏起来——
-        // 位置就是最终位置，接上之后只改 enabled，不改布局。
+        // 刷新与翻译现在都是真的；TTS 还灰着，原因写在下面对它的注释里。
         IconActionButton(
             image = ActionIcons.Copy,
             description = "复制",
@@ -5475,19 +5589,26 @@ private fun MessageActionRow(
             compact = true,
             enabled = onRetry != null,
         )
+        // TTS 这一颗**还没有用户侧的入口**，不是"没时间"：
+        // `Speak` 是模型工具（`crates/core/src/speak.rs`），它要 `ToolContext` 里的
+        // 传输层、会话音频目录与策略，而界面这一侧没有任何一条 FFI 能在**对话之外**
+        // 调一个工具。要接就得加一条这样的 FFI（会动 JNI 符号数），那是独立一件活。
+        //
+        // 现在用户能听到的路径是**通的**：模型调 `Speak` 之后，工具结果里那一行
+        // `AudioResultRow` 就地给一个播放键。所以这不是"功能没有"，是"用户点不到"。
         IconActionButton(
             image = ActionIcons.Volume2,
-            description = "文字转语音（待接 TTS）",
+            description = "文字转语音：让模型读（这一颗还不能直接点）",
             onClick = {},
             compact = true,
             enabled = false,
         )
         IconActionButton(
             image = ActionIcons.Languages,
-            description = "翻译（待接翻译）",
-            onClick = {},
+            description = if (onTranslate != null) translateNote else "$translateNote（现在不可用）",
+            onClick = { onTranslate?.invoke() },
             compact = true,
-            enabled = false,
+            enabled = onTranslate != null,
         )
         IconActionButton(
             image = ActionIcons.Ellipsis,
@@ -6150,8 +6271,6 @@ private fun Composer(
     onTools: () -> Unit = {},
     /** 「对话文件」面板（D393）：附件 / 输出 / 工作区。 */
     onFiles: () -> Unit = {},
-    /** 终端（D395）。 */
-    onTerminal: () -> Unit = {},
     /** 「＋」面板：附件入口。 */
     onPlus: () -> Unit,
     /** `false` = 这个模型明确不收图（灰掉「图片」那一项并给原因）。 */
@@ -6563,8 +6682,13 @@ private fun messageSheetItems(
         *listOfNotNull(insertDividerItem).toTypedArray(),
     )
     // 多版：两个都给。只有一版：只给"删除所有版本"——它是**清空版本记录**
-    // （连这一版一起删、正文不动，D151），所以单版也能用；"删除此版本"删到零版等于删消息，
-    // 那组动词还没做（D130），于是只在多版时出现。
+    // （连这一版一起删、正文不动，D151），所以单版也能用。
+    //
+    // 「删除此版本」只在多版时出现，这是**故意**的，不是没做完：
+    // 删到零版在语义上等于"这条消息没有了"，而那是另一个动词（「删除这条消息」）。
+    // 存储层也是这么判的——`delete_message_version` 在 `count <= 1` 时直接拒绝，
+    // 理由写的是"删了就等于删消息（用「删除这条消息」）"。
+    // 两个动词各自只在自己讲得通的时候出现，比一个动词悄悄干另一件事好。
     if (message.versionCount > 1) {
         items += SheetItem(
             label = "删除此版本",
@@ -8191,6 +8315,8 @@ private fun AddSheet(
     onPickImages: () -> Unit,
     onHint: (String) -> Unit,
     onOpenLorebook: () -> Unit,
+    /** 进「技能」那一页（D444）。与设置 → 应用设置 → 技能是同一屏。 */
+    onOpenSkills: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     SheetFrame(title = "添加", onDismiss = onDismiss) {
@@ -8222,7 +8348,10 @@ private fun AddSheet(
                 }
             }
             RowDivider(leading = 20.dp)
-            AddRow(ActionIcons.GitBranch, "技能", null) { onHint("技能待接（P5.5）") }
+            // 技能（D444）：这一行原来写的是「技能待接（P5.5）」，而 `SkillsScreen` 早就
+            // 是活的（设置 → 应用设置 → 技能也是同一屏）。一个假入口比没有更坏。
+            // 现在两处打开的是同一页，说明文字也照实写：进上下文的是 name + description。
+            AddRow(ActionIcons.GitBranch, "技能", "按需读取", onClick = onOpenSkills)
             if (compressLabel != null) {
                 RowDivider(leading = 20.dp)
                 AddRow(ActionIcons.RotateCcw, "上下文管理", compressLabel) { onCompress() }

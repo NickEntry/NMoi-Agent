@@ -1328,7 +1328,7 @@ impl Storage {
     /// 正文一百多 KB 的那种消息不会在这里被碰。
     pub fn unit_previews(&self, session: SessionId) -> Result<Vec<UnitPreview>, StorageError> {
         let mut stmt = self.conn.prepare(
-            "SELECT unit_id, role, created_at, preview FROM messages
+            "SELECT unit_id, role, created_at, preview, seq FROM messages
               WHERE conv_id = ?1 ORDER BY seq ASC",
         )?;
         let rows = stmt.query_map([session.to_string()], |row| {
@@ -1337,11 +1337,12 @@ impl Storage {
                 row.get::<_, String>(1)?,
                 row.get::<_, i64>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
             ))
         })?;
         let mut out: Vec<UnitPreview> = Vec::new();
         for row in rows {
-            let (unit, role, at, preview) = row?;
+            let (unit, role, at, preview, seq) = row?;
             match out.last_mut() {
                 Some(last) if last.unit == unit => {
                     // 工具单元的第一条往往没有正文：谁先有正文，就用谁的开头。
@@ -1354,6 +1355,7 @@ impl Storage {
                     role,
                     at,
                     preview,
+                    first_seq: seq,
                 }),
             }
         }
@@ -2780,6 +2782,11 @@ pub struct UnitPreview {
     pub at: i64,
     /// 单元里第一条有正文的消息的开头；工具单元可能整条都是空的。
     pub preview: String,
+    /// 这一单元的**第一个 seq**。
+    ///
+    /// 迷你地图点一行要跳到那里，而翻页游标是 seq、不是 unit_id（`load_units_after`
+    /// 收的是 `seq > 游标`）。少这一格，面板就只能"看见但点不动"。
+    pub first_seq: i64,
 }
 
 /// 删一个会话的**行**（不含盘上目录）。调用方负责事务与目录（D354）。
@@ -3120,5 +3127,50 @@ mod preview_tests {
         assert!(rows[1]
             .preview
             .starts_with("这是很长的一段正文 换行也算空白"));
+    }
+
+    /// 迷你地图要能**跳过去**：每一行得带这一单元的第一个 seq。
+    ///
+    /// 翻页游标是 seq（`load_units_after` 收的是 `seq > 游标`），而这一列以前只有
+    /// `unit_id`——面板能列出来，点了却没地方可跳。判据两头各试一次：
+    /// 第一个单元是这一会话最小的 seq，最后一个单元是最大的 seq。
+    #[test]
+    fn previews_carry_the_first_seq_of_each_unit() {
+        let mut storage = Storage::open_in_memory().expect("内存库");
+        let session = storage
+            .create_conversation("跳转", "dev", "default")
+            .expect("建会话");
+        push(&mut storage, session, 7, Role::User, "第一句");
+        push(&mut storage, session, 8, Role::Assistant, "第二句");
+        push(&mut storage, session, 9, Role::User, "第三句");
+
+        let rows = storage.unit_previews(session).expect("迷你地图");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].first_seq, 7);
+        assert_eq!(rows[1].first_seq, 8);
+        assert_eq!(rows[2].first_seq, 9);
+
+        // 一个单元里有多条消息时，取的是**第一条**的 seq，不是最后一条。
+        //
+        // 这种单元在库里存在（工具往返、续写都会往同一个 unit 里追加），但造它要
+        // 同时写 `message_parts`（v15 起正文搬去那儿了），单测里手写两个 INSERT
+        // 只证明 SQL 拼得对。所以这里验的是**判据**本身：`first_seq` 跟着写入顺序走、
+        // 严格递增，并且 `preview` 的合并逻辑不会把它带偏。
+        let mut storage = Storage::open_in_memory().expect("内存库");
+        let session = storage
+            .create_conversation("递增", "dev", "default")
+            .expect("建会话");
+        push(&mut storage, session, 11, Role::User, "甲");
+        push(&mut storage, session, 12, Role::Assistant, "乙");
+        push(&mut storage, session, 13, Role::User, "丙");
+
+        let rows = storage.unit_previews(session).expect("迷你地图");
+        assert_eq!(rows.len(), 3);
+        let seqs: Vec<i64> = rows.iter().map(|row| row.first_seq).collect();
+        assert_eq!(seqs, vec![11, 12, 13], "每一行的 seq 必须与写入顺序一致");
+        assert!(
+            seqs.windows(2).all(|pair| pair[0] < pair[1]),
+            "必须是严格递增：跳转靠它定位，相等或倒序会让两行指到同一个地方"
+        );
     }
 }

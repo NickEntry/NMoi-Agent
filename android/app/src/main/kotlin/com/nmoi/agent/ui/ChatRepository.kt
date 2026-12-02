@@ -203,6 +203,13 @@ internal object ChatRepository {
         val role: String,
         val at: Long,
         val preview: String,
+        /**
+         * 这一单元第一个消息的 seq。
+         *
+         * 点一行要跳到那里，而翻页游标是 seq（`loadAfter(after = seq)`），
+         * 不是 `unit`。少这一格，面板就只能"看见但点不动"。
+         */
+        val seq: Long,
     )
 
     /** 整条会话的迷你地图（D365）：几千条也只有几十 KB。 */
@@ -228,6 +235,7 @@ internal object ChatRepository {
                                 role = row.optString("role", ""),
                                 at = row.optLong("at", 0L),
                                 preview = row.optString("preview", ""),
+                                seq = row.optLong("seq", 0L),
                             ),
                         )
                     }

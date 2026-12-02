@@ -30,7 +30,7 @@ import com.nmoi.agent.ui.ConversationDrawer
 import com.nmoi.agent.ui.ConversationRepository
 import com.nmoi.agent.ui.ConversationSnapshot
 import com.nmoi.agent.ui.DebugScreen
-import com.nmoi.agent.ui.GroupScreen
+import com.nmoi.agent.ui.RouteMismatchScreen
 import com.nmoi.agent.ui.LicenseDoc
 import com.nmoi.agent.ui.LicenseDocScreen
 import com.nmoi.agent.ui.LicensesScreen
@@ -106,7 +106,11 @@ private sealed interface Route {
     /** 设置索引页：六行分组入口，本身不摆开关。 */
     data object Settings : Route
 
-    /** 设置的分组子页（外观 / 调试 各自有自己的实现，其余走 GroupScreen）。 */
+    /**
+     * 设置的分组子页。12 组里 6 组在这里各有一屏（应用设置 / 默认模型&提示词 / 外观 /
+     * 工具与工作区 / 存储 / 调试&关于），另外 6 组在根页就被转成独立路由，不会构造出
+     * 这一个（万一构造出来，落到 `RouteMismatchScreen`）。
+     */
     data class SettingsGroupRoute(val group: SettingsGroup) : Route
 
     /**
@@ -716,6 +720,9 @@ class MainActivity : ComponentActivity() {
                             onOpenFiles = { id -> backStack = backStack + Route.WorkspaceFiles(id) },
                             onOpenTerminal = { id -> backStack = backStack + Route.Terminal(id) },
                             onOpenEnvir = { backStack = backStack + Route.Envir },
+                            // 技能（D444）：与设置 → 应用设置 → 技能是同一屏，
+                            // 所以只压一层，返回直接回聊天页。
+                            onOpenSkills = { backStack = backStack + Route.Skills },
                             // 从聊天页进工作区那一页：**只压一层**。
                             //
                             // 之前这里塞了三层（工具与工作区 → 工作区列表 → 工作区），
@@ -1021,12 +1028,23 @@ class MainActivity : ComponentActivity() {
                                 onOpenLicenses = { backStack = backStack + Route.Licenses },
                             )
 
-                            else -> GroupScreen(
+                            // 下面这 6 组**不该**走到这里：它们在设置根页那一层就被转成了
+                            // 独立路由（供应商 / 助手 / 世界书 / 代理 / 安全 / 备份）。
+                            // 但 `when` 要穷尽，所以给一个说人话的出口，而不是 `else -> {}`
+                            // 那种一屏空白——空白会让人以为"设置坏了"。
+                            //
+                            // 这里原来是一个 `else -> GroupScreen(...)`。那个分支一次都进不去，
+                            // 而 `GroupScreen` 自己也只会在 `Defaults` 时列出条目，
+                            // `Defaults` 走的又是 `ModelRolesScreen`——整页等于死代码，
+                            // 连带它那 4 条"待接"文案从来没有显示过。两样一起删了。
+                            SettingsGroup.Providers,
+                            SettingsGroup.Assistants,
+                            SettingsGroup.Lorebook,
+                            SettingsGroup.Security,
+                            SettingsGroup.Proxy,
+                            SettingsGroup.Backup,
+                            -> RouteMismatchScreen(
                                 group = group,
-                                onOpenPrompts = { backStack = backStack + Route.Prompts },
-                                onOpenProvider = { backStack = backStack + Route.Provider },
-                                onOpenAssistants = { backStack = backStack + Route.Assistant },
-                                onOpenPresets = { backStack = backStack + Route.Preset },
                                 onBack = { backStack = backStack.dropLast(1) },
                             )
                         }

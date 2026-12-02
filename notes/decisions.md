@@ -7519,3 +7519,107 @@ SQLite 在同一个库里等自己，直接卡死。
   因为它说明这条判据在别的平台上没被真正验过。
 - **未实测**：真包里的附件能不能导出来（V226）。单测那份库是按实测形状造的，
   验的是"读得出来、挂得对、落得对"，不是"真包能读"。
+
+---
+
+## D491 功能盘点第一轮：把抽样做成闭合，先修四类（2026-12-02）
+
+用户这一轮的原话是「准备在下一次会话看看还有什么功能没做好没接好」。上一份交接单里
+§6.5 是**抽样**，不是闭合。这一轮先做闭合，再按 A → B → C → D 的顺序修。
+
+### 闭合怎么做的
+
+域先写下来：`Route` 的 33 个成员、`SettingsGroup` 的 12 个成员、聊天页的每个动作图标、
+`NativeBridge` 的 99 个 `external fun`、core 注册的每个工具、每个 `onHint(...)` 文案。
+轴两条：**入口 ↔ 实现**（有/无）、**文案 ↔ 实际**（对/错）。
+
+判据写成了脚本，不靠"我记得查过"：
+
+- `python3 scripts/check_settings_groups.py`（新）——12 个组每个恰好一个真落点；
+  分组页那个 `when` 不许有 `else`；两处 `when` 里不许出现枚举里没有的名字。
+- `bash scripts/check_jni_symbols.sh --expected-only`——99 个，与上一轮相同（这一轮没动接口）。
+- 99 个 `external fun` 逐个数调用点：`terminalRunJson` / `terminalWriteJson` /
+  `terminalCancelJson` 是 **0**（见下面「没修的」第 3 条）。
+
+### 修了四类
+
+**A. 死代码把四条"待接"文案一起埋了。**
+
+`MainActivity` 里 `else -> GroupScreen(...)` 这个分支一次都进不去：
+`SettingsGroup` 的 12 个成员，6 个在设置根页就被转成独立路由，另外 6 个在
+`SettingsGroupRoute` 的 `when` 里各有实现——**没有第 13 个**。
+而 `GroupScreen` 自己也只有 `Defaults` 时会列出条目，`Defaults` 走的又是 `ModelRolesScreen`，
+所以那一页永远渲染一张空板。
+
+于是它和 `pendingRows` 里那 4 条（视觉覆盖 / 主题 / 工作区根目录 / 技能）**从来没显示过**。
+上一份交接单记的是"文案过期"，实际情况更彻底：它们住在死代码里。
+
+处理：删 `GroupScreen.kt`（141 行）、删 `SettingsGroup.kt` 里的 `PendingRow` / `pendingRows`。
+那 6 个不该走到分组页的组，`when` 要穷尽，所以给了一个具名出口
+`RouteMismatchScreen`（一句实话 + 返回），不是 `else -> {}` 那种一屏空白——
+空白会让人以为"设置坏了"。配套的脚本就是上面那条。
+
+**B. 翻译一个灰一个通。**
+
+动作行第 4 颗图标写死 `enabled = false` / `onClick = {}`，而「更多 → 翻译这条」是真接的
+（`translateMessage` → `RoleRunner.complete`）。一个灰一个通，用户会以为翻译没做。
+现在两颗走**同一个动作**（`onTranslateMessage`），源按 id 现取（铁律 ①）。
+重试本来就是这个形状（`onRetry`），照着做。
+
+**C. 「＋」面板里的技能是假入口。**
+
+`AddSheet` 那一行写的是 `onHint("技能待接（P5.5）")`，而 `SkillsScreen` 早就是活的
+（设置 → 应用设置 → 技能）。现在两处打开同一屏，说明文字照实写「按需读取」——
+进上下文的是 name + description，全文由模型自己去读（D80）。
+
+**D. 构建号那一句会过期。**
+
+`DebugScreen` 写死「骨架阶段 0.0.1-dev · … 构建号等 release 链路接上再显示（P9）」。
+版本号其实运行期就能读（`PackageManager`），不必为它打开 `buildConfig`。
+新增 `BuildInfo.versionName/versionCode`；那句话改成「版本 <现读> · GPL-3.0-only ·
+提交号没有接」。提交号确实没有：按约定提交历史不写进仓库任何文件，只能构建时注入。
+
+### 顺手接上的：迷你地图（原 §6.5 C 第一条）
+
+`repo::unit_previews` / `NmoiFfi.unitPreviews` / `ChatRepository.previews` 一直在，
+`PageAnchor.After` 也一直在，但 `previews()` **一个调用点都没有**——数据白算。
+
+接它的时候发现缺一格：`UnitPreview` 只有 `unit_id`，而翻页游标是 **seq**
+（`load_units_after` 收的是 `seq > 游标`）。面板能列出来、点了却没地方可跳。
+所以 `UnitPreview` 加 `first_seq`（`SELECT … , seq`，每单元取第一条），
+FFI 的 JSON 加一格 `seq`，`PreviewRow` 跟着加。
+
+界面：位置键最上面多一颗（竖线 + 三个点，`RailKey(map = true)`）打开 `MiniMapSheet`；
+点一行 → `PageAnchor.After(seq - 1)` + `wantTop`。为什么是 `seq - 1`：
+游标语义是 `seq > 游标`，减一才是"从这一条开始"。
+
+### 验证
+
+- storage lib **90**（89 → 90，+1：`previews_carry_the_first_seq_of_each_unit`）；
+  14 组不变，全绿
+- core **983**、ffi **80**；clippy `-D warnings` 干净、`cargo fmt` 干净
+- 本机 kotlinc 全量类型检查：除已知 `R` 之外零 error（改动前后各跑一次，都是 0）
+- `check_settings_groups.py` 做过**先红后绿**，四个场景各试一次：
+  漏一组 / 加 `else` / 两边都产出 / 新增组没落点，四条都报出来了；复原后绿
+- 脚本类全部通过：`check_page_ready` / `check_page_background` / `check_page_margins` /
+  `check_swipe_row`
+- **未实测**：迷你地图在真机上的手感（点一行之后停在哪儿）、翻译图标点下去的样子。
+  本机只验到"编译过、类型检查过、单测绿"。
+
+### 没修的（写清为什么，不是漏了）
+
+1. **TTS 那一颗仍然灰着**。不是没时间：`Speak` 是**模型工具**，要 `ToolContext` 里的
+   传输层、会话音频目录与策略，而界面侧没有任何一条 FFI 能在**对话之外**调一个工具。
+   要接就得加一条这样的 FFI（会动 JNI 符号数），那是独立一件活。
+   用户能听到的路径是通的：模型调完 `Speak`，工具结果里那一行 `AudioResultRow` 就地给播放键。
+   所以这不是"功能没有"，是"用户点不到"。
+2. **MCP / 创建分支 / 递归扫描 / `facts::extract` 的 IPv4 / HF tokenizer 接 `Estimator`**：
+   与上一轮相同，都是真没做。其中 MCP 与 TTS 同属"要先问用户"的那一类。
+3. **`terminalRunJson` / `terminalWriteJson` / `terminalCancelJson` 三个 JNI 方法 0 调用点**。
+   D478 的 PTY 那一套（`PtyBridge`）走的是 `pty*Json` 六条，这三条是 D395 旧命令式终端留下的。
+   Rust 侧 `nmoi_terminal_run_json` 还在、还被 JNI 包着，但 Kotlin 侧没人调。
+   删掉它们会动 JNI 符号数（99 → 96），也可能有别的分支在用，**要不要删问用户**。
+4. **「删除此版本」只在多版时出现**——这条不是漏做，是故意的：
+   删到零版在语义上等于删消息，那是另一个动词。存储层也是这么判的
+   （`delete_message_version` 在 `count <= 1` 时直接拒绝）。只把注释里"那组动词还没做"
+   那种读起来像缺功能的说法改掉了。

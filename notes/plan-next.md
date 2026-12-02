@@ -93,6 +93,43 @@ proot 那一长串 `-b` 绑定原来只在 `EnvirSpec::command` 里拼一遍。�
 **没走真机判据**：V226（5 条）。**仍然需要一份真备份**——但这次是为了验，
 不是为了做（单测那份库是按实测形状造的，验的是"读得出来、挂得对、落得对"）。
 
+---
+
+## 2.6 这一轮做完的（D491，2026-12-02）
+
+用户要的是「看看还有什么功能没做好没接好」。先把上一份交接单里的**抽样**做成**闭合**，
+再按 A → B → C → D 修。
+
+**闭合**：`SettingsGroup` 的 12 组、`Route` 的 33 个、99 个 `external fun`、
+core 注册的工具、每个 `onHint` 文案，逐个数过。判据写成脚本
+`python3 scripts/check_settings_groups.py`（新），做过先红后绿四个场景。
+
+**修的**（每条一句）：
+
+- **死代码埋了 4 条"待接"文案**：`else -> GroupScreen` 一次都进不去（12 组全被前面接走），
+  而 `GroupScreen` 只会在 `Defaults` 时列条目、`Defaults` 又走 `ModelRolesScreen`。
+  删 `GroupScreen.kt` + `PendingRow` / `pendingRows`；那 6 个不该来的组给 `RouteMismatchScreen`
+  作具名出口，不是空白。
+- **翻译一个灰一个通**：动作行第 4 颗图标写死 `enabled = false`，而「更多 → 翻译这条」是真的。
+  两颗走同一个动作，源按 id 现取。
+- **「＋」里的技能是假入口**：那行写「技能待接（P5.5）」，而 `SkillsScreen` 早就是活的。
+  两处打开同一屏。
+- **构建号那句会过期**：新增 `BuildInfo`（`PackageManager` 现读版本号），
+  那句话改成「版本 <现读> · 提交号没有接」。
+- **迷你地图接上**（原 §6.5 C 第一条）：`previews()` 之前一个调用点都没有。补了
+  `UnitPreview.first_seq`（翻页游标是 seq，不是 unit_id），位置键最上面多一颗打开
+  `MiniMapSheet`，点一行走 `PageAnchor.After(seq - 1)`。
+
+**验证**：storage **90**（+1）、core **983**、ffi **80**；clippy / fmt 干净；
+kotlinc 全量类型检查除已知 `R` 之外零 error（改前改后各一次）；
+五个脚本全过；JNI 仍 99。
+
+**没修**（写清为什么）：TTS 那颗图标（`Speak` 是模型工具，界面侧没有"对话之外调工具"的 FFI，
+要加就得动符号数）；MCP / 创建分支 / 递归扫描 / IPv4 / HF tokenizer（真没做）；
+三个 `terminal*Json` JNI 方法 0 调用点（D395 旧命令式终端留下的，删不删问用户）。
+
+**没走真机判据**：迷你地图的手感、翻译图标点下去的样子。
+
 ## 3. 真机判据（这一轮攒下来的，按优先级）
 
 全部在 `notes/verification-sheet.md`，编号都在。**这些没走，就等于没验过。**
@@ -119,7 +156,11 @@ proot 那一长串 `-b` 绑定原来只在 `EnvirSpec::command` 里拼一遍。�
 - **`facts::extract` 认不出 IPv4**。
 - **递归扫描四个字段**（`recursiveScanning` / `excludeRecursion` / `preventRecursion` /
   `delayUntilRecursion`）保真了，行为没接。
-- **迷你地图面板 + 点条目跳转**（`previews()` 与 `PageAnchor.After` 都在，缺面板）。
+- **TTS 的用户侧入口**：`Speak` 是模型工具，界面侧没有"对话之外调一个工具"的 FFI。
+  要接就得加一条（会动 JNI 符号数）。现在用户只能等模型自己调，调完在工具结果里播。
+- **三个 `terminal*Json` JNI 方法 0 调用点**（D395 旧命令式终端留下的）：
+  `terminalRunJson` / `terminalWriteJson` / `terminalCancelJson`。**要不要删问用户**——
+  删了 JNI 从 99 掉到 96。
 - **`parts-core` / `parts-edit` / `parts-v15` 三个分支** 0 ahead、实质废弃；
   **要不要删问用户**。
 - **`origin`（codeberg）落后很多**，一直只推 github。
@@ -129,7 +170,9 @@ proot 那一长串 `-b` 绑定原来只在 `EnvirSpec::command` 里拼一遍。�
 ## 5. 已知的边界（不是 bug，别再当 bug 修）
 
 - **宿主 shell**：bionic 编的 `sh` 链不上 rootfs 里的 glibc（`CANNOT LINK EXECUTABLE`）。
-  这一档已经从菜单里删了——留着只是多一行灰的。
+  这一档**还在 `ShellTargets.all` 里**（作为容器坏了的兜底），Android 上起不来、
+  Linux 桌面上正常。以前这里写"已经从菜单里删了"，那是错的——**没删**。
+  要不要删问用户。
 - **`nmoi.db` 那一条压缩是串行瓶颈**：一个文件、一条流，8 线程帮不上。
   要再快只能切块压，而 7z 不认那种格式。
 - **固实包解压只能按 folder 并行**：一条一个大包时退化成串行，这是格式决定的。
