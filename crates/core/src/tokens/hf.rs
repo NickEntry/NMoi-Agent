@@ -117,7 +117,99 @@ pub struct HfTokenizer {
     norm: Norm,
 }
 
+/// 按路径缓存的词表加载器（D492）。
+///
+/// # 为什么必须有缓存
+///
+/// 解析一份 6 MB 的 `tokenizer.json` 实测 400 ms 上下 —— 每一轮对话都做一次，
+/// 那就是每轮白扔半秒。用户换词表的频率是"几周一次"，不是"每轮一次"。
+///
+/// # 键是路径 + 大小 + 修改时间
+///
+/// 不按内容哈希：算一份 6 MB 文件的哈希要读完整个文件，与直接解析的代价同量级，
+/// 而缓存的全部意义就是"不再读它"。
+/// 用户换了同名的文件时，大小或 mtime 一定变——这两个数变了就重新解析。
+///
+/// # 失败也缓存
+///
+/// 坏文件（解析不过）缓存成一个 `Err`：不然每次请求都重试一次解析、
+/// 每次都失败一次，等于把这个错误放大到每一轮。
+pub struct Cached(std::sync::Mutex<HashMap<String, CachedEntry>>);
+
+struct CachedEntry {
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    /// `Err` 是**已经解析过、确定不行**的那一份（见上）。
+    parsed: Result<&'static HfTokenizer, String>,
+}
+
+impl Cached {
+    fn new() -> Self {
+        Self(std::sync::Mutex::new(HashMap::new()))
+    }
+
+    /// 取一份词表。第一次调用才读盘；之后按 (路径, 大小, mtime) 命中缓存。
+    ///
+    /// 返回 `'static` 是因为**每一份文件最多 leak 一次**：命中缓存时拿到的是同一个引用；
+    /// 大小或 mtime 变了才重新解析、重新 leak 一份。词表的生命周期就是进程本身，
+    /// 而 `Estimator` 到处按值传、只借引用——不 leak 的话调用点要各自持有 `Arc`，
+    /// 那会把 `SessionConfig`（`Copy`）整条链改成带所有权。
+    pub fn load(&self, path: &std::path::Path) -> Result<&'static HfTokenizer, String> {
+        let key = path.to_string_lossy().into_owned();
+        let meta = std::fs::metadata(path).map_err(|e| format!("读不到 {key}：{e}"))?;
+        if !meta.is_file() {
+            return Err(format!("{key} 不是普通文件"));
+        }
+        let size = meta.len();
+        let modified = meta.modified().ok();
+        {
+            let guard = self.0.lock().map_err(|_| "词表缓存锁坏了".to_string())?;
+            if let Some(entry) = guard.get(&key) {
+                if entry.size == size && entry.modified == modified {
+                    return entry.parsed.clone();
+                }
+            }
+        }
+        let text = std::fs::read_to_string(path).map_err(|e| format!("读不到 {key}：{e}"))?;
+        let parsed: Result<&'static HfTokenizer, String> = match HfTokenizer::from_json(&text) {
+            Ok(tokenizer) => Ok(Box::leak(Box::new(tokenizer))),
+            Err(error) => Err(format!("{key}：{error}")),
+        };
+        if let Ok(mut guard) = self.0.lock() {
+            guard.insert(
+                key,
+                CachedEntry {
+                    size,
+                    modified,
+                    parsed: parsed.clone(),
+                },
+            );
+        }
+        parsed
+    }
+}
+
+/// 进程内那一份。词表是只读数据，一份就够。
+pub fn cache() -> &'static Cached {
+    static CELL: std::sync::OnceLock<Cached> = std::sync::OnceLock::new();
+    CELL.get_or_init(Cached::new)
+}
+
+impl std::fmt::Debug for HfTokenizer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.brief())
+    }
+}
+
 impl HfTokenizer {
+    /// 只写"这是哪一档、多大"——整个词表不该进日志，那是几 MB 的字符串。
+    ///
+    /// 手写而不是 derive：`Estimator` 是 `Debug` 的，它借着一份 `&HfTokenizer`，
+    /// 于是 `Estimator` 的 `{:?}` 会把这个字段一起吐出来。真吐出来就是几十 MB。
+    pub fn brief(&self) -> String {
+        format!("{:?}/{} 词", self.kind, self.vocab.len())
+    }
+
     /// 从 `tokenizer.json` 的原文解析。
     pub fn from_json(text: &str) -> Result<Self, HfError> {
         let root: Value = serde_json::from_str(text).map_err(|e| HfError::Json(e.to_string()))?;

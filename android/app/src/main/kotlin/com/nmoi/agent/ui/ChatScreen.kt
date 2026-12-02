@@ -924,6 +924,11 @@ internal fun ChatScreen(
                     lorebookJson = lorebook,
                     skillsBlock = skills,
                     assistantSystem = assistant.system,
+                    // 面板与真实请求用同一份词表（D492）：两套口径会给出
+                    // "面板说还剩 12k、发出去却被拒"这种差。
+                    tokenizerPath = currentModel?.id?.let { id ->
+                        tokenizerPath(context, id)
+                    },
                 )
             }.getOrDefault(JSONObject())
         }

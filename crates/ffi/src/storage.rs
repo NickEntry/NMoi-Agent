@@ -1605,6 +1605,12 @@ struct BreakdownExtra {
     skills_block: Option<String>,
     /// 这一轮的上下文窗口（token）。给了才算「剩余空间」；不给就不出那一行。
     window: Option<u64>,
+    /// 这一轮该用的词表路径（D492）。与 `turn_run` 的 `tokenizer` 同一个值。
+    ///
+    /// 面板与真实请求必须用**同一份**词表：两套口径会给出"面板说还剩 12k、
+    /// 发出去却被拒"这种差，而两个数各自都看着合理。
+    #[serde(default)]
+    tokenizer: Option<String>,
     #[serde(default)]
     tool_definitions: Vec<ToolDefTokens>,
 }
@@ -1754,9 +1760,23 @@ pub extern "C" fn nmoi_context_breakdown_json(
                     .map_err(storage_error)?,
                 None => Vec::new(),
             };
+            let tokenizer = extra
+                .tokenizer
+                .as_deref()
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .and_then(|path| {
+                    // 读不到就不带：面板退回 tiktoken 那一级，`level` 会如实写 l1。
+                    nmoi_core::tokens::hf::cache()
+                        .load(std::path::Path::new(path))
+                        .map_err(|reason| {
+                            eprintln!("[tokenizer] 面板这一轮不用导入的词表：{reason}");
+                        })
+                        .ok()
+                });
             let estimator = model
                 .as_deref()
-                .map(|model| Estimator::new(model, &calibrations));
+                .map(|model| Estimator::with_vocabulary(model, &calibrations, tokenizer));
             let level = estimator.as_ref().map_or(Level::L0, |it| it.level());
             let mut breakdown = nmoi_core::budget::breakdown_of_units(&units, estimator.as_ref());
             // 附件路径那几行已经从历史里挪到「附件」了，这里把它的 token 扣掉——

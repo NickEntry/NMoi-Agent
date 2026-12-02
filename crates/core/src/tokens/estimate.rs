@@ -16,8 +16,14 @@ use super::estimate_tokens;
 pub enum Level {
     /// 字符近似。零成本、随内容种类摆动 ±2 倍。
     L0,
-    /// 本地 BPE。
+    /// 本地 BPE（tiktoken 词表）。
     L1,
+    /// 用户导入的**真词表**（HF `tokenizer.json`，D438/D492）。
+    ///
+    /// 单列一级而不是并进 L1：两者的计数口径差得很远（实测同一段中文，
+    /// tiktoken o200k 数 6,380，DeepSeek 自己的词表数 5,280——差 21%）。
+    /// 并进同一档的话，两套校准会互相污染，而污染的样子是"数字只是偏一点点"。
+    L2,
 }
 
 impl Level {
@@ -25,6 +31,7 @@ impl Level {
         match self {
             Level::L0 => "l0",
             Level::L1 => "l1",
+            Level::L2 => "l2",
         }
     }
 
@@ -32,6 +39,7 @@ impl Level {
         match text {
             "l0" => Some(Level::L0),
             "l1" => Some(Level::L1),
+            "l2" => Some(Level::L2),
             _ => None,
         }
     }
@@ -39,10 +47,14 @@ impl Level {
     /// 未校准时的安全系数（D96）。只该作用在**绝对线判定**上，不该写进展示值。
     ///
     /// 数字来自对账实测的最坏低估幅度：L0 1.32（中英混排）、L1 1.056（同一批文本）。
+    /// L2 是**真词表**逐 token 数出来的，不存在估算误差，所以不给余量——
+    /// 给它乘一个系数等于替上游的 chat template 猜（那部分我们没算进去，
+    /// 但也不该用"多算 10%"来糊，那是另一件事，要单独补）。
     pub fn safety(self) -> f64 {
         match self {
             Level::L0 => 1.3,
             Level::L1 => 1.1,
+            Level::L2 => 1.0,
         }
     }
 }
@@ -83,6 +95,12 @@ pub struct Estimator<'a> {
     model: &'a str,
     calibration: &'a [Calibration],
     vocab: Vocab,
+    /// 用户导入的那份真词表（D492）。给了就用它，不给走 tiktoken 那一套。
+    ///
+    /// 借引用而不是持有一份：`HfTokenizer` 解析一次 400 ms 上下、占几十 MB，
+    /// 而 `Estimator` 是个到处按值传的轻对象。谁加载、谁缓存是调用方的事
+    /// （进程内只该有一份，见 `tokens::hf::Cached`）。
+    external: Option<&'a super::hf::HfTokenizer>,
 }
 
 impl<'a> Estimator<'a> {
@@ -92,6 +110,19 @@ impl<'a> Estimator<'a> {
             model,
             calibration,
             vocab: bpe::vocab_for_model(model),
+            external: None,
+        }
+    }
+
+    /// 带外部词表的那一版（D492）：命中用户条目时用它，算不准才退回 tiktoken。
+    pub fn with_vocabulary(
+        model: &'a str,
+        calibration: &'a [Calibration],
+        external: Option<&'a super::hf::HfTokenizer>,
+    ) -> Self {
+        Self {
+            external,
+            ..Self::new(model, calibration)
         }
     }
 
@@ -109,6 +140,9 @@ impl<'a> Estimator<'a> {
     /// 这条接口存在的意义是让调用方（面板、报告）能把"退化了"说出来，
     /// 而不是把 L0 的数当 L1 展示。
     pub fn level(&self) -> Level {
+        if self.external.is_some() {
+            return Level::L2;
+        }
         match bpe::count(self.vocab, "") {
             Some(_) => Level::L1,
             None => Level::L0,
@@ -163,6 +197,10 @@ impl<'a> Estimator<'a> {
     }
 
     fn raw_of(&self, text: &str) -> (Level, u32) {
+        // 真词表优先：它逐 token 数出来，不存在"估算"这一层。
+        if let Some(tokenizer) = self.external {
+            return (Level::L2, tokenizer.count(text) as u32);
+        }
         match bpe::count(self.vocab, text) {
             Some(tokens) => (Level::L1, tokens),
             // 没编 `bpe` feature，或词表初始化失败：退 L0，并且这个退让是看得见的（level）。
@@ -219,10 +257,11 @@ mod tests {
 
     #[test]
     fn level_strings_round_trip() {
-        for level in [Level::L0, Level::L1] {
+        for level in [Level::L0, Level::L1, Level::L2] {
             assert_eq!(Level::parse(level.as_str()), Some(level));
         }
-        assert_eq!(Level::parse("l2"), None);
+        // 认不出的级别仍然给 None（老库里有拼错的值时据此跳过，而不是猜一档）。
+        assert_eq!(Level::parse("l9"), None);
     }
 
     #[test]
@@ -338,6 +377,77 @@ mod tests {
             .expect("收下");
         assert_eq!(updated.samples, 4, "要在旧文档上累加，不能另起一份");
         assert!(updated.ratio > 1.0);
+    }
+
+    /// 外部词表（D492）：给了就用它，级别报 L2，且不进 tiktoken 那一档的校准桶。
+    #[test]
+    fn an_external_vocabulary_takes_over_and_reports_l2() {
+        let tok = super::super::hf::HfTokenizer::from_json(
+            r#"{
+                "added_tokens": [],
+                "normalizer": null,
+                "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false, "use_regex": true},
+                "model": {
+                    "type": "BPE",
+                    "vocab": {"h":0,"e":1,"l":2,"o":3,"he":4,"ll":5,"hello":6},
+                    "merges": ["h e", "l l", "he ll", "hell o"]
+                }
+            }"#,
+        )
+        .expect("解析小词表");
+
+        let none: [Calibration; 0] = [];
+        let plain = Estimator::new("some/model", &none);
+        let with_vocab = Estimator::with_vocabulary("some/model", &none, Some(&tok));
+
+        assert_eq!(with_vocab.level(), Level::L2);
+        assert_eq!(with_vocab.estimate("hello").level, Level::L2);
+        // 真词表数出来的是 1 个 token（`hello` 在词表里）；tiktoken 那一档不会是这个数。
+        assert_eq!(with_vocab.estimate("hello").raw, 1);
+        assert_eq!(with_vocab.estimate("hello").tokens, 1);
+
+        // 不给外部词表时行为一个字都没变。
+        assert_ne!(plain.level(), Level::L2);
+        assert_eq!(plain.level(), plain.estimate("hello").level);
+
+        // L2 不乘安全系数：它是逐 token 数出来的，不是估算。
+        assert!((Level::L2.safety() - 1.0).abs() < 1e-9);
+        assert_eq!(with_vocab.estimate("hello").budgeted(), 1);
+    }
+
+    /// L2 的校准不能与 L1 混用：同一段文本两者的口径差 21%（实测），
+    /// 混在一档里会让因子朝两个方向互相拽。
+    #[test]
+    fn l2_calibration_is_its_own_bucket() {
+        // 类别从文本算，不写死：`classify("hello")` 是 Ascii 而不是 Mixed。
+        let class = classify("hello");
+        let mut l1 = Calibration::new("m", Level::L1, class, 0);
+        l1.ratio = 1.2;
+        l1.samples = super::super::calibrate::MIN_SAMPLES;
+        let mut l2 = Calibration::new("m", Level::L2, class, 0);
+        l2.ratio = 1.02;
+        l2.samples = super::super::calibrate::MIN_SAMPLES;
+        let calibrations = [l1, l2];
+        let tok = super::super::hf::HfTokenizer::from_json(
+            r#"{
+                "added_tokens": [],
+                "normalizer": null,
+                "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false, "use_regex": true},
+                "model": {"type": "BPE", "vocab": {"h":0,"e":1,"l":2,"o":3,"hello":4},
+                          "merges": ["h e", "he ll", "hell o"]}
+            }"#,
+        )
+        .expect("解析小词表");
+        let estimator = Estimator::with_vocabulary("m", &calibrations, Some(&tok));
+        let estimate = estimator.estimate("hello");
+        assert_eq!(estimate.level, Level::L2);
+        assert_eq!(estimate.class, class);
+        // 用的是 L2 那一份因子，不是 L1 的 1.2。
+        assert!(
+            (estimate.factor - 1.02).abs() < 1e-9,
+            "{:?}",
+            estimate.factor
+        );
     }
 
     /// `level()` 必须和 `estimate()` 真的走的那条路一致：

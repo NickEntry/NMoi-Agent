@@ -1213,6 +1213,29 @@ fn parse_voice(root: &Value) -> FfiResult<Option<nmoi_core::voicecaps::VoiceCaps
     Ok(Some(caps))
 }
 
+/// 这一轮该用的 tokenizer 词表（D492）。
+///
+/// `tokenizer` 是**用户导入的 `tokenizer.json` 的绝对路径**（界面那边已经按条目顺序
+/// 匹配好了，这里不再判规则——两处各判一次迟早不一致）。
+///
+/// 给不出就返回 `None`：**不因为词表加载失败让这一轮失败**。词表是"算得更准"，
+/// 不是"能跑起来"的前提；拿不到就退回 tiktoken 那一级，界面上该显示的数仍然有，
+/// 只是级别是 L1 而不是 L2。
+fn parse_tokenizer(root: &Value) -> Option<&'static nmoi_core::tokens::hf::HfTokenizer> {
+    let path = root.get("tokenizer")?.as_str()?.trim();
+    if path.is_empty() {
+        return None;
+    }
+    match nmoi_core::tokens::hf::cache().load(std::path::Path::new(path)) {
+        Ok(borrowed) => Some(borrowed),
+        Err(reason) => {
+            // 说清是哪一份、为什么没用上，但**不中断这一轮**。
+            eprintln!("[tokenizer] 这一轮不用导入的词表：{reason}");
+            None
+        }
+    }
+}
+
 fn policy_for(input: &TurnInput) -> AssistantPolicy {
     // 容器要有 rootfs 才能开（D172）：没有坐标就只是"界面看着能开"。
     let container = input.envir.is_some();
@@ -1472,8 +1495,12 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
 
         // 语音合成（0.17d）：与 `client` 共用同一份代理句柄，但走二进制回包那条路。
         let voice_transport = crate::proxy::transport();
+        // 这一轮用哪份词表（D492）：界面按条目顺序挑好，这里只负责加载（带缓存）。
+        let tokenizer =
+            parse_tokenizer(&serde_json::from_str::<Value>(text).unwrap_or(Value::Null));
         let session_config = SessionConfig {
             calibrations: &calibrations,
+            tokenizer,
             // 自动重试还没接到设置面（D70 的 UI 还不存在），所以 FFI 这条路先不重发：
             // 一个用户关不掉的开关，比没有这个开关更糟。
             retry: None,
@@ -1845,8 +1872,11 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
             .calibrations(&input.model, input.now_ms)
             .map_err(|error| FfiError::new("storage", error.to_string()))?;
         let voice_transport = crate::proxy::transport();
+        let tokenizer =
+            parse_tokenizer(&serde_json::from_str::<Value>(text).unwrap_or(Value::Null));
         let session_config = SessionConfig {
             calibrations: &calibrations,
+            tokenizer,
             retry: None,
             allow_new_version,
             suppress_compression: false,
@@ -2487,6 +2517,47 @@ mod tests {
         assert!(absent.is_none());
         let nulled = parse_voice(&json!({ "voice": null })).expect("null 与没给一样");
         assert!(nulled.is_none());
+    }
+
+    /// 词表路径（D492）：给了且能读，返回那一份；不给、给空串、读不到，一律 `None`。
+    ///
+    /// 判据是"**不因为词表坏了让这一轮失败**"：它是"算得更准"，不是"能不能跑"。
+    #[test]
+    fn tokenizer_path_is_optional_and_never_fatal() {
+        // 没给 / 给空串：`None`，不报错。
+        assert!(parse_tokenizer(&json!({})).is_none());
+        assert!(parse_tokenizer(&json!({ "tokenizer": "" })).is_none());
+        assert!(parse_tokenizer(&json!({ "tokenizer": "   " })).is_none());
+        // 不是字符串：也当没给（配置是界面拼的，类型错不该中断一轮对话）。
+        assert!(parse_tokenizer(&json!({ "tokenizer": 42 })).is_none());
+        // 路径不存在：仍然 `None`，不是 panic 也不是 Err。
+        assert!(parse_tokenizer(&json!({ "tokenizer": "/nonexistent/x.json" })).is_none());
+
+        // 真给一份能解析的：拿到的就是这个文件。
+        let dir = std::env::temp_dir().join(format!("nmoi-tok-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let path = dir.join("t.json");
+        std::fs::write(
+            &path,
+            r#"{"added_tokens":[],"normalizer":null,
+                "pre_tokenizer":{"type":"ByteLevel","add_prefix_space":false,"use_regex":true},
+                "model":{"type":"BPE","vocab":{"h":0,"e":1,"l":2,"o":3,"hello":4},
+                         "merges":["h e","he ll","hell o"]}}"#,
+        )
+        .expect("写词表");
+        let loaded = parse_tokenizer(&json!({ "tokenizer": path.to_str().unwrap() }))
+            .expect("这份词表该能用");
+        // 判据是"它真的在数"，不是"数出某个特定值"：这一份是手写的小词表，
+        // 具体的切法由合并表决定，钉死一个数字只会让这条测试变成"我上次数了几"。
+        assert!(loaded.count("hello") > 0);
+        // 再取一次：走缓存，拿到的是同一个地址（按路径 + 大小 + mtime 命中）。
+        let again = parse_tokenizer(&json!({ "tokenizer": path.to_str().unwrap() }))
+            .expect("第二次也该能用");
+        assert!(
+            std::ptr::eq(loaded, again),
+            "同一份文件必须命中缓存，而不是再解析一遍"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 面板上关掉的工具名只认字符串，写错一个类型就要点名（0.17e）。

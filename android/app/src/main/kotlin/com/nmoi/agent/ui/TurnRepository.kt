@@ -154,6 +154,29 @@ private suspend fun skillsBlock(context: android.content.Context): String? {
         ?.takeIf { it.isNotBlank() }
 }
 
+/**
+ * 这一轮的模型该用哪份词表（D492）。`null` = 没有条目命中，core 退回 tiktoken 那一级。
+ *
+ * 匹配规则在 [TokenizerProfiles.pick]（纯逻辑、有单测），这里只做两件事：
+ * 把条目按顺序喂进去、把命中的那一份换成**绝对路径**。
+ *
+ * 文件不在也算没命中：索引里记着 `bytes > 0`，但用户可能从文件管理器里删了它。
+ * 那种情况下退回内置词表，不该让这一轮发不出去。
+ */
+internal fun tokenizerPath(context: Context, modelId: String): String? {
+    val pick = TokenizerProfiles.pick(modelId, TokenizerProfileStore.load(context))
+    val profile = when (pick) {
+        is TokenizerPick.Profile -> pick.profile
+        TokenizerPick.Builtin -> return null
+    }
+    val file = TokenizerProfileStore.file(context, profile.id)
+    if (!file.isFile || file.length() <= 0L) {
+        NLog.w("Token", "「${profile.name}」的词表文件不在了：退回内置词表")
+        return null
+    }
+    return file.absolutePath
+}
+
 internal object TurnRepository {
     suspend fun send(
         context: Context,
@@ -345,6 +368,18 @@ internal object TurnRepository {
                             .also { row -> if (key != null) row.put("api_key", key) },
                     )
                     .put("model", model.id)
+                    // 词表（D492）：用户导入的 `tokenizer.json` 里，按条目顺序第一个命中的那份。
+                    //
+                    // 匹配在界面做，core 只收**一个绝对路径**——两边各判一次规则迟早不一致，
+                    // 而"用错了词表"不报错，只是所有数字悄悄偏一截。
+                    //
+                    // 没命中就不发这个字段：core 那边退回 tiktoken 那一级（L1），
+                    // 该显示的 token 数照常有，只是级别低一档。
+                    .also { row ->
+                        tokenizerPath(context, model.id)?.let { path ->
+                            row.put("tokenizer", path)
+                        }
+                    }
                     // 工作区句柄 0 = 没绑（FFI 那边 `optional_u64(...).filter(|id| *id != 0)` 会忽略它）。
                     .put("workspace", workspace.getOrNull() ?: 0L)
                     .put("native_shell", nativeShell)

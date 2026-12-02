@@ -500,6 +500,12 @@ pub struct SessionConfig<'a> {
     /// 技能根目录（D379）：`/skills` 前缀映射到它，可写。
     /// `None` = 这一轮没装技能，`/skills/...` 会如实说一句。
     pub skills_root: Option<&'a std::path::Path>,
+    /// 这一轮该用的**真词表**（D492）：用户导入的 `tokenizer.json` 里，按条目顺序
+    /// 第一个命中的那份。`None` = 没有条目命中，照旧走 tiktoken 那一级。
+    ///
+    /// 借引用：`HfTokenizer` 解析一次 400 ms、占几十 MB，而 `SessionConfig` 是 `Copy`
+    /// 的、到处按值传。谁加载、谁缓存是调用方的事。
+    pub tokenizer: Option<&'a crate::tokens::hf::HfTokenizer>,
 }
 
 // 手写 Debug：`dyn Cancellation` 没有 Debug，而配置打日志时想知道的是"会不会被取消"。
@@ -550,6 +556,7 @@ impl Default for SessionConfig<'_> {
             transport: None,
             tools_off: &[],
             skills_root: None,
+            tokenizer: None,
         }
     }
 }
@@ -1400,7 +1407,7 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
     let model = config
         .plan
         .map_or(base.model.as_str(), |plan| plan.model.as_str());
-    let estimator = Estimator::new(model, config.calibrations);
+    let estimator = Estimator::with_vocabulary(model, config.calibrations, config.tokenizer);
 
     // 1.5 造请求前先过绝对线（D90）。**判定要在落库之前**：这一步拒绝之后调用方会
     // 压缩再重来，要是用户消息已经写进去了，重试就会变成两条一模一样的话。

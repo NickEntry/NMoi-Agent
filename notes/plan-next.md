@@ -151,8 +151,9 @@ kotlinc 全量类型检查除已知 `R` 之外零 error（改前改后各一次�
 
 ## 4. 更远的（不急，写下来免得忘）
 
-- **HF tokenizer 接进 `Estimator` / 压缩判据**（`notes/design/tokenizer-profiles.md`
-  有设计，没接）。
+- ~~HF tokenizer 接进 `Estimator`~~ —— **已做（D493）**：`Level::L2` 单列一档，
+  `turn_run` / `regenerate_turn` / `context_breakdown` 各收一个可选的 `tokenizer` 路径
+  （只加 JSON 字段，JNI 仍 99）。剩下的是 §6 usage 落库与 §8 旧估算退役。
 - ~~`facts::extract` 认不出 IPv4~~ —— **已做（D492）**：新增 `FactKind::Address`，
   端口单独留一条数字。这是**行为变更**：以前能过的摘要现在会因丢地址被拒。
 - ~~递归扫描四个字段~~ —— **已做（D492）**：册级开关 + 三个条目级字段都生效，

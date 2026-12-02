@@ -124,10 +124,12 @@ internal fun ContextPanelSheet(
                 )
             }
             Text(
-                text = if (level == "l1") {
-                    "本地词表 + 校准；不是端点的账单"
-                } else {
-                    "字符近似（还没跑过一轮，或没编本地词表）"
+                text = when (level) {
+                    // L2 = 用户导入的真词表（D492）：逐 token 数出来，不存在"估算"那一层。
+                    // 仍然标「预估」——端点账单那一栏是另一件事（`usage` 三列）。
+                    "l2" -> "你导入的词表逐 token 数出来的；不是端点的账单"
+                    "l1" -> "本地词表 + 校准；不是端点的账单"
+                    else -> "字符近似（还没跑过一轮，或没编本地词表，或没有条目命中）"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -375,6 +377,12 @@ internal fun buildExtra(
      * 不传的话「系统提示词」这一行只算全局那段——用户设了助手提示词就会少算。
      */
     assistantSystem: String? = null,
+    /**
+     * 这一轮该用的词表路径（D492）。与 `turn_run` 递的是同一个值——
+     * 面板与真实请求必须用**同一份**词表，否则会出现"面板说还剩 12k、
+     * 发出去却被拒"这种差，而两个数各自都看着合理。
+     */
+    tokenizerPath: String? = null,
 ): JSONObject {
     val doc = JSONObject()
     val system = PromptVars.compose(null, AppSettings.globalSystem(context), assistantSystem)
@@ -385,6 +393,7 @@ internal fun buildExtra(
     if (lorebookJson.isNotBlank()) doc.put("lorebook", lorebookJson)
     if (skillsBlock.isNotBlank()) doc.put("skills_block", skillsBlock)
     if (window > 0) doc.put("window", window)
+    if (!tokenizerPath.isNullOrBlank()) doc.put("tokenizer", tokenizerPath)
     // 图片**不算进附件**（用户 2026-11-26 改的口径）：附件那一行只算
     // "上下文里带的附件路径"（`/chat/<文件名>` 那几行），那是从历史里挪出来的。
     // 图片的 token 与字节不成正比，而它也不在附件路径那一段里。
