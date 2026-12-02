@@ -72,10 +72,10 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      20,638,029
-sha256   125816a0b181971600d38f8e9c08b42f（前 32）
-commit   006f842（D491：功能盘点第一轮——删死页、接通翻译与技能、接上迷你地图）
-CI run   46838271223（七 job 全绿，含 test (windows-latest)）
+字节      20,647,885
+sha256   e1d1031bf9b20588f3601cd9492ed2ce（前 32）
+commit   df17a15（D492：递归扫描四字段生效 + IPv4 成为硬事实）
+CI run   46882170702（七 job 全绿，含 test (windows-latest)）
 JNI      99 个（未变：这一轮没动接口）
 schema   v22（未变）
 四样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
@@ -83,7 +83,8 @@ schema   v22（未变）
           JNI 对账：Kotlin 声明的 99 个在 .so 里都有（脚本当场跑过）
           装之前确认目标不是目录；装之后 `cmp` 一次
 
-上一份      20,630,325 / a58f9c74251e3f86e2e9e549e4cd9a71 / 7f10b8d（run 46711288855，D490）
+上一份      20,638,029 / 125816a0b181971600d38f8e9c08b42f / 006f842（run 46838271223，D491）
+再上一份    20,630,325 / a58f9c74251e3f86e2e9e549e4cd9a71 / 7f10b8d（run 46711288855，D490）
 再上一份    20,605,289 / fe4ff38a9115b39e5dc9145dda803b50 / 43b2c4f（run 46675605488，D486–D489）
 再上一份    20,590,793 / bd5be7d54caa4d02092574103fbdfe91 / 5810ca4（run 46635154957，D485）
 再上一份    20,596,685 / c590538f12effee31bfc9e1a4a9a82d1 / fa85b24（run 46581128616，D484）
