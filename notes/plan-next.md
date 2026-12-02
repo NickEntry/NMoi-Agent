@@ -153,9 +153,10 @@ kotlinc 全量类型检查除已知 `R` 之外零 error（改前改后各一次�
 
 - **HF tokenizer 接进 `Estimator` / 压缩判据**（`notes/design/tokenizer-profiles.md`
   有设计，没接）。
-- **`facts::extract` 认不出 IPv4**。
-- **递归扫描四个字段**（`recursiveScanning` / `excludeRecursion` / `preventRecursion` /
-  `delayUntilRecursion`）保真了，行为没接。
+- ~~`facts::extract` 认不出 IPv4~~ —— **已做（D492）**：新增 `FactKind::Address`，
+  端口单独留一条数字。这是**行为变更**：以前能过的摘要现在会因丢地址被拒。
+- ~~递归扫描四个字段~~ —— **已做（D492）**：册级开关 + 三个条目级字段都生效，
+  8 层上限；界面上补了册设置面板（以前册级那几项根本没有入口）。
 - **TTS 的用户侧入口**：`Speak` 是模型工具，界面侧没有"对话之外调一个工具"的 FFI。
   要接就得加一条（会动 JNI 符号数）。现在用户只能等模型自己调，调完在工具结果里播。
 - **三个 `terminal*Json` JNI 方法 0 调用点**（D395 旧命令式终端留下的）：

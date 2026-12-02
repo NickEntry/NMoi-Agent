@@ -1172,16 +1172,15 @@ mod tests {
 
     /// 2026-11-26：真端点（test1）实测出来的两件事，一条被闸拦住、一条是**缺口**。
     ///
-    /// **拦住的**：模型会把硬事实（这里是一条路径）顺手省掉。`check_coverage` 认这个，
-    /// 缺了就把草稿退回去重写——下面第一条就是这个。
+    /// **拦住的**：模型会把硬事实（这里是一条路径 + 一个绑定地址）顺手省掉。
+    /// `check_coverage` 认这个，缺了就把草稿退回去重写。
     ///
-    /// **缺口（没拦）**：它把 `127.0.0.1` 这种绑定地址省掉了（实测那版摘要写的是
-    /// "端口 8790 处于监听状态"，而"只听本机"和"对外"是两件事）。
-    /// `facts::extract` 只把**路径 / 命令 / 错误码**算硬事实，IPv4 不在里面，
-    /// 所以这种丢失是静默的。要补就得动 `facts` 的抽取规则（会牵动所有覆盖率判据），
-    /// 单独一轮做。这里把它**记成已知缺口**，不假装拦住了。
+    /// 以前记成"已知缺口"的那一半（IPv4 不算硬事实，实测那版摘要写的是
+    /// "端口 8790 处于监听状态"，而"只听本机"和"对外"是两件事）现在补上了：
+    /// `facts::extract` 认 `FactKind::Address`（D492）。所以这条测试的判据也跟着变——
+    /// 只补路径、不补地址，现在**过不去**。
     #[test]
-    fn a_summary_that_drops_a_path_is_refused() {
+    fn a_summary_that_drops_a_path_or_an_address_is_refused() {
         let session = SessionId::new();
         let above = vec![turn(
             session,
@@ -1191,7 +1190,7 @@ mod tests {
             "LISTEN 127.0.0.1:8790 pid 4182，`/v1/chat/completions` 返回 200，/health 返回 404",
             120,
         )];
-        // 实测那一版摘要：路径都在，但把绑定地址省了（那是缺口，不是这里要验的）。
+        // 实测那一版摘要：路径都在，但把绑定地址省了。
         let dropped = "store.py 已在运行：端口 8790 处于监听状态，/health 返回 404。";
         let report = check_coverage(&above, dropped);
         assert!(!report.is_complete(), "路径丢了就该拒：{report:?}");
@@ -1201,8 +1200,23 @@ mod tests {
             report.summary()
         );
 
-        // 补上之后就算过（长度与软事实不拦）。
-        let fixed = "store.py 在 8790 上监听；`/v1/chat/completions` 返回 200，/health 返回 404。";
+        // 只补路径、不补地址：**还是拒**（这一条就是补缺口之后新增的判据）。
+        let path_only =
+            "store.py 在 8790 上监听；`/v1/chat/completions` 返回 200，/health 返回 404。";
+        let report = check_coverage(&above, path_only);
+        assert!(
+            !report.is_complete(),
+            "地址也是硬事实，省掉它不该算过：{report:?}"
+        );
+        assert!(
+            report.summary().contains("127.0.0.1"),
+            "退回时要点名缺的那个地址：{}",
+            report.summary()
+        );
+
+        // 两样都补上才算过（长度与软事实不拦）。
+        let fixed =
+            "store.py 在 127.0.0.1:8790 上监听；`/v1/chat/completions` 返回 200，/health 返回 404。";
         assert!(
             check_coverage(&above, fixed).is_complete(),
             "补上硬事实就该过：{:?}",

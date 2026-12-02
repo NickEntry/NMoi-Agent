@@ -1226,6 +1226,53 @@ mod tests {
         })
     }
 
+    /// JSON → 结构体 → `plan`：册级开关与条目级三项**真的影响注入**，不只是保真。
+    ///
+    /// 这一条是 D492 的验收：`recursiveScanning` / `preventRecursion` /
+    /// `excludeRecursion` / `delayUntilRecursion` 四个字段以前只做到"读写不丢"，
+    /// 行为没接。判据是**注入条数**，不是字段值——字段值对而行为没接，正是以前的状态。
+    #[test]
+    fn recursion_flags_from_json_actually_drive_the_plan() {
+        use crate::lorebook::{plan, HistoryLine};
+        use crate::message::Role;
+
+        let document = |recursive: bool, prevent: bool, exclude: bool, delay: u32| {
+            json!({
+                "name": "递归",
+                "scanDepth": 4,
+                "recursiveScanning": recursive,
+                "entries": [
+                    { "uid": 0, "key": ["关键词"], "comment": "甲",
+                      "content": "内容-甲，里面提到甲", "position": 0 },
+                    { "uid": 1, "key": ["提到甲"], "comment": "乙", "content": "内容-乙",
+                      "position": 0, "preventRecursion": prevent,
+                      "excludeRecursion": exclude, "delayUntilRecursion": delay }
+                ]
+            })
+        };
+        let history = [HistoryLine::new(Role::User, "关键词")];
+        let count = |recursive, prevent, exclude, delay| {
+            let mut notes = ImportNotes::default();
+            let book = st_import(&document(recursive, prevent, exclude, delay), &mut notes)
+                .expect("读得出来");
+            plan(&book, &history).len()
+        };
+
+        // 册级关着：只有甲。
+        assert_eq!(count(false, false, false, 0), 1);
+        // 册级开着：乙被甲的内容拉进来。
+        assert_eq!(count(true, false, false, 0), 2);
+        // 乙被标记为 `excludeRecursion`：只有主关键词能唤它，递归源不行。
+        assert_eq!(count(true, false, true, 0), 1);
+        // 乙要等第 1 层：甲在第 0 层进来、乙在第 1 层，正好。
+        assert_eq!(count(true, false, false, 1), 2);
+        // 乙要等第 2 层：链条只到第 1 层就断了。
+        assert_eq!(count(true, false, false, 2), 1);
+        // 甲被标记为 `preventRecursion` 的那个方向要看甲，这里验乙自己：
+        // 乙的 `preventRecursion` 只影响它往下游传，不影响它自己被拉进来。
+        assert_eq!(count(true, true, false, 0), 2);
+    }
+
     /// 往返：ST 进 → ST 出，字段集合必须完全一致（D457 的核心判据）。
     ///
     /// 这条测的不是"值对不对"，是"**有没有丢字段**"。用户最在意的是

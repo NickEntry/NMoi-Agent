@@ -45,6 +45,12 @@ pub enum FactKind {
     Command,
     /// 错误码、常量名、协议词（`E0282` / `INVALID_ARGUMENT`）。
     Code,
+    /// IPv4 地址（`127.0.0.1`）。
+    ///
+    /// 单列一类而不是塞进 `Path`：地址与路径在排查时是**两种事实**——
+    /// "服务在 127.0.0.1:8790 上"与"配置在 /etc/x.conf"丢掉哪一半都接不上。
+    /// 而且地址里有点和数字，不先认出来就会被切碎成几个"数字"软项。
+    Address,
     /// 数字（版本、行数、端口、token 数）。默认是软项。
     Number,
     /// 蛇形标识符（`check_coverage`）。
@@ -59,6 +65,7 @@ impl FactKind {
             FactKind::Path => "path",
             FactKind::Command => "command",
             FactKind::Code => "code",
+            FactKind::Address => "address",
             FactKind::Number => "number",
             FactKind::Identifier => "identifier",
             FactKind::Unfinished => "unfinished",
@@ -128,6 +135,33 @@ fn code_re() -> &'static Regex {
     RE.get_or_init(|| {
         Regex::new(r"\b(?:E\d{4}|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|HTTP\s?\d{3})\b")
             .expect("错误码正则写得出来")
+    })
+}
+
+/// 点分数字的**整段**（`1.2.3` / `1.2.3.4` / `1.2.3.4.5` 都是同一类，段数不等）。
+///
+/// 不用 lookaround：Rust 的 `regex` 不支持它（那是 `fancy-regex` 的事），
+/// 而为一个 IP 判断去引一个包不划算。改成"先贪心吃完一整段点分数字，再校验段数"——
+/// 这样 `1.2.3.4.5` 会作为一段 5 节的东西被整体拒绝，而不是被截成 `1.2.3.4` 硬认下来。
+fn dotted_runs() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"[0-9]+(?:\.[0-9]+)+").expect("点分数字正则写得出来"))
+}
+
+/// 一段点分数字是不是合法 IPv4：正好四节、每节 1–3 位、值 0–255。
+fn is_ipv4(candidate: &str) -> bool {
+    let parts: Vec<&str> = candidate.split('.').collect();
+    if parts.len() != 4 {
+        return false;
+    }
+    parts.iter().all(|part| {
+        !part.is_empty()
+            && part.len() <= 3
+            && part.bytes().all(|byte| byte.is_ascii_digit())
+            && part
+                .parse::<u16>()
+                .map(|value| value <= 255)
+                .unwrap_or(false)
     })
 }
 
@@ -255,6 +289,23 @@ pub fn best_key(text: &str) -> Option<(String, FactKind)> {
 /// 一字都不能丢；助手自己写的措辞可以概括——所以标识符在 `strict` 下才是硬项。
 pub fn extract_text(text: &str, strict: bool) -> Vec<RawFact> {
     let mut facts: Vec<RawFact> = Vec::new();
+
+    // 地址先认：`127.0.0.1` 里有点和数字，落到后面会被 `path_re` / `number_re`
+    // 切碎成几条软项，拼不回来。
+    //
+    // 端口**不**收进来（`127.0.0.1:8790` 只取地址）：地址与端口在正文里常被写成两半，
+    // 合成一条会让"地址改了、端口没改"这种半截改动看不出来。端口本来就会被
+    // `number_re` 单独收成一条数字事实。
+    for found in dotted_runs().find_iter(text) {
+        if is_ipv4(found.as_str()) {
+            push(
+                &mut facts,
+                found.as_str(),
+                FactKind::Address,
+                Severity::Hard,
+            );
+        }
+    }
 
     // 路径在两种消息里都是硬项：丢了路径，摘要就没法拿来接着干活
     for found in path_re().find_iter(text) {
@@ -480,6 +531,57 @@ mod tests {
             facts.iter().all(|fact| fact.severity == Severity::Hard),
             "路径 / 命令 / 错误码都该是硬项"
         );
+    }
+
+    /// IPv4（D492）：以前 `path_re` 与 `code_re` 都不认它，地址在摘要里整条消失。
+    #[test]
+    fn recognises_ipv4_addresses() {
+        let facts = extract(&message("服务在 127.0.0.1 上监听"));
+        let keys = keys(&facts);
+        assert!(keys.contains(&"127.0.0.1".to_string()), "{keys:?}");
+        let address = facts
+            .iter()
+            .find(|fact| fact.key == "127.0.0.1")
+            .expect("地址要留下");
+        assert_eq!(address.kind, FactKind::Address);
+        assert_eq!(address.severity, Severity::Hard);
+    }
+
+    /// 端口只收地址那一半：`127.0.0.1:8790` → 地址 + 数字两条。
+    ///
+    /// 合起来当一条会让"地址改了、端口没改"这种半截改动在摘要里看不出来。
+    #[test]
+    fn ipv4_drops_the_port_but_keeps_it_as_a_number() {
+        let facts = extract(&message("连 10.0.0.7:8790 那个"));
+        let keys = keys(&facts);
+        assert!(keys.contains(&"10.0.0.7".to_string()), "{keys:?}");
+        assert!(
+            keys.contains(&"8790".to_string()),
+            "端口要单独留下：{keys:?}"
+        );
+        assert!(
+            !keys.iter().any(|key| key.contains(':')),
+            "不该有带端口的整串：{keys:?}"
+        );
+    }
+
+    /// 四段、每段 0–255 才算地址。版本号与三段小数都不该被硬认。
+    #[test]
+    fn ipv4_needs_four_octets_in_range() {
+        for text in ["版本 1.2.3", "1.2.3.4.5 太长", "256.1.1.1 越界"] {
+            let facts = extract(&message(text));
+            assert!(
+                !facts.iter().any(|fact| fact.kind == FactKind::Address),
+                "「{text}」不该被认成地址"
+            );
+        }
+        for text in ["0.0.0.0", "255.255.255.255", "192.168.1.100"] {
+            let facts = extract(&message(text));
+            assert!(
+                facts.iter().any(|fact| fact.kind == FactKind::Address),
+                "「{text}」是合法地址"
+            );
+        }
     }
 
     #[test]

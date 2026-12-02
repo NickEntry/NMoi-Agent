@@ -432,7 +432,7 @@ pub struct LorebookEntry {
     #[serde(default)]
     pub outlet_name: String,
     /// 生成类型白名单（`normal` / `continue` / `impersonate` / `swipe` /
-    /// `regenerate` / `quiet`）。空 = 全类型。**生效**（第 3 批接）。
+    /// `regenerate` / `quiet`）。空 = 全类型。**生效**。
     #[serde(default)]
     pub triggers: Vec<String>,
 
@@ -443,13 +443,15 @@ pub struct LorebookEntry {
     /// STscript 自动化 id。**保真**：本应用没有脚本执行，读存导，不生效。
     #[serde(default)]
     pub automation_id: String,
-    /// 不参与递归（`preventRecursion`）。**保真**（第 3 批做递归时接）。
+    /// 不参与递归（`preventRecursion`）：这一条能被激活，但它的内容不去激活别人。
+    /// **生效**（D492）。
     #[serde(default)]
     pub prevent_recursion: bool,
-    /// 不被别的条目递归激活（`excludeRecursion`）。**保真**（第 3 批接）。
+    /// 不被别的条目递归激活（`excludeRecursion`）：只有主关键词能唤它。
+    /// **生效**（D492）。
     #[serde(default)]
     pub exclude_recursion: bool,
-    /// 只在递归第 N 层才参与。**保真**（第 3 批接）。
+    /// 只在递归第 N 层及之后才被激活。0 = 不延迟。**生效**（D492）。
     #[serde(default)]
     pub delay_until_recursion: u32,
     /// 拿人设描述做匹配源。**保真**：本应用没有角色卡。
@@ -570,6 +572,23 @@ impl LorebookEntry {
     /// 两步（D307）：主关键词先命中，再由次级关键词和 [SelectiveLogic] 决定算不算激活。
     /// `key_secondary` 为空、或者 `selective` 关着时第二步不参与。
     pub fn is_active(&self, history: &[HistoryLine<'_>], global_scan_depth: usize) -> bool {
+        self.is_active_with(history, global_scan_depth, "")
+    }
+
+    /// 递归层用的那一版（D492）：`extra` 是上一层激活的条目内容拼成的一段文本。
+    ///
+    /// **只有"命中"这一步看 `extra`**。`delay`（会话长度）与 `cooldown`（从末尾数第几条）
+    /// 仍然只看 `history`——那两个数说的是"会话进展到哪儿"，不是"匹配到了什么"。
+    /// 把 `extra` 拼进 `history` 会让它们一起变，而那是两件事。
+    ///
+    /// 只有 `extra` 命中时**不看次级关键词**：次级那一关问的是"同一个扫描窗口里
+    /// 还有没有别的词"，而递归源不是窗口里的一行。
+    pub fn is_active_with(
+        &self,
+        history: &[HistoryLine<'_>],
+        global_scan_depth: usize,
+        extra: &str,
+    ) -> bool {
         if !self.enabled {
             return false;
         }
@@ -585,8 +604,10 @@ impl LorebookEntry {
         let reach = scan.saturating_add(self.sticky);
         let window = scan_window(history, reach);
         let nearest = window.iter().rev().position(|line| self.matches(line.text));
+        // 递归源命中：它不占"最近提到过"那个位置，所以也不进冷却判断。
+        let extra_hit = !extra.is_empty() && self.matches(extra);
         let Some(nearest) = nearest else {
-            return false;
+            return extra_hit;
         };
         if nearest >= reach {
             return false;
@@ -748,7 +769,8 @@ pub struct LorebookData {
     #[serde(default)]
     pub token_budget: u32,
     /// 条目内容命中别的关键词时再激活一轮（ST 的 `recursiveScanning`）。
-    /// **保真**（第 3 批接）。
+    /// **生效**（D492）：已激活条目的内容成为下一层的匹配源，逐层扩散到
+    /// 没有新条目或 [MAX_RECURSION_DEPTH] 层为止。
     #[serde(default)]
     pub recursive_scanning: bool,
     /// ST 的扩展容器。**原样保留**——ST 官方明确要求工具不得剥离、校验或修改它，
@@ -1190,6 +1212,14 @@ struct Candidate<'a> {
     score: usize,
 }
 
+/// 递归扫描最多扩散几层。
+///
+/// ST 没有层数上限，靠"这一轮没有新条目进来"自然收敛。这里加一个上限是因为
+/// 一本手写的世界书完全可能造出 A 提到 B、B 提到 A 的环——没有上限就是死循环，
+/// 而那是**用户的数据**，不该让程序卡死。8 层已经远超正常用法（ST 的实际使用里
+/// 两层就够）。
+const MAX_RECURSION_DEPTH: usize = 8;
+
 /// 算出要注入哪些内容、按什么顺序、放在哪。
 ///
 /// 这是**不带上下文**的版本：概率按种子 0 掷（等于固定结果）、不按角色过滤、
@@ -1220,18 +1250,91 @@ pub fn plan_with(
     }
     let global_scan = book.scan_depth;
 
-    let mut candidates: Vec<Candidate<'_>> = book
-        .entries
-        .iter()
-        // `tool_call_` 那几条管的是请求体里的工具定义（0.17f），不是给人看的设定：
-        // 它们既不进上下文，也不该因为关键词命中而变成一条空消息。
-        .filter(|entry| !entry.name.trim().starts_with(crate::tooldefs::PREFIX))
-        // `Outlet` 不自动注入：它的内容只在 `{{outlet::名字}}` 展开时出现。
-        .filter(|entry| entry.position.auto_injects())
-        .filter(|entry| character_allows(entry, context))
-        .filter(|entry| trigger_allows(entry, context))
-        .filter(|entry| entry.is_active(history, global_scan))
-        .filter(|entry| roll_passes(entry, context.turn_seed))
+    // 递归扫描（D492）：已激活条目的**内容**再当一次匹配源，逐层扩散。
+    //
+    // 三个字段各管一件事，缺一条就有一套用法走不通：
+    // - `recursiveScanning`（册级）：整册开不开这件事。关着时下面三个字段全部不参与。
+    // - `preventRecursion`（条目级）：**这一条不进递归源**——它命中了，但它的内容
+    //   不去激活别人。用在"提示类"条目上，避免一句说明把一串设定全拉进来。
+    // - `excludeRecursion`（条目级）：**这一条不能被递归激活**——只有主关键词能唤它。
+    // - `delayUntilRecursion = N`：这一条只在第 N 层及之后才被递归激活。
+    //   0 = 不延迟（任何层都行）。用在"顺着关系链才该出现"的条目上。
+    //
+    // 顺序要紧：先算第 0 层（主关键词），再拿这一层激活的内容去扫第 1 层。
+    // 同一层里新进来的条目**不**参与本层的扫描——否则同层内的先后就取决于
+    // 遍历顺序，同一份数据两次算出来的结果会不一样。
+    let recursive = book.recursive_scanning;
+    // 递归源：**只放上一层激活的内容**，不混进 `history`。
+    // 混进去会让 `delay`（会话长度）与 `cooldown`（从末尾数第几条）跟着变，
+    // 而那两个数说的是"会话进展到哪儿"。
+    let mut extra = String::new();
+    let mut taken: BTreeSet<&str> = BTreeSet::new();
+    let mut picked: Vec<&LorebookEntry> = Vec::new();
+    let mut depth = 0usize;
+    loop {
+        let mut added: Vec<&LorebookEntry> = Vec::new();
+        for entry in book.entries.iter() {
+            if taken.contains(entry.id.as_str()) {
+                continue;
+            }
+            // `tool_call_` 那几条管的是请求体里的工具定义（0.17f），不是给人看的设定：
+            // 它们既不进上下文，也不该因为关键词命中而变成一条空消息。
+            if entry.name.trim().starts_with(crate::tooldefs::PREFIX) {
+                continue;
+            }
+            // `Outlet` 不自动注入：它的内容只在 `{{outlet::名字}}` 展开时出现。
+            if !entry.position.auto_injects() {
+                continue;
+            }
+            if !character_allows(entry, context) || !trigger_allows(entry, context) {
+                continue;
+            }
+            // 递归层（`depth > 0`）的额外两道门。第 0 层是主关键词，不受它们影响——
+            // 那两个字段说的是"递归"这件事，不是"这条条目能不能出现"。
+            if depth > 0 {
+                if entry.exclude_recursion {
+                    continue;
+                }
+                if entry.delay_until_recursion as usize > depth {
+                    continue;
+                }
+            }
+            // 递归层里，`preventRecursion` 的条目仍然能被激活，只是不进下一层的源。
+            if !entry.is_active_with(history, global_scan, &extra) {
+                continue;
+            }
+            if !roll_passes(entry, context.turn_seed) {
+                continue;
+            }
+            added.push(entry);
+        }
+        if added.is_empty() {
+            break;
+        }
+        for entry in &added {
+            taken.insert(entry.id.as_str());
+            picked.push(entry);
+        }
+        // 没有下一层可扫：册级关着、或者到上限、或者这一层全是 `preventRecursion`。
+        if !recursive || depth + 1 >= MAX_RECURSION_DEPTH {
+            break;
+        }
+        let fresh: Vec<&str> = added
+            .iter()
+            .filter(|entry| !entry.prevent_recursion)
+            .map(|entry| entry.content.as_str())
+            .collect();
+        if fresh.is_empty() {
+            break;
+        }
+        // 新源 = **只有这一层新进来的内容**，不是全部已激活的：
+        // 把全部拼进去会让"第 3 层才该出现"的条目在第 2 层就看见第 3 层的字。
+        extra = fresh.join("\n");
+        depth += 1;
+    }
+
+    let mut candidates: Vec<Candidate<'_>> = picked
+        .into_iter()
         .map(|entry| Candidate {
             entry,
             score: match entry.use_group_scoring {
@@ -1652,6 +1755,140 @@ mod tests {
 
         entry.scan_depth = Some(2);
         assert!(active(&entry, &history));
+    }
+
+    // ---- 递归扫描（D492）----
+
+    /// 一条只在命中时出现的条目，内容里带一个词，用来串下一层。
+    fn chained(id: &str, keyword: &str, content: &str) -> LorebookEntry {
+        let mut entry = entry(id, Position::TopOfChat, false, &[keyword]);
+        entry.content = content.to_string();
+        entry
+    }
+
+    fn recursive_book(entries: Vec<LorebookEntry>) -> LorebookData {
+        let mut book = book(entries);
+        book.recursive_scanning = true;
+        book
+    }
+
+    /// 册级关着时，三个条目级字段全部不参与：只按主关键词激活。
+    #[test]
+    fn recursion_off_ignores_the_three_entry_flags() {
+        let mut second = chained("e2", "提到甲", "内容-乙");
+        second.delay_until_recursion = 1;
+        let book = book(vec![chained("e1", "关键词", "内容-甲"), second]);
+        assert!(!book.recursive_scanning);
+        // 甲命中 → 内容里有"提到甲"，但册级没开，乙不该进来。
+        let plan = plan(&book, &[HistoryLine::new(Role::User, "关键词")]);
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].content, "内容-甲");
+    }
+
+    /// 开了之后：甲的内容成为匹配源，乙因此被激活。
+    #[test]
+    fn recursion_pulls_in_the_next_link() {
+        let book = recursive_book(vec![
+            chained("e1", "关键词", "内容-甲，里面提到甲"),
+            chained("e2", "提到甲", "内容-乙"),
+        ]);
+        let plan = plan(&book, &[HistoryLine::new(Role::User, "关键词")]);
+        let contents: Vec<&str> = plan.iter().map(|row| row.content.as_str()).collect();
+        assert!(contents.contains(&"内容-甲，里面提到甲"), "第一层要进来");
+        assert!(contents.contains(&"内容-乙"), "第二层要跟着进来");
+    }
+
+    /// `preventRecursion`：这一条能被激活，但它的内容不去激活别人。
+    #[test]
+    fn prevent_recursion_stops_the_chain() {
+        let mut first = chained("e1", "关键词", "内容-甲，里面提到甲");
+        first.prevent_recursion = true;
+        let book = recursive_book(vec![first, chained("e2", "提到甲", "内容-乙")]);
+        let plan = plan(&book, &[HistoryLine::new(Role::User, "关键词")]);
+        assert_eq!(plan.len(), 1, "甲进来，但乙不该被它的内容拉进来");
+        assert_eq!(plan[0].content, "内容-甲，里面提到甲");
+    }
+
+    /// `excludeRecursion`：只有主关键词能唤它，递归源唤不动。
+    #[test]
+    fn exclude_recursion_only_answers_the_primary_keyword() {
+        let mut second = chained("e2", "提到甲", "内容-乙");
+        second.exclude_recursion = true;
+        let book = recursive_book(vec![chained("e1", "关键词", "内容-甲，里面提到甲"), second]);
+
+        // 递归源里有"提到甲"，但乙被排除在递归之外。
+        let only_primary = plan(&book, &[HistoryLine::new(Role::User, "关键词")]);
+        assert_eq!(only_primary.len(), 1);
+
+        // 主关键词里直接出现"提到甲"，乙就进来了。
+        let with_primary_hit = plan(&book, &[HistoryLine::new(Role::User, "关键词 提到甲")]);
+        assert_eq!(with_primary_hit.len(), 2);
+    }
+
+    /// `delayUntilRecursion = N`：第 N 层及之后才被递归激活。
+    #[test]
+    fn delay_until_recursion_waits_for_its_depth() {
+        // 链条：关键词 → 甲（提到甲）→ 乙（提到乙）→ 丙
+        let build = |delay: u32| {
+            let mut third = chained("e3", "提到乙", "内容-丙");
+            third.delay_until_recursion = delay;
+            recursive_book(vec![
+                chained("e1", "关键词", "内容-甲，里面提到甲"),
+                chained("e2", "提到甲", "内容-乙，里面提到乙"),
+                third,
+            ])
+        };
+        let history = [HistoryLine::new(Role::User, "关键词")];
+
+        // 不延迟：丙在第 2 层就被拉进来。
+        assert_eq!(plan(&build(0), &history).len(), 3);
+        // 等第 2 层：丙在第 2 层，还是进得来。
+        assert_eq!(plan(&build(2), &history).len(), 3);
+        // 等第 3 层：链条只到第 2 层就断了，丙进不来。
+        assert_eq!(plan(&build(3), &history).len(), 2);
+    }
+
+    /// 互相提到的两条不能把程序卡死，也不能重复注入。
+    #[test]
+    fn a_cycle_converges_without_duplicates() {
+        let book = recursive_book(vec![
+            chained("e1", "关键词", "内容-甲，里面提到乙"),
+            chained("e2", "提到乙", "内容-乙，里面提到甲"),
+            chained("e3", "提到甲", "内容-丙，里面提到关键词"),
+        ]);
+        let plan = plan(&book, &[HistoryLine::new(Role::User, "关键词")]);
+        assert_eq!(plan.len(), 3, "三条各进来一次，不会因为环而重复");
+        let mut ids: Vec<&str> = plan.iter().map(|row| row.entry_id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["e1", "e2", "e3"]);
+    }
+
+    /// 递归源不改变 `delay` / `cooldown` 的判据：它们只看会话历史。
+    ///
+    /// 这条是这一批最容易做错的地方——把递归内容拼进 `history` 会让会话"变长"，
+    /// 于是 `delay` 提前满足、`cooldown` 的"从末尾数第几条"也整体偏移。
+    #[test]
+    fn recursion_does_not_disturb_delay_or_cooldown() {
+        // 乙要会话满 4 条才出现，而历史只有 1 条：递归源再长也不该让它进来。
+        let mut second = chained("e2", "提到甲", "内容-乙");
+        second.delay = 4;
+        let book = recursive_book(vec![chained("e1", "关键词", "内容-甲，里面提到甲"), second]);
+        let delayed = plan(&book, &[HistoryLine::new(Role::User, "关键词")]);
+        assert_eq!(delayed.len(), 1, "历史只有 1 条，delay=4 的条目不该进");
+
+        // 冷却：乙最近刚被提到过（第 0 条），先不注入。
+        let mut third = chained("e3", "提到甲", "内容-丙");
+        third.cooldown = 1;
+        let book = recursive_book(vec![chained("e1", "关键词", "内容-甲，里面提到甲"), third]);
+        let cooled = plan(
+            &book,
+            &[
+                HistoryLine::new(Role::User, "提到甲"),
+                HistoryLine::new(Role::User, "关键词"),
+            ],
+        );
+        // 丙的冷却只看历史：最后一条是"关键词"，不是"提到甲"，所以不冷却，能进。
+        assert!(cooled.iter().any(|row| row.entry_id == "e3"));
     }
 
     #[test]

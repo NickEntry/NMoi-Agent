@@ -67,6 +67,8 @@ internal fun LorebookScreen(context: Context, databasePath: String, onBack: () -
     var notice by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<EditTarget?>(null) }
     var deleting by remember { mutableStateOf<DeleteTarget?>(null) }
+    /** 打开着设置的那一册（D492）。 */
+    var settingsBook by remember { mutableStateOf<String?>(null) }
     var creating by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<List<JSONObject>?>(null) }
     // 导出（D464）：先选格式，再写文件。`exportPending` 是"这次要导哪几册"。
@@ -465,6 +467,8 @@ internal fun LorebookScreen(context: Context, databasePath: String, onBack: () -
                     },
                     onExport = { exportPending = listOf(bookId) },
                     onDelete = { deleting = DeleteTarget(bookId, null) },
+                    // 册设置（D492）：册级那几项以前没有入口，递归扫描因此整体打不开。
+                    onOpenSettings = { settingsBook = bookId },
                     onEditEntry = { entryId -> editing = EditTarget(bookId, entryId) },
                     onToggleEntry = { entryId, on ->
                         commit { LorebookStore.setEntryEnabled(it, bookId, entryId, on) }
@@ -740,8 +744,30 @@ internal fun LorebookScreen(context: Context, databasePath: String, onBack: () -
             )
         }
 
-        deleting?.let { target ->
-            val targetBook = book(target.bookId)
+        settingsBook?.let { bookId ->
+            val target = book(bookId)
+            if (target == null) {
+                LaunchedEffect(bookId) { settingsBook = null }
+            } else {
+                BookSettingsSheet(
+                    book = target,
+                    onApply = { fields ->
+                        commit { next ->
+                            val row = LorebookStore.book(next, bookId) ?: return@commit next
+                            val keys = fields.keys()
+                            while (keys.hasNext()) {
+                                val key = keys.next()
+                                row.put(key, fields.get(key))
+                            }
+                            next
+                        }
+                    },
+                    onDismiss = { settingsBook = null },
+                )
+            }
+        }
+
+        deleting?.let { target ->            val targetBook = book(target.bookId)
             val entryName = target.entryId?.let { id ->
                 targetBook?.let { LorebookStore.entry(it, id)?.optString("name") }
             }
@@ -1047,6 +1073,8 @@ private fun BookCard(
     onAddEntry: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
+    /** 打开这一册的设置（D492）：扫描深度 / 预算 / 递归扫描。 */
+    onOpenSettings: () -> Unit = {},
     onEditEntry: (String) -> Unit,
     onToggleEntry: (String, Boolean) -> Unit,
     onDeleteEntry: (String) -> Unit,
@@ -1159,6 +1187,7 @@ private fun BookCard(
                 ) {
                     ChipButton("新建条目", primary = false, onClick = onAddEntry)
                     Spacer(Modifier.weight(1f))
+                    IconActionButton(ActionIcons.GearSelf, "册设置", onOpenSettings, compact = true)
                     IconActionButton(ActionIcons.Share2, "导出这一册", onExport, compact = true)
                     IconActionButton(ActionIcons.Trash2, "删除这一册", onDelete, compact = true)
                 }
@@ -1296,6 +1325,12 @@ private fun EntrySheet(
     var filterExclude by remember { mutableStateOf(entry.optBoolean("characterFilterExclude", false)) }
     var triggers by remember { mutableStateOf(LorebookStore.joinKeywords(entry, "triggers")) }
     var selective by remember { mutableStateOf(entry.optBoolean("selective", true)) }
+    // 递归三项（D492）。与册级 `recursiveScanning` 配合，详见编辑页底部那一段。
+    var preventRecursion by remember { mutableStateOf(entry.optBoolean("preventRecursion", false)) }
+    var excludeRecursion by remember { mutableStateOf(entry.optBoolean("excludeRecursion", false)) }
+    var delayUntilRecursion by remember {
+        mutableStateOf(entry.optInt("delayUntilRecursion", 0).toString())
+    }
 
     val key = listOf(
         name, content, position, role, keywords, secondary, logic, wholeWords,
@@ -1304,6 +1339,7 @@ private fun EntrySheet(
         outletName, probability, useProbability, group, groupOverride, groupWeight,
         useGroupScoring, ignoreBudget, filterNames, filterTags, filterExclude, triggers,
         selective,
+        preventRecursion, excludeRecursion, delayUntilRecursion,
     )
     LaunchedEffect(key) {
         delay(100)
@@ -1339,7 +1375,14 @@ private fun EntrySheet(
                 .put("characterFilterTags", LorebookStore.splitKeywords(filterTags))
                 .put("characterFilterExclude", filterExclude)
                 .put("triggers", LorebookStore.splitKeywords(triggers))
-                .put("selective", selective),
+                .put("selective", selective)
+                // 递归三项（D492）。键名照 ST：读的时候 `format.rs` 认的就是这三个。
+                .put("preventRecursion", preventRecursion)
+                .put("excludeRecursion", excludeRecursion)
+                .put(
+                    "delayUntilRecursion",
+                    delayUntilRecursion.trim().toIntOrNull()?.coerceIn(0, 99) ?: 0,
+                ),
         )
     }
 
@@ -1435,6 +1478,36 @@ private fun EntrySheet(
                 value = delay,
                 onChange = { delay = it },
                 placeholder = "延迟：会话前几条里不激活（0 = 关）",
+                number = true,
+            )
+
+            // ---- 递归（D492）----
+            //
+            // 三个条目级字段要跟册级的 `recursiveScanning` 一起看，所以这里写清
+            // "整册没开的话这三项都不生效"——不然用户拨了没反应，会以为坏了。
+            Spacer(Modifier.height(10.dp))
+            SheetLabel("递归")
+            Text(
+                text = "整册的「递归扫描」在册设置里。没开的话，下面三项都不生效。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            ToggleLine(
+                "不参与递归",
+                "这一条能被激活，但它的内容不去激活别的条目",
+                preventRecursion,
+            ) { preventRecursion = it }
+            ToggleLine(
+                "不被递归激活",
+                "只有主关键词能唤它；别的条目提到它不算",
+                excludeRecursion,
+            ) { excludeRecursion = it }
+            Spacer(Modifier.height(6.dp))
+            LoreField(
+                value = delayUntilRecursion,
+                onChange = { delayUntilRecursion = it },
+                placeholder = "等到第几层递归才参与（0 = 不延迟）",
                 number = true,
             )
 
@@ -1745,6 +1818,91 @@ private fun Hint(text: String) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 2.dp),
     )
+}
+
+/**
+ * 一册的设置（D492）。
+ *
+ * # 为什么要有这一页
+ *
+ * 册级那几项（扫描深度 / 预算 / **递归扫描**）以前在界面上**没有入口**：
+ * 只有「新建册」那张表单，建完之后就再也改不到。
+ * 而递归那三个条目级字段是跟着册级开关走的——开关打不开，等于整件事不可用。
+ *
+ * # 改一个字段就落一次
+ *
+ * 与条目编辑页同一套做法：`LaunchedEffect(key)` 等 100 ms 再落盘，输入中途不写。
+ * 这样「拨一下开关」不需要再按保存，也不会因为退出页面而丢。
+ *
+ * 判据与条目页一致：数字框留空按默认值处理，不写成 0（0 在这几项里各有含义：
+ * `scanDepth = 0` 是"不扫历史"、`tokenBudget = 0` 是"不限"——那是两个完全不同的意思，
+ * 不能拿同一个兜底值糊过去）。
+ */
+@Composable
+private fun BookSettingsSheet(
+    book: JSONObject,
+    onApply: (JSONObject) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var scanDepth by remember { mutableStateOf(book.optInt("scanDepth", 4).toString()) }
+    var tokenBudget by remember { mutableStateOf(book.optInt("tokenBudget", 0).toString()) }
+    var recursive by remember { mutableStateOf(book.optBoolean("recursiveScanning", false)) }
+
+    val key = listOf(scanDepth, tokenBudget, recursive)
+    LaunchedEffect(key) {
+        delay(100)
+        onApply(
+            JSONObject()
+                .put("scanDepth", scanDepth.trim().toIntOrNull()?.coerceIn(0, 999) ?: 4)
+                .put("tokenBudget", tokenBudget.trim().toIntOrNull()?.coerceIn(0, 1_000_000) ?: 0)
+                .put("recursiveScanning", recursive),
+        )
+    }
+
+    SheetFrame(title = "册设置", onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+        ) {
+            SheetLabel("扫描")
+            LoreField(
+                value = scanDepth,
+                onChange = { scanDepth = it },
+                placeholder = "默认扫描最近几条消息（条目没填时用它）",
+                number = true,
+            )
+            Spacer(Modifier.height(8.dp))
+            LoreField(
+                value = tokenBudget,
+                onChange = { tokenBudget = it },
+                placeholder = "这一册最多占多少 token（0 = 不限）",
+                number = true,
+            )
+
+            Spacer(Modifier.height(12.dp))
+            SheetLabel("递归")
+            ToggleLine(
+                "递归扫描",
+                "已激活条目的内容再当一次匹配源，逐层扩散。" +
+                    "条目级的「不参与递归 / 不被递归激活 / 等第几层」跟着这一项走。",
+                recursive,
+            ) { recursive = it }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = if (recursive) {
+                    "开着：一条命中之后，它内容里提到的词会再激活别的条目，最多 8 层。"
+                } else {
+                    "关着：只有你这句话直接命中的条目会进来。"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+        }
+    }
 }
 
 @Composable
