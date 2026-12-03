@@ -99,8 +99,13 @@ fn build_job(
     let calibrations = storage
         .calibrations(&model, now)
         .map_err(|error| FfiError::new("storage", error.to_string()))?;
-    let estimator =
-        Estimator::with_vocabulary(&model, &calibrations, crate::turn::parse_tokenizer(root));
+    // 内置兜底那份对非 DeepSeek 家族只是近似：绝对线判定要多留一点余量（D496）。
+    let tokenizer = crate::turn::parse_tokenizer(root);
+    let estimator = if crate::turn::tokenizer_is_builtin(root) {
+        Estimator::with_builtin_vocabulary(&model, &calibrations, tokenizer)
+    } else {
+        Estimator::with_vocabulary(&model, &calibrations, tokenizer)
+    };
     // 每个单元的 token 数走与判据、面板同一个估算器（D494）：`breakdown_of_units`
     // 会把思考与工具参数也算进去，跟"这次请求实际送出去多少"是同一份口径。
     let cost = |unit: &AtomicUnit| {

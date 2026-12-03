@@ -1,7 +1,13 @@
 name: ci
 
 on:
+  # 文档进不了包（docs/notes/README 都是 .md），所以这类提交不重打 APK——
+  # APK 指纹那条提交正好是 `notes/build.md`，它本来也不该触发一次构建。
+  # **LICENSES/ 不能忽略**：它要进 assets/notices，缺了包就不合格。
   push:
+    paths-ignore:
+      - '**.md'
+      - 'notes/**'
   pull_request:
   workflow_dispatch:
 
@@ -10,103 +16,18 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  test:
-    name: test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: 单元测试与集成测试
-        run: cargo test --workspace --all-targets --locked
-      - name: CLI 冒烟（真实打开 / 体检 / 备份链路）
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo run --locked -p nmoi-cli -- version
-          cargo run --locked -p nmoi-cli -- init ./ci-nmoi.db
-          cargo run --locked -p nmoi-cli -- doctor ./ci-nmoi.db
-          cargo run --locked -p nmoi-cli -- backup ./ci-nmoi.db ./ci-backup/nmoi.db
-      # C 侧 ABI 验收：真编一个 C 程序链接 cdylib。只在 ubuntu 跑——
-      # windows 上的 cc 是 MSVC 那套，命令行和链接参数都不一样，
-      # 而这一层要证明的是"ABI 形状对不对"，同一份测试跑两边收益很小。
-      - name: C 侧 ABI 验收（P6.1）
-        if: matrix.os == 'ubuntu-latest'
-        run: ./scripts/ffi_smoke.sh
-      # 7z 写入器的外部验收（D425）：只证明"我们自己解得开"是不够的，
-      # 用户拿别的解压器解——所以这里真调一次 7z 命令行。
-      - name: 7z 写入器（外部解压器验收）
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq p7zip-full
-          ./scripts/check_sevenz.sh
-          ./scripts/check_sevenz_abi.sh
-      # 7z **读取**器的外部验收（D470）：反方向——`7z` 写的包我们能开。
-      # 备份导入全靠这一条；只验写等于只验一半。
-      - name: 7z 读取器（别人的包我们能开）
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq p7zip-full
-          ./scripts/check_sevenz_read.sh
-
-  # 内存与资源回归（0.16c / D319）。用户 2026-11-10 明确要求放在 GitHub 工作流里。
+  # 编译、clippy、 fmt、单元测试、内存回归、MSRV —— 全在 `verify.yml`（D497）。
   #
-  # 挡的是"用着用着变慢"那一类：漏一个 `nmoi_string_free`、漏一格句柄，
-  # 都不会报错、不会崩，只会慢。判据是两条数（活着的字节 / 句柄表长度）回到原处，
-  # 外加一条**故意漏**的控制组——它绿了才说明探针看得见泄漏。
-  leak:
-    name: leak
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: 内存与句柄回归
-        run: cargo test --locked -p nmoi-ffi --test leak -- --test-threads=1
-
-  msrv:
-    name: msrv (1.75)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.75.0
-      - name: 保持最低支持版本可编译
-        run: cargo check --workspace --all-targets --locked
-
-  fmt:
-    name: rustfmt
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-      - run: cargo fmt --all -- --check
-
-  # clippy 的 lint 集合随工具链版本变化，把它设成建议性：
-  # 红了要去看，但不该因为它拦住一次正确的提交。fmt 是确定性的，所以是阻塞的。
-  clippy:
-    name: clippy（建议性）
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-
-  # Android 骨架：只出 debug APK。debug 签名由构建机自己生成，不需要任何 secret；
+  # 为什么分开：本地设备不再跑 cargo（性能要给别的事用），所以"改完有没有编过"
+  # 这件事只在 CI 有答案。放一起会让"改 Rust → 等 8 分钟打 APK"变成唯一回路；
+  # 分开之后改 Rust 只跑 verify，改 Kotlin/资源才跑到这里。
+  #
+  # 这一份只留**出包**：编 .so、打 APK、把包里的东西逐样对账。
+  # Android：出 debug APK。debug 签名由构建机自己生成，不需要任何 secret；
   # release 签名要 4 个 environment secret（见 notes/signing.md），那是下一步。
-  # 这一版**还没有** Rust 核心（没有 JNI 层），所以这里只证明"工具链能出包"。
+  #
+  # 这个 job 里真正花时间的是三件事：用 cargo-ndk 编 arm64 的 .so、gradle 编 Kotlin、
+  # 再把包里的东西逐样对账（JNI 符号 / 声明 / 图标 alias / 四件运行时 / 包名）。
   android:
     name: android (debug apk)
     runs-on: ubuntu-latest

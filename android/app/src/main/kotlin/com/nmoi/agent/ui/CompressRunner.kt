@@ -32,7 +32,9 @@ internal object CompressRunner {
             // 库里存着的 L0 数，用户看到的"留 8192"与实际留下的不是一个量。
             if (modelId.isNotBlank()) {
                 config.put("model", modelId)
-                tokenizerPath(context, modelId)?.let { config.put("tokenizer", it) }
+                val tokenizer = tokenizerChoice(context, modelId)
+                tokenizer.path?.let { config.put("tokenizer", it) }
+                if (tokenizer.builtin) config.put("tokenizer_builtin", true)
             }
             NmoiFfi.compressPlan(config)
         }
@@ -65,9 +67,9 @@ internal object CompressRunner {
         if (!key.isNullOrBlank()) config.put("api_key", key)
         // 与 `plan` 同一份词表（D494）：两处各算一次、算出来不一样的话，
         // 用户按下的那条切点就和看见的那条不是一个位置。
-        if (modelId.isNotBlank()) {
-            tokenizerPath(context, modelId)?.let { config.put("tokenizer", it) }
-        }
+        val tokenizer = if (modelId.isNotBlank()) tokenizerChoice(context, modelId) else null
+        tokenizer?.path?.let { config.put("tokenizer", it) }
+        if (tokenizer?.builtin == true) config.put("tokenizer_builtin", true)
         // 这个角色的提示词（D318）：全局那段 + 「压缩」自己那段，站位字符串在发之前填掉。
         // 压缩这条路是核心自己拼请求的，不从这里带进去，面板里写的东西一个字也到不了模型。
         val composed = PromptVars.compose(null, AppSettings.globalSystem(context), AppSettings.roleSystem(context, ModelRole.Compress.key))

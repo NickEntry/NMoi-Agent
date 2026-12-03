@@ -1,0 +1,141 @@
+name: verify
+
+# 这一份只管"对不对"，不产生产物（APK 在 ci.yml）。
+#
+# 为什么要单独一份：本地设备要拿去打游戏，cargo / rustc / clippy / 测试一律不在本机跑。
+# 那这一层就成了唯一的证据链——所以它得**独立于打包**：改了 Rust 就有一轮结论，
+# 不用等 APK 那 8 分钟；文档提交也不会白烧一轮。
+#
+# 触发条件按**改了什么**来：
+#   - 只改 Rust（.rs / Cargo.* / toolchain）：跑这一份，不惊动 APK；
+#   - 只改 Kotlin / assets / LICENSES：跑 ci.yml（它本来就要编 Kotlin、打 APK）；
+#   - 改文档：两份都不跑（文档进不了包，也没法让 Rust 编不过）。
+on:
+  push:
+    paths:
+      - '**/*.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain*'
+      - '.cargo/**'
+      # 测试会读它们：`data/cmudict.txt`（读音表）、`data/*.json`（预设/词表）；
+      # `scripts/` 里那几个也是这一层跑的（ffi_smoke / 7z 验收）。
+      - 'data/**'
+      - 'scripts/**'
+      - '.github/workflows/verify.yml'
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  # 这一条是**阻塞**的，而且钉在 1.75：本地以前就是在 1.75 上跑 clippy -D warnings，
+  # 现在本机不跑了，就把同一件事原样搬到 CI——版本一致，"绿"才有可比性。
+  clippy-msrv:
+    name: clippy (1.75, 阻塞)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.75.0
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  # 新版本 clippy 的 lint 集合会变，所以它设成**建议性**：红了要去看，
+  # 但不该因为它拦住一次正确的提交（与 D 里的取舍一致）。
+  clippy-stable:
+    name: clippy (stable, 建议性)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: 单元测试与集成测试
+        run: cargo test --workspace --all-targets --locked
+      - name: CLI 冒烟（真实打开 / 体检 / 备份链路）
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run --locked -p nmoi-cli -- version
+          cargo run --locked -p nmoi-cli -- init ./ci-nmoi.db
+          cargo run --locked -p nmoi-cli -- doctor ./ci-nmoi.db
+          cargo run --locked -p nmoi-cli -- backup ./ci-nmoi.db ./ci-backup/nmoi.db
+      # C 侧 ABI 验收：真编一个 C 程序链接 cdylib。只在 ubuntu 跑——
+      # windows 上的 cc 是 MSVC 那套，命令行和链接参数都不一样，
+      # 而这一层要证明的是"ABI 形状对不对"，同一份测试跑两边收益很小。
+      - name: C 侧 ABI 验收（P6.1）
+        if: matrix.os == 'ubuntu-latest'
+        run: ./scripts/ffi_smoke.sh
+      # 7z 写入器的外部验收（D425）：只证明"我们自己解得开"是不够的，
+      # 用户拿别的解压器解——所以这里真调一次 7z 命令行。
+      - name: 7z 写入器（外部解压器验收）
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq p7zip-full
+          ./scripts/check_sevenz.sh
+          ./scripts/check_sevenz_abi.sh
+      # 7z **读取**器的外部验收（D470）：反方向——`7z` 写的包我们能开。
+      # 备份导入全靠这一条；只验写等于只验一半。
+      - name: 7z 读取器（别人的包我们能开）
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq p7zip-full
+          ./scripts/check_sevenz_read.sh
+
+  # 内存与资源回归（0.16c / D319）。用户 2026-11-10 明确要求放在 GitHub 工作流里。
+  #
+  # 挡的是"用着用着变慢"那一类：漏一个 `nmoi_string_free`、漏一格句柄，
+  # 都不会报错、不会崩，只会慢。判据是两条数（活着的字节 / 句柄表长度）回到原处，
+  # 外加一条**故意漏**的控制组——它绿了才说明探针看得见泄漏。
+  leak:
+    name: leak
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: 内存与句柄回归
+        run: cargo test --locked -p nmoi-ffi --test leak -- --test-threads=1
+
+  msrv:
+    name: msrv (1.75)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.75.0
+      - uses: Swatinem/rust-cache@v2
+      - name: 保持最低支持版本可编译
+        run: cargo check --workspace --all-targets --locked

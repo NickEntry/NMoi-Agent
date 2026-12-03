@@ -916,6 +916,9 @@ internal fun ChatScreen(
                             .getOrNull()?.optString("text").orEmpty()
                     }
                 }
+                // 面板与真实请求用同一份词表（D492 / D496）：命中的条目还是内置兜底，
+                // 与 `runTurn` 走同一个 `tokenizerChoice`，并且把"是不是兜底"一起递过去。
+                val tokenizer = currentModel?.id?.let { id -> tokenizerChoice(context, id) }
                 buildExtra(
                     context = context,
                     draft = draft,
@@ -924,11 +927,8 @@ internal fun ChatScreen(
                     lorebookJson = lorebook,
                     skillsBlock = skills,
                     assistantSystem = assistant.system,
-                    // 面板与真实请求用同一份词表（D492）：两套口径会给出
-                    // "面板说还剩 12k、发出去却被拒"这种差。
-                    tokenizerPath = currentModel?.id?.let { id ->
-                        tokenizerPath(context, id)
-                    },
+                    tokenizerPath = tokenizer?.path,
+                    tokenizerBuiltin = tokenizer?.builtin == true,
                 )
             }.getOrDefault(JSONObject())
         }

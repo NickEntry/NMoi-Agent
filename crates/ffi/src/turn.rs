@@ -1221,6 +1221,16 @@ fn parse_voice(root: &Value) -> FfiResult<Option<nmoi_core::voicecaps::VoiceCaps
 /// 给不出就返回 `None`：**不因为词表加载失败让这一轮失败**。词表是"算得更准"，
 /// 不是"能跑起来"的前提；拿不到就退回 tiktoken 那一级，界面上该显示的数仍然有，
 /// 只是级别是 L1 而不是 L2。
+/// 这一轮给的是不是**随包带的内置词表**（D496）。
+///
+/// 界面那边知道自己是"命中了条目"还是"落到兜底"，core 不知道——所以由它传一位过来。
+/// 缺省 `false`：旧客户端没这一位，按"导入的那份"算（也就是不留余量）。
+pub(crate) fn tokenizer_is_builtin(root: &Value) -> bool {
+    root.get("tokenizer_builtin")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 pub(crate) fn parse_tokenizer(root: &Value) -> Option<&'static nmoi_core::tokens::hf::HfTokenizer> {
     let path = root.get("tokenizer")?.as_str()?.trim();
     if path.is_empty() {
@@ -1496,11 +1506,12 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
         // 语音合成（0.17d）：与 `client` 共用同一份代理句柄，但走二进制回包那条路。
         let voice_transport = crate::proxy::transport();
         // 这一轮用哪份词表（D492）：界面按条目顺序挑好，这里只负责加载（带缓存）。
-        let tokenizer =
-            parse_tokenizer(&serde_json::from_str::<Value>(text).unwrap_or(Value::Null));
+        let tokenizer_root = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+        let tokenizer = parse_tokenizer(&tokenizer_root);
         let session_config = SessionConfig {
             calibrations: &calibrations,
             tokenizer,
+            tokenizer_builtin: tokenizer_is_builtin(&tokenizer_root),
             // 自动重试还没接到设置面（D70 的 UI 还不存在），所以 FFI 这条路先不重发：
             // 一个用户关不掉的开关，比没有这个开关更糟。
             retry: None,
@@ -1872,11 +1883,12 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
             .calibrations(&input.model, input.now_ms)
             .map_err(|error| FfiError::new("storage", error.to_string()))?;
         let voice_transport = crate::proxy::transport();
-        let tokenizer =
-            parse_tokenizer(&serde_json::from_str::<Value>(text).unwrap_or(Value::Null));
+        let tokenizer_root = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+        let tokenizer = parse_tokenizer(&tokenizer_root);
         let session_config = SessionConfig {
             calibrations: &calibrations,
             tokenizer,
+            tokenizer_builtin: tokenizer_is_builtin(&tokenizer_root),
             retry: None,
             allow_new_version,
             suppress_compression: false,

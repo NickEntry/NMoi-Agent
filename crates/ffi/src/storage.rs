@@ -1611,6 +1611,12 @@ struct BreakdownExtra {
     /// 发出去却被拒"这种差，而两个数各自都看着合理。
     #[serde(default)]
     tokenizer: Option<String>,
+    /// 上面那份是**随包带的内置词表**（D496）。与 `turn_run` 的那一位同源。
+    ///
+    /// 只影响绝对线的余量：内置那份对非 DeepSeek 家族只是近似，判定时多乘一点。
+    /// 面板显示的数不变——它本来就是"按词表数"。
+    #[serde(default)]
+    tokenizer_builtin: bool,
     #[serde(default)]
     tool_definitions: Vec<ToolDefTokens>,
 }
@@ -1774,9 +1780,13 @@ pub extern "C" fn nmoi_context_breakdown_json(
                         })
                         .ok()
                 });
-            let estimator = model
-                .as_deref()
-                .map(|model| Estimator::with_vocabulary(model, &calibrations, tokenizer));
+            let estimator = model.as_deref().map(|model| {
+                if extra.tokenizer_builtin {
+                    Estimator::with_builtin_vocabulary(model, &calibrations, tokenizer)
+                } else {
+                    Estimator::with_vocabulary(model, &calibrations, tokenizer)
+                }
+            });
             let level = estimator.as_ref().map_or(Level::L0, |it| it.level());
             let mut breakdown = nmoi_core::budget::breakdown_of_units(&units, estimator.as_ref());
             // 附件路径那几行已经从历史里挪到「附件」了，这里把它的 token 扣掉——

@@ -7921,3 +7921,51 @@ Unigram / WordPiece 的未知**字符**按 `ceil(字节数 × 0.7)` 算，至少
   ② 差 10% 的方向不确定，留余量未必更安全，只是更早压缩；
   ③ 真低估了有 `Overflow::Sure` 兜底（上游明确拒了会直接按绝对线处理）。
   **要不要给内置那份 1.1，等用户拍板**——这属于口径，不属于 bug。
+
+## D497 内置兜底词表的余量：1.1（2026-12-03）
+
+D496 末尾留的那个口径问题，用户答"继续吧"——按建议给。
+
+- `Estimator::with_builtin_vocabulary(...)`：词表加载、级别、展示出来的数**都不变**，
+  只有 `Estimate::budgeted()`（绝对线判定那一下）多乘 `BUILTIN_SAFETY = 1.1`。
+- 命中**导入条目**的那一份仍是 1.0（用户为这个模型准备的，算准就是准）。
+- `Estimate` 多一位 `builtin`，`SessionConfig` 多一位 `tokenizer_builtin`；
+  界面在三条 JSON 里各带一位：`turn_run` / `context_breakdown` / 压缩 `plan`+`run`。
+  三处都从同一个 `tokenizerChoice(context, modelId)` 出来——两处各判一次迟早不一致。
+
+判据：`builtin_vocabulary_keeps_a_margin_on_the_absolute_line`——同一份小词表、
+同一段文本，两条路的 `raw` 与 `tokens` 必须相等，只有 `budgeted()` 差 1.1 倍。
+
+## D498 本地不再跑 cargo：CI 拆成 verify + ci（2026-12-03）
+
+用户原话：「那个 rustc 还有那个 cli(clippy) 还有那个 cargo 能不能不在本地跑，
+而是 GitHub 再弄另一类 workflow 专门跑这个」「主要是本地设备性能很差，我还得打游戏呢」。
+
+所以规矩改成：**本地一条 cargo / rustc / clippy / 测试都不跑**，全部交给 GitHub。
+
+### 拆法
+
+| 触发 | `verify.yml`（Rust 对不对） | `ci.yml`（包能不能出） |
+|---|---|---|
+| 改 `**/*.rs` / `Cargo.*` / `data/**` / `scripts/**` | 跑 | 跑（.so 变了，包必须重打） |
+| 只改 Kotlin / assets / 资源 | 不跑 | 跑 |
+| 只改 `**.md` / `notes/**` | 不跑 | **不跑**（文档进不了包） |
+
+`test` / `leak` / `msrv` / `fmt` / `clippy` 五个 job 从 `ci.yml` 原样搬到 `verify.yml`，
+`ci.yml` 只剩 `android` 一个 job（编 .so → 编 Kotlin → 打 APK → 逐样对账）。
+
+### clippy 为什么不只是"建议性"
+
+以前 `clippy` 是 `continue-on-error`，理由是新工具链的 lint 会变。现在本地不跑了，
+"建议性"就等于**没人看**。所以拆成两条：
+
+- `clippy-msrv`：**钉 1.75、阻塞**。这正是以前本地那条（本地只有 1.75），
+  版本一致，"绿"才有可比性；
+- `clippy-stable`：stable、建议性。新 lint 该看一眼，但别让它拦住一次正确的提交。
+
+### 代价（说清，不粉饰）
+
+- 格式错一次要等一轮 CI 才知道。缓解：本机有独立的 `rustfmt`（1.7.0，不经过 cargo），
+  改完自己对一遍单文件；`cargo fmt --check` 那条仍是阻塞的。
+- 一个回合的验证成本从"本机 3 分钟"变成"CI 5–8 分钟"，所以**一次改完再推**比以前更值钱。
+- `target/` 不再增长（本机不编），`scripts/target_usage.sh` 那套以后用不上。

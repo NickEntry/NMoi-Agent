@@ -178,3 +178,23 @@ JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 99，与 Kotlin
 **教训**：提交之后要点一次 `gh run list` 看结论。本机全绿 ≠ CI 绿：JNI 与 Compose 上下文
 这两类检查只有 CI 有。拿包之前先确认「这一份对应的 run 是绿的」，否则装上去的是旧代码，
 所有性能观察都白做。
+
+## 7. CI 分成两份：`verify.yml` 与 `ci.yml`（D498）
+
+用户 2026-12-03 定：**本地不再跑 cargo / rustc / clippy / 测试**（设备性能要留给别的事）。
+所以"改完有没有编过"只在 CI 有答案，而 CI 按**改了什么**分流：
+
+| 提交里有什么 | `verify.yml` | `ci.yml` |
+|---|---|---|
+| `**/*.rs`、`Cargo.*`、`data/**`、`scripts/**` | 跑（fmt / clippy×2 / test×2 / leak / msrv） | 跑（.so 变了，包要重打） |
+| Kotlin / assets / 资源 | 不跑 | 跑（编译 Kotlin、出 APK、逐样对账） |
+| `**.md`、`notes/**` | 不跑 | **不跑** |
+
+两条要点：
+
+- `LICENSES/**` **不能**进 `paths-ignore`：它要进 `assets/notices`，改动必须重打一次包。
+- `clippy-msrv` 钉 1.75 且阻塞——它替代的正是以前本机那条 `cargo clippy -- -D warnings`
+  （本机只有 1.75）。`clippy-stable` 继续建议性，新 lint 看一眼就好。
+
+本机只剩两种动作：`rustfmt <文件>`（单文件格式化，不经过 cargo）、`python3 scripts/check_*.py`
+（纯文本对账）。真要看编译结果，推上去等结论。

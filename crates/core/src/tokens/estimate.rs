@@ -50,6 +50,9 @@ impl Level {
     /// L2 是**真词表**逐 token 数出来的，不存在估算误差，所以不给余量——
     /// 给它乘一个系数等于替上游的 chat template 猜（那部分我们没算进去，
     /// 但也不该用"多算 10%"来糊，那是另一件事，要单独补）。
+    ///
+    /// 例外是 [`BUILTIN_SAFETY`]：内置兜底那份词表对**别的模型家族**只是近似，
+    /// 那条路按 L1 的余量走。
     pub fn safety(self) -> f64 {
         match self {
             Level::L0 => 1.3,
@@ -58,6 +61,13 @@ impl Level {
         }
     }
 }
+
+/// 内置兜底词表的安全系数（D496）。
+///
+/// 取 1.1——与 L1 同一档。理由是"这一份词表不是为这个模型准备的"：
+/// 同一段中文，1017 与别家词表差 10% 上下，方向两边都有。留余量买的是"不撞上游上限"，
+/// 代价只是偶尔早一点压缩；而低估的代价是整轮白跑。
+pub const BUILTIN_SAFETY: f64 = 1.1;
 
 /// 一次估算的结果。三个数各有用处，别混：
 ///
@@ -75,13 +85,23 @@ pub struct Estimate {
     /// 实际乘上去的因子。没校准过就是 1.0（安全系数不在这里）。
     pub factor: f64,
     pub calibrated: bool,
+    /// 这一份是**随包带的内置词表**、不是命中导入条目的那一份（D496）。
+    ///
+    /// 差别只在绝对线判定上：导入的那份是用户为这个模型准备的，算准就是准；
+    /// 内置那份对 DeepSeek 家族是准的，对别的家族只是近似——所以后者留一点余量。
+    pub builtin: bool,
 }
 
 impl Estimate {
     /// 判定窗口用。未校准时带安全系数，校准之后系数归 1.0（D96）。
+    ///
+    /// 内置兜底那份词表单独一档（[`BUILTIN_SAFETY`]）：它对非 DeepSeek 家族是近似值，
+    /// 而 L2 的 1.0 说的是"逐 token 数出来，没有估算误差"——两件事。
     pub fn budgeted(&self) -> u64 {
         let safety = if self.calibrated {
             1.0
+        } else if self.builtin {
+            BUILTIN_SAFETY
         } else {
             self.level.safety()
         };
@@ -101,6 +121,8 @@ pub struct Estimator<'a> {
     /// 而 `Estimator` 是个到处按值传的轻对象。谁加载、谁缓存是调用方的事
     /// （进程内只该有一份，见 `tokens::hf::Cached`）。
     external: Option<&'a super::hf::HfTokenizer>,
+    /// 上面那份是**内置兜底**（D496），不是命中导入条目的那一份。
+    builtin: bool,
 }
 
 impl<'a> Estimator<'a> {
@@ -111,6 +133,7 @@ impl<'a> Estimator<'a> {
             calibration,
             vocab: bpe::vocab_for_model(model),
             external: None,
+            builtin: false,
         }
     }
 
@@ -122,6 +145,24 @@ impl<'a> Estimator<'a> {
     ) -> Self {
         Self {
             external,
+            builtin: false,
+            ..Self::new(model, calibration)
+        }
+    }
+
+    /// 带**内置兜底**词表的那一版（D496）：没命中任何导入条目时用它。
+    ///
+    /// 与 [`Self::with_vocabulary`] 的差别只有一处——绝对线判定时多乘
+    /// [`BUILTIN_SAFETY`]：这份词表对 DeepSeek 家族准，对别的家族只是近似。
+    /// 级别仍然记 L2（它确实是"按词表数"，不是字符近似）。
+    pub fn with_builtin_vocabulary(
+        model: &'a str,
+        calibration: &'a [Calibration],
+        external: Option<&'a super::hf::HfTokenizer>,
+    ) -> Self {
+        Self {
+            external,
+            builtin: true,
             ..Self::new(model, calibration)
         }
     }
@@ -236,6 +277,7 @@ impl<'a> Estimator<'a> {
             vocab: self.vocab,
             factor,
             calibrated,
+            builtin: self.builtin && level == Level::L2,
         }
     }
 }
@@ -413,6 +455,48 @@ mod tests {
         // L2 不乘安全系数：它是逐 token 数出来的，不是估算。
         assert!((Level::L2.safety() - 1.0).abs() < 1e-9);
         assert_eq!(with_vocab.estimate("hello").budgeted(), 1);
+    }
+
+    /// 内置兜底那份词表要多留一点余量（D496）。
+    ///
+    /// 它逐 token 数的是"那一份词表"，对 DeepSeek 家族准，对别的家族只是近似——
+    /// 所以判定绝对线时乘 [`BUILTIN_SAFETY`]，而命中导入条目的那一份仍是 1.0。
+    #[test]
+    fn builtin_vocabulary_keeps_a_margin_on_the_absolute_line() {
+        let tok = super::super::hf::HfTokenizer::from_json(
+            r#"{
+                "added_tokens": [],
+                "normalizer": null,
+                "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false, "use_regex": true},
+                "model": {
+                    "type": "BPE",
+                    "vocab": {"h":0,"e":1,"l":2,"o":3,"he":4,"ll":5,"hello":6," ":7,"w":8},
+                    "merges": ["h e", "l l", "he ll", "hell o"]
+                }
+            }"#,
+        )
+        .expect("解析小词表");
+
+        let none: [Calibration; 0] = [];
+        let exact = Estimator::with_vocabulary("vendor/model-a", &none, Some(&tok))
+            .estimate("hello hello hello");
+        let fallback = Estimator::with_builtin_vocabulary("vendor/model-a", &none, Some(&tok))
+            .estimate("hello hello hello");
+
+        // 级别一样、原始值一样，差别只在绝对线那一下。
+        assert_eq!(exact.level, Level::L2);
+        assert_eq!(fallback.level, Level::L2);
+        assert_eq!(exact.raw, fallback.raw);
+        assert!(!exact.builtin && fallback.builtin);
+        assert_eq!(exact.budgeted(), u64::from(exact.raw));
+        assert_eq!(
+            fallback.budgeted(),
+            (f64::from(fallback.raw) * BUILTIN_SAFETY).round() as u64
+        );
+        assert!(fallback.budgeted() > exact.budgeted(), "兜底要更保守");
+
+        // 给用户看的那个数不许被余量污染。
+        assert_eq!(exact.tokens, fallback.tokens);
     }
 
     /// L2 的校准不能与 L1 混用：同一段文本两者的口径差 21%（实测），

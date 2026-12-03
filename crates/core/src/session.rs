@@ -506,6 +506,11 @@ pub struct SessionConfig<'a> {
     /// 借引用：`HfTokenizer` 解析一次 400 ms、占几十 MB，而 `SessionConfig` 是 `Copy`
     /// 的、到处按值传。谁加载、谁缓存是调用方的事。
     pub tokenizer: Option<&'a crate::tokens::hf::HfTokenizer>,
+    /// 上面那份是**随包带的内置词表**、没命中任何导入条目（D496）。
+    ///
+    /// 只影响一件事：绝对线判定要多乘一点余量（`BUILTIN_SAFETY`）。内置那份对
+    /// DeepSeek 家族是准的，对别的家族是近似——而"近似"和"逐 token 数出来"是两件事。
+    pub tokenizer_builtin: bool,
 }
 
 // 手写 Debug：`dyn Cancellation` 没有 Debug，而配置打日志时想知道的是"会不会被取消"。
@@ -557,6 +562,7 @@ impl Default for SessionConfig<'_> {
             tools_off: &[],
             skills_root: None,
             tokenizer: None,
+            tokenizer_builtin: false,
         }
     }
 }
@@ -1407,7 +1413,11 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
     let model = config
         .plan
         .map_or(base.model.as_str(), |plan| plan.model.as_str());
-    let estimator = Estimator::with_vocabulary(model, config.calibrations, config.tokenizer);
+    let estimator = if config.tokenizer_builtin {
+        Estimator::with_builtin_vocabulary(model, config.calibrations, config.tokenizer)
+    } else {
+        Estimator::with_vocabulary(model, config.calibrations, config.tokenizer)
+    };
 
     // 1.5 造请求前先过绝对线（D90）。**判定要在落库之前**：这一步拒绝之后调用方会
     // 压缩再重来，要是用户消息已经写进去了，重试就会变成两条一模一样的话。

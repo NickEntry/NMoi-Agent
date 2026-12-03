@@ -164,15 +164,29 @@ private suspend fun skillsBlock(context: android.content.Context): String? {
  * 那种情况下退回**随包带的 1017 词表**（D496），不该让这一轮发不出去。
  * 只有连那份都读不出来（assets 没打进来 / 拷不出来）才返回 null，退回 tiktoken。
  */
-internal suspend fun tokenizerPath(context: Context, modelId: String): String? {
+internal data class TokenizerChoice(
+    /** 绝对路径。`null` = 这一轮没有可用的词表，core 退回 tiktoken（L1）。 */
+    val path: String?,
+    /** 上面那份是**随包带的兜底词表**（D496）：绝对线判定要给它留一点余量。 */
+    val builtin: Boolean,
+) {
+    companion object {
+        val NONE = TokenizerChoice(null, false)
+    }
+}
+
+internal suspend fun tokenizerChoice(context: Context, modelId: String): TokenizerChoice {
     val pick = TokenizerProfiles.pick(modelId, TokenizerProfileStore.load(context))
     if (pick is TokenizerPick.Profile) {
         val file = TokenizerProfileStore.file(context, pick.profile.id)
-        if (file.isFile && file.length() > 0L) return file.absolutePath
+        if (file.isFile && file.length() > 0L) {
+            return TokenizerChoice(file.absolutePath, builtin = false)
+        }
         // 索引里还记着，文件被用户从文件管理器删掉了：往后落到兜底。
         NLog.w("Token", "「${pick.profile.name}」的词表文件不在了：退回内置词表")
     }
-    return BuiltinTokenizer.ensure(context)?.absolutePath
+    val builtin = BuiltinTokenizer.ensure(context) ?: return TokenizerChoice.NONE
+    return TokenizerChoice(builtin.absolutePath, builtin = true)
 }
 
 internal object TurnRepository {
@@ -371,12 +385,13 @@ internal object TurnRepository {
                     // 匹配在界面做，core 只收**一个绝对路径**——两边各判一次规则迟早不一致，
                     // 而"用错了词表"不报错，只是所有数字悄悄偏一截。
                     //
-                    // 没命中就不发这个字段：core 那边退回 tiktoken 那一级（L1），
-                    // 该显示的 token 数照常有，只是级别低一档。
+                    // 没命中就落到随包带的 1017 那份（D496），并带一位 `tokenizer_builtin`；
+                    // 连那份都读不出来才不发字段，core 退回 tiktoken（L1），数字照常有、级别低一档。
                     .also { row ->
-                        tokenizerPath(context, model.id)?.let { path ->
-                            row.put("tokenizer", path)
-                        }
+                        val choice = tokenizerChoice(context, model.id)
+                        choice.path?.let { path -> row.put("tokenizer", path) }
+                        // 一句"这是兜底那份"（D496）：core 靠它决定绝对线要不要多留余量。
+                        if (choice.builtin) row.put("tokenizer_builtin", true)
                     }
                     // 工作区句柄 0 = 没绑（FFI 那边 `optional_u64(...).filter(|id| *id != 0)` 会忽略它）。
                     .put("workspace", workspace.getOrNull() ?: 0L)

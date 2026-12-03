@@ -384,6 +384,8 @@ internal fun buildExtra(
      * 发出去却被拒"这种差，而两个数各自都看着合理。
      */
     tokenizerPath: String? = null,
+    /** 上面那份是随包带的兜底词表（D496）。与 `turn_run` 递的那一位同源。 */
+    tokenizerBuiltin: Boolean = false,
 ): JSONObject {
     val doc = JSONObject()
     val system = PromptVars.compose(null, AppSettings.globalSystem(context), assistantSystem)
@@ -394,7 +396,10 @@ internal fun buildExtra(
     if (lorebookJson.isNotBlank()) doc.put("lorebook", lorebookJson)
     if (skillsBlock.isNotBlank()) doc.put("skills_block", skillsBlock)
     if (window > 0) doc.put("window", window)
-    if (!tokenizerPath.isNullOrBlank()) doc.put("tokenizer", tokenizerPath)
+    if (!tokenizerPath.isNullOrBlank()) {
+        doc.put("tokenizer", tokenizerPath)
+        if (tokenizerBuiltin) doc.put("tokenizer_builtin", true)
+    }
     // 图片**不算进附件**（用户 2026-11-26 改的口径）：附件那一行只算
     // "上下文里带的附件路径"（`/chat/<文件名>` 那几行），那是从历史里挪出来的。
     // 图片的 token 与字节不成正比，而它也不在附件路径那一段里。
