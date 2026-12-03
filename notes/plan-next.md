@@ -169,6 +169,10 @@ kotlinc 除 9 条既有 `R` 之外零 error；先红后绿一条（旧口径 5�
 
 ## 4. 更远的（不急，写下来免得忘）
 
+- **§6（usage 落库 + 消息尾部那一行）早就做完了**——D442（2026-11-26，schema v22 那四条
+  `ALTER TABLE messages` 就是它）。上一份交接单写"这一轮没做"是错的，别照着重做。
+- **§8 剩下的**：见 D494 末尾——窗口切点/判据已经切完；`compress.rs` 内部那 16 处
+  `estimate_tokens` 是摘要长度闸，不是切点，另做一轮。
 - ~~HF tokenizer 接进 `Estimator`~~ —— **已做（D493）**：`Level::L2` 单列一档，
   `turn_run` / `regenerate_turn` / `context_breakdown` 各收一个可选的 `tokenizer` 路径
   （只加 JSON 字段，JNI 仍 99）。剩下的是 §6 usage 落库与 §8 旧估算退役。
