@@ -7969,3 +7969,38 @@ D496 末尾留的那个口径问题，用户答"继续吧"——按建议给。
   改完自己对一遍单文件；`cargo fmt --check` 那条仍是阻塞的。
 - 一个回合的验证成本从"本机 3 分钟"变成"CI 5–8 分钟"，所以**一次改完再推**比以前更值钱。
 - `target/` 不再增长（本机不编），`scripts/target_usage.sh` 那套以后用不上。
+
+## D499 三份 workflow：verify / android-check / ci（2026-12-03）
+
+用户原话：「主要是关于这个项目稍微需要些性能的验证和测试都建议 ci，只不过弄成不同的 ci 配置，
+避免和应用构建串起来」。
+
+D498 把 Rust 那一半拆出去了，但 `ci.yml` 的 `android` job 里还串着五条**源码对账**
+与 Kotlin 单测。它们决定的是"代码对不对"，不是"这个包能不能出"——串在一起的坏处很具体：
+一条 `check_page_margins.py` 红了，APK 也一起出不来；改一行 Kotlin 注释，也要等
+`cargo ndk` 把整个 Rust 核心编完才轮到它。
+
+### 现在三份
+
+| 文件 | 管什么 | 触发（push） |
+|---|---|---|
+| `verify.yml` | Rust：fmt / clippy(1.75 阻塞 + stable 建议) / test×2 / leak / msrv | `**/*.rs`、`Cargo.*`、`data/**`、`scripts/**` |
+| `android-check.yml` | 源码对账 6 条 + Kotlin 编译 + 单测 | `android/**`、`scripts/**`、`LICENSES/**` |
+| `ci.yml` | 只出包：编 .so → 打 APK → 逐样对账 | 除 `**.md` / `notes/**` / 另两份 workflow 之外 |
+
+`pull_request` 三份都跑（PR 要看全貌）；`workflow_dispatch` 三份都能手动点。
+
+### 两条取舍
+
+1. **`ci.yml` 不忽略 `scripts/**`**。打包那一步就在跑 `check_jni_symbols.sh`、
+   `check_sevenz*.sh`、`check_app_icon_aliases.sh`——脚本坏了要在这一轮当场发现，
+   而不是留到下一次"包看着正常、闸其实没跑"。
+2. **`android-check.yml` 的 kotlin job 不编 Rust**。它跑的是
+   `:app:compileDebugKotlin` + `:app:testDebugUnitTest`，不依赖 `.so`——
+   那些用例只碰不经过 JNI 的类。所以它 2–3 分钟能出结论，而打包那条要 8 分钟。
+
+### 三份都加了 `concurrency`
+
+`cancel-in-progress: true`，按 `github.ref` 分组。连着推几次时旧的那一轮验的不是 HEAD，
+取消掉既省分钟数，也让最新那一次更快拿到结论——本机不跑 cargo 之后，
+"结论多快到手"就是全部。

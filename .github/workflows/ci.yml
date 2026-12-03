@@ -8,8 +8,19 @@ on:
     paths-ignore:
       - '**.md'
       - 'notes/**'
+      # 另两份 workflow 自己改自己，不该重打一次 APK。
+      # `scripts/**` **不忽略**：打包这一步就在跑其中几个（JNI 符号 / 7z / 图标 alias），
+      # 脚本坏了要在这里当场发现，而不是留到下一次"包看着正常、闸其实没跑"。
+      - '.github/workflows/verify.yml'
+      - '.github/workflows/android-check.yml'
   pull_request:
   workflow_dispatch:
+
+# 同一分支连着推几次时，旧的那一轮没有意义（它验的不是 HEAD）。取消掉既省分钟数，
+# 也让"最新那一次"更快拿到结论——本机不跑 cargo，结论速度就是全部。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -23,6 +34,9 @@ jobs:
   # 分开之后改 Rust 只跑 verify，改 Kotlin/资源才跑到这里。
   #
   # 这一份只留**出包**：编 .so、打 APK、把包里的东西逐样对账。
+  #
+  # 源码层面那些对账（图标 alias / 左滑顺序 / 页面底色 / 页边距 / ready 名单）与
+  # Kotlin 单测都在 `android-check.yml`（D499）——它们不该决定"这一个包能不能出"。
   # Android：出 debug APK。debug 签名由构建机自己生成，不需要任何 secret；
   # release 签名要 4 个 environment secret（见 notes/signing.md），那是下一步。
   #
@@ -88,27 +102,6 @@ jobs:
           ls "$SDK/platforms" || true
           ls "$SDK/build-tools" || true
           gradle --version
-      # 启动器图标切换靠 8 个 activity-alias，名字在三处出现（manifest / Kotlin 目录 / 偏好）。
-      # 漂移的表现是"设置里点了没反应"或"桌面上两个图标"，编译期完全看不出来，所以对账。
-      - name: 图标 alias 对账
-        run: ./scripts/check_app_icon_aliases.sh
-      # 左滑删除的 Modifier 顺序（D376）：`offset` 写在 `background` 后面时，滑开之后
-      # 红条被一整块不透明底色盖住——真机上是"能点，但是空白"，编译期看不出来。
-      - name: 左滑删除顺序对账
-        run: python3 scripts/check_swipe_row.py
-      # 页面底色（D408）：根节点只写裸 `Column` 时整页会透出底下那一层，
-      # 真机上是"背景透明了"，编译期看不出来——VoiceScreen 踩过。
-      - name: 页面底色对账
-        run: python3 scripts/check_page_background.py
-      # 页边距（D412）：设置各子页要跟设置首页一样是 24dp。散成 12/16/24 三套时，
-      # 翻页会看到内容左右跳动——编译能过，只有来回翻才看得出来。
-      - name: 页边距对账
-        run: python3 scripts/check_page_margins.py
-      # 页面 ready 名单（D476）：`waitsForData` 是一份"这一页会举手"的承诺。
-      # 承诺了却不举手，每次进出都白等 600 ms 再遮 300 ms——用户看到的就是
-      # 一个不该出现的转圈，而编译期完全看不出来。
-      - name: 页面 ready 名单对账
-        run: python3 scripts/check_page_ready.py
       # 固定签名（D170）：有 secret 就解到 $RUNNER_TEMP（不进工作树、不进 artifact），
       # 没有就什么都不做——构建会退回 AGP 的 debug 签名，那种包只能本机随手试。
       - name: 解出签名材料
@@ -127,11 +120,6 @@ jobs:
           } >> "$GITHUB_ENV"
           # 只报"就位了"，不打印任何内容（口令由 Actions 自己打码，但别把机会留给它）。
           echo "签名材料已就位：$out（$(stat -c%s "$out") 字节）"
-
-      # Kotlin 侧纯逻辑单测（JVM，不需要设备）。第一批用例是围栏解析的边界——
-      # 它错起来不显眼：把 ```output 连内容一起写进消息正文，界面上看着"改了"。
-      - name: Kotlin 单测
-        run: gradle -p android :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: 打包 debug APK
         run: gradle -p android :app:assembleDebug --no-daemon --stacktrace

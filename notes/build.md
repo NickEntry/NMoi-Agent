@@ -199,3 +199,16 @@ JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 99，与 Kotlin
 
 本机只剩两种动作：`rustfmt <文件>`（单文件格式化，不经过 cargo）、`python3 scripts/check_*.py`
 （纯文本对账）。真要看编译结果，推上去等结论。
+
+## 8. 三份 workflow 各自跑什么（D499）
+
+| 文件 | 跑什么 | 大约多久 |
+|---|---|---|
+| `verify.yml` | rustfmt、clippy 1.75（阻塞）、clippy stable（建议性）、test ubuntu/windows、leak、msrv | 5–8 分钟 |
+| `android-check.yml` | 6 条源码对账（几秒）+ Kotlin 编译 + 单测 | 2–3 分钟 |
+| `ci.yml` | cargo ndk 编 .so、gradle 打 APK、JNI 符号 / 声明 / 图标 / 四件运行时 / 包名对账 | 8–10 分钟 |
+
+判断该看哪一份：改的是 `.rs` → `verify`；改的是 `.kt` / 资源 → `android-check`；
+要看包 → `ci`。三份都有 `workflow_dispatch`，可以手动点。
+
+三份都带 `concurrency: cancel-in-progress`（按分支）。连着推几次时只留最新那一轮。
