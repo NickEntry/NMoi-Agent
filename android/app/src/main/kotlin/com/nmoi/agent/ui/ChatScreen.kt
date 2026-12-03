@@ -8467,8 +8467,10 @@ private fun CompressSheet(
     var roleTarget by remember { mutableStateOf<Pair<ProviderEntry, String>?>(null) }
 
     LaunchedEffect(sessionId) {
-        roleTarget = RoleRunner.target(context, databasePath, ModelRole.Compress)
-        CompressRunner.plan(databasePath, sessionId).fold(
+        val target = RoleRunner.target(context, databasePath, ModelRole.Compress)
+        roleTarget = target
+        // 切点按"真的要跑的那一个模型"算（D494）：压缩角色指定了模型就用它。
+        CompressRunner.plan(context, databasePath, sessionId, target?.second ?: modelId).fold(
             onSuccess = { plan = it },
             onFailure = { planError = it.message },
         )

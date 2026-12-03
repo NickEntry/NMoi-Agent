@@ -1221,7 +1221,7 @@ fn parse_voice(root: &Value) -> FfiResult<Option<nmoi_core::voicecaps::VoiceCaps
 /// 给不出就返回 `None`：**不因为词表加载失败让这一轮失败**。词表是"算得更准"，
 /// 不是"能跑起来"的前提；拿不到就退回 tiktoken 那一级，界面上该显示的数仍然有，
 /// 只是级别是 L1 而不是 L2。
-fn parse_tokenizer(root: &Value) -> Option<&'static nmoi_core::tokens::hf::HfTokenizer> {
+pub(crate) fn parse_tokenizer(root: &Value) -> Option<&'static nmoi_core::tokens::hf::HfTokenizer> {
     let path = root.get("tokenizer")?.as_str()?.trim();
     if path.is_empty() {
         return None;

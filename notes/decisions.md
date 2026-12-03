@@ -7747,3 +7747,54 @@ L2 自己从零开始学。这是对的——它量的本来就是另一件事�
   外加**同一份文件第二次必须命中缓存**（比地址，比的是"有没有重新解析"）
 - **未实测**：真机上导入一份 6 MB 词表之后的首次加载耗时、面板数字与端点 `usage` 的对账。
   这一轮的判据只到"它真的在按那份词表数、而且只解析一次"。
+
+## D494 压缩判据与切点切到同一个估算器（2026-12-03）
+
+设计稿 `tokenizer-profiles.md` §8 的第二步（"压缩判据切过去，`compress.rs` 的切点、
+`budget.rs` 的余量"）。D493 把真词表接进了 `Estimator`，但**只有一半调用点走了它**：
+
+| 位置 | 之前 | 现在 |
+|---|---|---|
+| 发请求前的绝对线（`session.rs` 1.5） | `tokens_of(&estimator, …)` | 不变 |
+| 生成后的压缩判据（`session.rs` 4） | `unit.token_total()` + `estimate_tokens` | `tokens_of(&estimator, …)` |
+| 上下文面板 | `breakdown_of_units(…, Some(&estimator))` | 不变 |
+| 压缩切点（`divider::choose_cut_for_budget`） | `unit.token_total()` | 调用方的计数（`start_with`） |
+| 压缩 FFI | 没有 `model` 字段，只能按库里的数算 | 收可选 `model` / `tokenizer` |
+
+**为什么这算 bug 而不算优化**：`message.tokens` 是写库那一刻按 L0（4 字符 ≈ 1、
+CJK 1 字符 ≈ 1）算的。中文上 L0 比真词表高估近一倍，于是"窗口里留 8192 token"
+实际留下的是四千多，压掉的比说好的多；同时绝对线按 L2 判、判据按 L0 判，
+两边能同时给出"还早"和"已经超了"，而两个数各自都看着合理。
+
+### 怎么改的（三处，都不动 JNI 符号数）
+
+1. `divider::choose_cut_for_budget_with` / `choose_cut_for_window_shape_with` 收
+   `&dyn Fn(&AtomicUnit) -> u64`；旧的两个函数保留，委托给"库里存的值"那一版。
+2. `CompressionJob::start_with(…, cost)` 同理；`start` 委托。
+3. `nmoi_compress_plan_json` / `nmoi_compress_run_json` 收可选 `model` + `tokenizer`，
+   内部用 `Estimator::with_vocabulary` + `storage.calibrations` 建计数闭包；
+   **没给 `model` 就退回旧口径**（旧客户端照旧能跑）。
+
+### 界面侧两条必须一起改
+
+- `CompressRunner.plan` 以前**只给会话**，现在与 `run` 一样带 `model` 和
+  `tokenizerPath(context, modelId)`。两处口径不同的话，用户看到的切点与按下去
+  得到的切点不是一个位置——这是这一轮最容易只改一半的地方。
+- `plan` 用**压缩角色实际要用的那个模型**（`RoleRunner.target(...)` 的结果，
+  没有就用当前对话模型），与 `run` 用的是同一个 `useModel`。
+
+### 验证
+
+- core **999**（996 → 999）、ffi **81**、storage **90**（14 组）；clippy / fmt 干净
+- 本机 kotlinc 全量：除已知 9 条 `R` 之外零 error；JNI 仍 **99**
+- 先红后绿：`the_compression_criterion_counts_content_not_the_stored_tokens`
+  （库里写 1 token、正文 200 字）——旧口径算出 **5**，新口径 ≥ 60；复原后绿
+- 新增 `choose_cut_follows_the_caller_counts`（同一批 40 个单元、同一条 300 预算：
+  按 100/单元留 3 个，按 10/单元留 30 个）与 `start_with_counts_by_the_callers_estimator`
+- **未实测**：真机上"压缩面板里那个切点，与压完之后窗口实际大小"对不对得上；
+  这一步要一份真词表 + 真会话（V227）。
+
+### 没做的
+
+§8 第 4 步（删 `tokens/bpe.rs` / `tokens/class.rs`）**仍然不做**。理由与设计稿一致：
+删了 `bpe` 之后压缩判据没有来源，压缩闸会静默失效。要等真机上这一步对过账。

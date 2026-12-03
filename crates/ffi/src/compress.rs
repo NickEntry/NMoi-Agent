@@ -11,6 +11,7 @@
 use std::ffi::c_char;
 use std::str::FromStr;
 
+use nmoi_core::budget::breakdown_of_units;
 use nmoi_core::compress::runner::{drive, LoopConfig};
 use nmoi_core::compress::{CompressionJob, CompressionLimits};
 use nmoi_core::engine::now_ms;
@@ -18,6 +19,7 @@ use nmoi_core::ids::SessionId;
 use nmoi_core::message::AtomicUnit;
 use nmoi_core::provider::ProviderConfig;
 use nmoi_core::runtime::ChatRequest;
+use nmoi_core::Estimator;
 use nmoi_storage::Storage;
 use serde_json::{json, Value};
 
@@ -75,17 +77,37 @@ fn provider_of(root: &Value) -> Result<ProviderConfig, FfiError> {
 
 fn build_job(
     root: &Value,
+    storage: &Storage,
     units: &[AtomicUnit],
     session: SessionId,
 ) -> Result<CompressionJob, FfiError> {
-    CompressionJob::start(
-        session,
-        units,
-        keep_recent(root),
-        now_ms(),
-        CompressionLimits::default(),
-    )
-    .map_err(|error| FfiError::new("compress", error.to_string()))
+    let now = now_ms();
+    let keep = keep_recent(root);
+    let limits = CompressionLimits::default();
+    let model = root
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if model.is_empty() {
+        // 旧客户端只给了会话：按库里存着的 `tokens` 算（L0）。这条路留着，
+        // 但界面上那条路已经会带 `model`——两条路算出来的切点可以不一样（D494）。
+        return CompressionJob::start(session, units, keep, now, limits)
+            .map_err(|error| FfiError::new("compress", error.to_string()));
+    }
+    let calibrations = storage
+        .calibrations(&model, now)
+        .map_err(|error| FfiError::new("storage", error.to_string()))?;
+    let estimator =
+        Estimator::with_vocabulary(&model, &calibrations, crate::turn::parse_tokenizer(root));
+    // 每个单元的 token 数走与判据、面板同一个估算器（D494）：`breakdown_of_units`
+    // 会把思考与工具参数也算进去，跟"这次请求实际送出去多少"是同一份口径。
+    let cost = |unit: &AtomicUnit| {
+        breakdown_of_units(std::slice::from_ref(unit), Some(&estimator)).total()
+    };
+    CompressionJob::start_with(session, units, keep, now, limits, &cost)
+        .map_err(|error| FfiError::new("compress", error.to_string()))
 }
 
 /// 只算切点：调它不会动任何数据。
@@ -102,7 +124,7 @@ pub extern "C" fn nmoi_compress_plan_json(config: *const c_char) -> *mut c_char 
         if units.is_empty() {
             return Err(FfiError::new("compress", "这一条会话还没有内容可压"));
         }
-        let job = build_job(&root, &units, session)?;
+        let job = build_job(&root, &storage, &units, session)?;
         Ok(json!({
             "session": session.to_string(),
             "cut_after_seq": job.cut_after_seq(),
@@ -146,7 +168,7 @@ pub extern "C" fn nmoi_compress_run_json(config: *const c_char) -> *mut c_char {
         if units.is_empty() {
             return Err(FfiError::new("compress", "这一条会话还没有内容可压"));
         }
-        let mut job = build_job(&root, &units, session)?;
+        let mut job = build_job(&root, &storage, &units, session)?;
         let cut_after_seq = job.cut_after_seq();
         let above_units = job.above().len();
 

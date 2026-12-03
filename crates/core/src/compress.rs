@@ -757,12 +757,32 @@ pub struct CompressionJob {
 
 impl CompressionJob {
     /// 开一个压缩任务：按预算挑切点、冻结线上快照。
+    ///
+    /// 预算按**库里存着的** `tokens`（L0）算。调用方手里有估算器时该走 [`Self::start_with`]。
     pub fn start(
         session: SessionId,
         units: &[AtomicUnit],
         keep_recent_tokens: u32,
         now: i64,
         limits: CompressionLimits,
+    ) -> Result<Self, CompressError> {
+        Self::start_with(session, units, keep_recent_tokens, now, limits, &|unit| {
+            u64::from(unit.token_total())
+        })
+    }
+
+    /// 带外部计数的版本（D494）：`keep_recent` 按调用方那一档的口径算。
+    ///
+    /// 压缩判据（`session.rs` 里那次 `used`）与上下文面板都已经按估算器（L1/L2）算，
+    /// 只有切点还在按库里存的 L0 值算——三处口径不一致时，用户看到的"留 8192"
+    /// 和实际留下的不是同一个数，而两个数各自都像是对的。
+    pub fn start_with(
+        session: SessionId,
+        units: &[AtomicUnit],
+        keep_recent_tokens: u32,
+        now: i64,
+        limits: CompressionLimits,
+        cost: &dyn Fn(&AtomicUnit) -> u64,
     ) -> Result<Self, CompressError> {
         if let Some(first) = units.first() {
             let owner = first.first_message().id.session();
@@ -773,8 +793,13 @@ impl CompressionJob {
                 });
             }
         }
-        let cut = divider::choose_cut_for_window_shape(units, keep_recent_tokens, MIN_HIDDEN_TURNS)
-            .ok_or(CompressError::NothingToCompress)?;
+        let cut = divider::choose_cut_for_window_shape_with(
+            units,
+            keep_recent_tokens,
+            MIN_HIDDEN_TURNS,
+            cost,
+        )
+        .ok_or(CompressError::NothingToCompress)?;
         divider::validate_position(units, cut)?;
         let above: Vec<AtomicUnit> = divider::units_above(units, cut).to_vec();
         if above.is_empty() {
@@ -1434,6 +1459,28 @@ mod tests {
         let err = CompressionJob::start(session, &units, 100_000, 0, CompressionLimits::default())
             .unwrap_err();
         assert_eq!(err, CompressError::NothingToCompress);
+    }
+
+    /// 切点按调用方的口径算（D494）。
+    ///
+    /// `history()` 里每个单元存的是 200 token，`keep_recent = 400` 时默认口径会切（见
+    /// `start_picks_cut_and_freezes_snapshot`）。换成 50/单元，同一条预算就装得下全部——
+    /// 这时候必须报 `NothingToCompress`，而不是照旧切一刀。
+    #[test]
+    fn start_with_counts_by_the_callers_estimator() {
+        let (session, units) = history();
+
+        let cheap = |_: &AtomicUnit| 50;
+        let err = CompressionJob::start_with(
+            session,
+            &units,
+            400,
+            0,
+            CompressionLimits::default(),
+            &cheap,
+        )
+        .unwrap_err();
+        assert_eq!(err, CompressError::NothingToCompress, "4 × 50 装得下 400");
     }
 
     #[test]

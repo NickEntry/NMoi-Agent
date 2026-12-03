@@ -228,13 +228,35 @@ pub fn active_window<'a>(units: &'a [AtomicUnit], dividers: &[Divider]) -> &'a [
 ///
 /// 返回 `after_seq`（切口上方的最后一个单元的最后一条消息）。
 /// `None` 表示全部内容都在预算内，不需要画线。
+///
+/// 口径是**库里存着的** `message.tokens`（L0）。调用方手里有估算器时该走
+/// [`choose_cut_for_budget_with`]——两处用不同的口径算，切点就会跟判据对不上。
 pub fn choose_cut_for_budget(units: &[AtomicUnit], keep_recent_tokens: u32) -> Option<u64> {
+    choose_cut_for_budget_with(units, keep_recent_tokens, &stored_tokens)
+}
+
+/// 库里存着的 `tokens` 之和（L0 口径）。没有估算器时的默认计数。
+fn stored_tokens(unit: &AtomicUnit) -> u64 {
+    u64::from(unit.token_total())
+}
+
+/// 带外部计数的版本（D494）：切点按**这一刻**的估算口径算，不看库里存的值。
+///
+/// 为什么需要：`message.tokens` 是写库那一刻按 L0（4 字符 ≈ 1 / CJK 1 字符 ≈ 1）算的，
+/// 之后用户换了模型、导入了真词表，那个数就跟判据用的数不是一回事了。
+/// 表现是"窗口里留 8192 个 token"实际留下的不是 8192——中文上 L0 高估近一倍，
+/// 于是压掉的比说好的多，而两边的数各自看都合理。
+pub fn choose_cut_for_budget_with(
+    units: &[AtomicUnit],
+    keep_recent_tokens: u32,
+    cost: &dyn Fn(&AtomicUnit) -> u64,
+) -> Option<u64> {
     if units.len() < 2 {
         return None;
     }
     let mut accumulated: u64 = 0;
     for (index, unit) in units.iter().enumerate().rev() {
-        accumulated += u64::from(unit.token_total());
+        accumulated += cost(unit);
         if accumulated > u64::from(keep_recent_tokens) {
             // 从 index 开始的整个后缀都超预算，所以切在 index 之后，
             // 让窗口从 index + 1 开始（它的总量正好回到预算内）。
@@ -269,7 +291,17 @@ pub fn choose_cut_for_window_shape(
     keep_recent_tokens: u32,
     min_turns: usize,
 ) -> Option<u64> {
-    let base = choose_cut_for_budget(units, keep_recent_tokens)?;
+    choose_cut_for_window_shape_with(units, keep_recent_tokens, min_turns, &stored_tokens)
+}
+
+/// 带外部计数的版本（D494）：预算那一段按调用方的口径算，形状规则照旧。
+pub fn choose_cut_for_window_shape_with(
+    units: &[AtomicUnit],
+    keep_recent_tokens: u32,
+    min_turns: usize,
+    cost: &dyn Fn(&AtomicUnit) -> u64,
+) -> Option<u64> {
+    let base = choose_cut_for_budget_with(units, keep_recent_tokens, cost)?;
     let want = min_turns.max(1);
     let Ok(start) = split_index(units, base) else {
         return Some(base);
@@ -561,6 +593,26 @@ mod tests {
     fn choose_cut_returns_none_when_everything_fits() {
         let (_, units) = units(3, 10);
         assert!(choose_cut_for_budget(&units, 1_000).is_none());
+    }
+
+    /// 切点跟着**调用方**的计数走（D494）。
+    ///
+    /// 同一批单元、同一个预算，换一个计数函数，窗口大小就该跟着变。
+    /// 这条钉住的是"库里存的 `tokens` 不再是切点的唯一来源"——
+    /// 导入了真词表之后，那 40 × 100 在 L2 下可能只值 40 × 10。
+    #[test]
+    fn choose_cut_follows_the_caller_counts() {
+        let (_, units) = units(40, 100);
+        let stored = choose_cut_for_budget(&units, 300).unwrap();
+        let counted = choose_cut_for_budget_with(&units, 300, &|_: &AtomicUnit| 10).unwrap();
+        let (_, below_stored) = split(&units, stored).unwrap();
+        let (_, below_counted) = split(&units, counted).unwrap();
+        assert_eq!(below_stored.len(), 3, "按 100/单元：300 只装得下 3 个");
+        assert_eq!(below_counted.len(), 30, "按 10/单元：300 装得下 30 个");
+        assert!(
+            counted < stored,
+            "留下的更多，线就更靠前：{counted} < {stored}"
+        );
     }
 
     #[test]

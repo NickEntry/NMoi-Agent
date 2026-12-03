@@ -23,8 +23,8 @@ use std::fmt;
 
 use crate::agent::{run_turn, AgentError, Cancellation, ToolRecord, TurnConfig, TurnReport};
 use crate::budget::{
-    decide, evaluate_trigger, Budget, CompressAction, CompressionTrigger, TriggerPoint,
-    TriggerPolicy,
+    breakdown_of_units, decide, evaluate_trigger, Budget, CompressAction, CompressionTrigger,
+    TriggerPoint, TriggerPolicy,
 };
 use crate::clock::LogicalClock;
 use crate::divider::ContextWindow;
@@ -1649,17 +1649,18 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
     } else {
         config.budget.map(|budget| {
             let mut budget = *budget;
-            budget.used = units_before
-                .iter()
-                .chain(std::iter::once(&user_unit))
-                .map(|unit| u64::from(unit.token_total()))
-                .sum::<u64>()
+            // 口径必须与上面 1.5 的绝对线一致（D494）：那边用 `tokens_of(&estimator, …)`
+            // 数已有单元，这边以前用 `unit.token_total()`（写库时的 L0 值）+ `estimate_tokens`。
+            // 导入了真词表之后两者能差两成，表现出来是"绝对线放行了、判据说已经超了"，
+            // 而两个数各自都看着合理。现在两处走同一个估算器。
+            budget.used = tokens_of(&estimator, &units_before)
+                + breakdown_of_units(std::slice::from_ref(&user_unit), Some(&estimator)).total()
                 + summary_tokens
-                + u64::from(estimate_tokens(&report.text))
+                + u64::from(estimator.estimate(&report.text).tokens)
                 + report
                     .tool_calls
                     .iter()
-                    .map(|record| u64::from(estimate_tokens(&record.outcome)))
+                    .map(|record| u64::from(estimator.estimate(&record.outcome).tokens))
                     .sum::<u64>();
             let avg = config.avg_per_turn.unwrap_or_else(|| {
                 let turns = units_before.len().max(1) as u64;
@@ -3822,6 +3823,52 @@ mod tests {
         assert!(matches!(signal.trigger, CompressionTrigger::Suggest { .. }));
         assert_eq!(signal.action, CompressAction::CompactAfterPersist);
         assert!(turn.should_compress());
+    }
+
+    /// 判据用的数来自估算器，不是库里存的 `tokens`（D494）。
+    ///
+    /// 造的是一条"库里写着 1 token、正文却有 200 字"的消息：旧口径算出来是 1，
+    /// 新口径要把正文算进去。缺这一条，两处口径各算各的没人会察觉——
+    /// 而表现是"面板说还剩，判据说超了"，两个数各自都看着合理。
+    #[test]
+    fn the_compression_criterion_counts_content_not_the_stored_tokens() {
+        let (_dir, workspace, policy) = setup();
+        let client = ChatClient::new(Scripted::new(vec![text_body("收到")]));
+        let registry = ToolRegistry::workspace_defaults();
+        let session = SessionId::new();
+        let long = "这一段正文要用估算器重新数，库里那个数写坏了。".repeat(10);
+        let mut kept = WindowStore::message(session, 1, Role::Assistant, &long);
+        kept.messages[0].tokens = 1;
+        let mut store = WindowStore::new(vec![kept.clone()], vec![kept], "");
+        store.summary = None;
+
+        let budget = Budget::new(100_000, 100_000, 0);
+        let trigger = lines(10, 90_000);
+        let config = SessionConfig {
+            budget: Some(&budget),
+            trigger: &trigger,
+            ..SessionConfig::default()
+        };
+        let turn = run_session_turn(
+            &client,
+            &base_request(),
+            &mut store,
+            session,
+            "在吗",
+            &registry,
+            &policy,
+            Some(&workspace),
+            &config,
+            1_000,
+        )
+        .unwrap();
+
+        let signal = turn.compression.expect("给了预算就该有判据");
+        assert!(
+            signal.used_tokens >= 60,
+            "库里存的是 1，判据得按正文算：{} 个 token",
+            signal.used_tokens
+        );
     }
 
     #[test]

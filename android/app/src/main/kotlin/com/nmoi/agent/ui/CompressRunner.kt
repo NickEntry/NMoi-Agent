@@ -16,14 +16,25 @@ internal object CompressRunner {
     /** 窗口里默认留多少 token 的原文不动。 */
     const val KEEP_RECENT = 8_192
 
-    suspend fun plan(databasePath: String, sessionId: String): Result<JSONObject> =
+    suspend fun plan(
+        context: Context,
+        databasePath: String,
+        sessionId: String,
+        modelId: String,
+    ): Result<JSONObject> =
         withStorageHandle(databasePath) { handle ->
-            NmoiFfi.compressPlan(
-                JSONObject()
-                    .put("storage", handle)
-                    .put("session", sessionId)
-                    .put("keep_recent", KEEP_RECENT),
-            )
+            val config = JSONObject()
+                .put("storage", handle)
+                .put("session", sessionId)
+                .put("keep_recent", KEEP_RECENT)
+            // 切点与判据必须用同一档口径（D494）：带上模型与词表，core 才能按
+            // 与上下文面板、绝对线同一个估算器算 `keep_recent`。不带的话它退回
+            // 库里存着的 L0 数，用户看到的"留 8192"与实际留下的不是一个量。
+            if (modelId.isNotBlank()) {
+                config.put("model", modelId)
+                tokenizerPath(context, modelId)?.let { config.put("tokenizer", it) }
+            }
+            NmoiFfi.compressPlan(config)
         }
 
     suspend fun run(
@@ -52,6 +63,11 @@ internal object CompressRunner {
                     .put("base_url", provider.baseUrl.trim()),
             )
         if (!key.isNullOrBlank()) config.put("api_key", key)
+        // 与 `plan` 同一份词表（D494）：两处各算一次、算出来不一样的话，
+        // 用户按下的那条切点就和看见的那条不是一个位置。
+        if (modelId.isNotBlank()) {
+            tokenizerPath(context, modelId)?.let { config.put("tokenizer", it) }
+        }
         // 这个角色的提示词（D318）：全局那段 + 「压缩」自己那段，站位字符串在发之前填掉。
         // 压缩这条路是核心自己拼请求的，不从这里带进去，面板里写的东西一个字也到不了模型。
         val composed = PromptVars.compose(null, AppSettings.globalSystem(context), AppSettings.roleSystem(context, ModelRole.Compress.key))
