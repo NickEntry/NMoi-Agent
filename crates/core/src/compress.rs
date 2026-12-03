@@ -39,7 +39,7 @@ use crate::ids::{ArchiveRef, MessageId, SessionId};
 use crate::message::{AtomicUnit, Message, Role};
 use crate::runtime::ToolSpec;
 use crate::source::SourceTag;
-use crate::tokens::estimate_tokens;
+use crate::tokens::{estimate_tokens, Count};
 
 pub mod excerpt;
 pub mod files;
@@ -753,6 +753,12 @@ pub struct CompressionJob {
     /// 由调用方给（`session.rs` 从历史实现里取）；不给就不写这一节——
     /// 没有根却把 `/tmp/x` 写进摘要，等于让模型去别处找。
     file_roots: files::FileRoots,
+    /// 摘要 / 摘录 / 文件那一节 / 兜底列表这几道闸用哪一套口径（D500）。
+    ///
+    /// 默认 [`Count::Approx`]（字符近似）；调用方手里有这一轮的词表时用
+    /// [`CompressionJob::with_count`] 换掉。切点走的是另一条（`start_with` 的计数闭包），
+    /// 两条**必须**同源，否则"留多少"和"摘要能多长"按两套尺子量。
+    count: Count,
 }
 
 impl CompressionJob {
@@ -821,10 +827,22 @@ impl CompressionJob {
             started_at: now,
             ops: Vec::new(),
             file_roots: files::FileRoots::default(),
+            count: Count::Approx,
         })
     }
 
     /// 这一段用到的会话文件从哪儿找（D296）。不给就写不出那一节。
+    /// 这一轮的数 token 口径（D500）。
+    pub fn count(&self) -> Count {
+        self.count
+    }
+
+    /// 换掉长度闸的口径（D500）：摘要上限、摘录预算、文件节、兜底列表都用它。
+    pub fn with_count(mut self, count: Count) -> Self {
+        self.count = count;
+        self
+    }
+
     pub fn with_file_roots(mut self, roots: files::FileRoots) -> Self {
         self.file_roots = roots;
         self
@@ -970,7 +988,7 @@ impl CompressionJob {
             return Err(CompressError::NotDone);
         }
         // 先查长度再查覆盖率：反过来的话，模型为了补覆盖率只会写得更长（D144 硬上限）。
-        let draft_tokens = estimate_tokens(self.draft.text());
+        let draft_tokens = self.count.of(self.draft.text());
         if draft_tokens > excerpt::SUMMARY_MAX_TOKENS {
             self.rounds += 1;
             if self.rounds > self.max_rounds {
@@ -1005,6 +1023,7 @@ impl CompressionJob {
             self.draft.text(),
             &self.file_roots.collect(&self.above),
             excerpt::SUMMARY_MAX_TOKENS,
+            self.count,
         );
         self.finish(archive, now, summary, coverage, false)
     }
@@ -1031,7 +1050,7 @@ impl CompressionJob {
                 total += 1;
                 let entry = archive.put(self.archive_entry(message, 1, now))?;
                 let line = format!("[{} | {} | {} tok]", entry, message.source, message.tokens);
-                let cost = estimate_tokens(&line);
+                let cost = self.count.of(&line);
                 if listed_tokens.saturating_add(cost) <= FALLBACK_LIST_TOKENS {
                     listed_tokens += cost;
                     lines.push(line);
@@ -1055,6 +1074,7 @@ impl CompressionJob {
             &summary,
             &self.file_roots.collect(&self.above),
             excerpt::SUMMARY_MAX_TOKENS,
+            self.count,
         );
         let coverage = check_coverage(&self.above, &summary);
         self.finish(archive, now, summary, coverage, true)
@@ -1099,12 +1119,12 @@ impl CompressionJob {
 
         // 摘要 + 摘录：真正进上下文的是这一份（D143）。
         // 摘录只从窗口里取，所以二次压缩是替换——旧摘录只活在摘要正文里，不会再抄一遍。
-        let picked = excerpt::pick(&self.below);
+        let picked = excerpt::pick(&self.below, self.count);
         let injected = match excerpt::render(&picked) {
             Some(block) => format!("{summary}\n\n{block}"),
             None => summary.clone(),
         };
-        let summary_tokens = estimate_tokens(&injected);
+        let summary_tokens = self.count.of(&injected);
         let anchor = self
             .above
             .last()
@@ -1139,7 +1159,7 @@ impl CompressionJob {
             ops: self.ops.clone(),
             draft_bytes: self.draft.len_bytes(),
             draft_chars: self.draft.len_chars(),
-            draft_tokens: estimate_tokens(self.draft.text()),
+            draft_tokens: self.count.of(self.draft.text()),
             coverage: coverage.clone(),
             rounds: self.rounds,
             forced,
@@ -1466,6 +1486,72 @@ mod tests {
     /// `history()` 里每个单元存的是 200 token，`keep_recent = 400` 时默认口径会切（见
     /// `start_picks_cut_and_freezes_snapshot`）。换成 50/单元，同一条预算就装得下全部——
     /// 这时候必须报 `NothingToCompress`，而不是照旧切一刀。
+    /// 长度闸跟着词表走（D500）。
+    ///
+    /// 同一份草稿、同一条 `SUMMARY_MAX_TOKENS`：字符近似下超，真词表下不超。
+    /// 中文上 L0 高估近一倍，于是"摘要不超过 2048"实际只放得下一千出头，
+    /// 而模型是照着真词表在写——这条钉住的是"闸换尺子了"。
+    ///
+    /// 草稿要**先满足覆盖率**（`history()` 里那两条用户消息的关键字），
+    /// 否则先撞上的是 `Coverage` 而不是长度闸，测的就不是这件事了。
+    #[test]
+    fn the_summary_length_gate_follows_the_vocabulary() {
+        let (session, units) = history();
+        let mut job =
+            CompressionJob::start(session, &units, 400, 10, CompressionLimits::default()).unwrap();
+        // 分两次追加：单次上限 8 KiB，5000 个汉字有 15 KB。
+        let head = format!(
+            "改 {PATH_KEY} 的重试逻辑，跑 cargo test。{}",
+            "摘要".repeat(1_200)
+        );
+        let tail = "摘要".repeat(1_300);
+        job.handle(DRAFT_APPEND_TOOL, &format!(r#"{{"text":"{head}"}}"#))
+            .unwrap();
+        job.handle(DRAFT_APPEND_TOOL, &format!(r#"{{"text":"{tail}"}}"#))
+            .unwrap();
+        job.handle(DRAFT_DONE_TOOL, "{}").unwrap();
+
+        // 字符近似：五千多个汉字 → 五千多 token，超 2048。
+        let mut approx = job.clone().with_count(Count::Approx);
+        assert!(matches!(
+            approx.commit(&mut MemoryArchive::new(), 20),
+            Err(CompressError::TooLong { tokens, limit })
+                if tokens > limit && limit == excerpt::SUMMARY_MAX_TOKENS
+        ));
+
+        // 同一份草稿，换一份把"摘要摘要"合成一个 token 的词表：四字一 token，远低于上限。
+        let tokenizer = crate::tokens::hf::HfTokenizer::from_json(
+            r#"{
+                "added_tokens": [],
+                "normalizer": null,
+                "pre_tokenizer": null,
+                "model": {
+                    "type": "BPE",
+                    "vocab": {"摘":0,"要":1,"摘要":2,"摘要摘要":3},
+                    "merges": ["摘 要", "摘要 摘要"]
+                }
+            }"#,
+        )
+        .expect("小词表");
+        let mut exact = job.clone().with_count(Count::Exact(&tokenizer));
+        let outcome = exact
+            .commit(&mut MemoryArchive::new(), 20)
+            .expect("按词表数不该超");
+        assert!(
+            outcome.trace.draft_tokens < 1_500,
+            "四字一 token，五千字不该到 1500：{}",
+            outcome.trace.draft_tokens
+        );
+        // 与近似口径差着一个量级——这就是"两把尺子"的证据。
+        assert!(
+            u64::from(outcome.trace.draft_tokens) * 2
+                < u64::from(estimate_tokens(&head) + estimate_tokens(&tail)),
+            "词表口径 {} 应当明显小于字符近似 {}",
+            outcome.trace.draft_tokens,
+            estimate_tokens(&head) + estimate_tokens(&tail)
+        );
+    }
+
     #[test]
     fn start_with_counts_by_the_callers_estimator() {
         let (session, units) = history();

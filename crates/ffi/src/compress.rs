@@ -111,7 +111,10 @@ fn build_job(
     let cost = |unit: &AtomicUnit| {
         breakdown_of_units(std::slice::from_ref(unit), Some(&estimator)).total()
     };
+    // 长度闸（摘要上限 / 摘录 / 文件节 / 兜底列表）跟着同一份词表（D500）：
+    // 切点按词表算、摘要上限按字符近似算的话，"留多少"和"摘要能多长"是两把尺子。
     CompressionJob::start_with(session, units, keep, now, limits, &cost)
+        .map(|job| job.with_count(nmoi_core::tokens::Count::new(tokenizer)))
         .map_err(|error| FfiError::new("compress", error.to_string()))
 }
 

@@ -167,12 +167,17 @@ fn is_boundary(ch: char) -> bool {
 }
 
 /// 摘要末尾接上这一节。已经超预算就不接（草稿正文永远优先）。
-pub fn append_section(summary: &str, files: &[SessionFile], limit_tokens: u32) -> String {
+pub fn append_section(
+    summary: &str,
+    files: &[SessionFile],
+    limit_tokens: u32,
+    count: crate::tokens::Count,
+) -> String {
     let Some(section) = render(files) else {
         return summary.to_string();
     };
     let joined = format!("{summary}\n\n{section}");
-    if crate::tokens::estimate_tokens(&joined) > limit_tokens {
+    if count.of(&joined) > limit_tokens {
         return summary.to_string();
     }
     joined
@@ -283,10 +288,13 @@ mod tests {
             shown: "/tmp/a.txt".to_string(),
             tools: vec!["write_file".to_string()],
         }];
-        let kept = append_section("摘要正文", &files, 1000);
+        let kept = append_section("摘要正文", &files, 1000, crate::tokens::Count::Approx);
         assert!(kept.contains("摘要正文"));
         assert!(kept.contains("/tmp/a.txt"));
         // 预算不够就整节不接，正文一个字都不动。
-        assert_eq!(append_section("摘要正文", &files, 1), "摘要正文");
+        assert_eq!(
+            append_section("摘要正文", &files, 1, crate::tokens::Count::Approx),
+            "摘要正文"
+        );
     }
 }

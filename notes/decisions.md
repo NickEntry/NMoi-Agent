@@ -8004,3 +8004,49 @@ D498 把 Rust 那一半拆出去了，但 `ci.yml` 的 `android` job 里还串�
 `cancel-in-progress: true`，按 `github.ref` 分组。连着推几次时旧的那一轮验的不是 HEAD，
 取消掉既省分钟数，也让最新那一次更快拿到结论——本机不跑 cargo 之后，
 "结论多快到手"就是全部。
+
+## D500 压缩的长度闸也切到真词表（2026-12-03）
+
+设计稿 `tokenizer-profiles.md` §8 剩下那一小截。D494 切的是**窗口切点**，
+`compress.rs` 里那几道"长度闸"还在用 `estimate_tokens`（L0 字符近似）：
+
+| 闸 | 量的是什么 | 以前 | 现在 |
+|---|---|---|---|
+| `SUMMARY_MAX_TOKENS = 2048` | 草稿能不能收 | L0 | 这一轮的词表 |
+| `EXCERPT_MAX_TOKENS = 512` | 摘录挑几条 | L0 | 同上 |
+| `append_section` 的 `limit_tokens` | 会话文件那一节接不接 | L0 | 同上 |
+| `FALLBACK_LIST_TOKENS = 1024` | 兜底列表列几条 | L0 | 同上 |
+| 请求里每条消息的 `tokens` 字段 | 组请求用 | L0 | 同上 |
+
+**为什么这算同一件事**：中文上 L0 高估近一倍。模型是照着真词表在写摘要，
+它写 2000 token（真词表）我们按 3800 算，于是"不超过 2048"这条闸实际只放得下一千出头——
+模型被反复退回，而它按自己的尺子看根本没超。切点已经按词表算了（D494），
+摘要上限没跟上，就是同一件事的两把尺子。
+
+### 怎么接的
+
+`tokens::Count`（`Exact(&'static HfTokenizer)` / `Approx`）：
+`CompressionJob::with_count(...)` 换掉口径，`commit` / `commit_fallback` / `finish` /
+`excerpt::pick` / `files::append_section` / `runner::scaffold` / `plain_message` 都收它。
+
+存 `&'static` 而不是带生命周期：`hf::cache()` 是进程级单例，返回的就是 `'static`；
+压缩任务跨几十秒与多次往返，借一个短引用就得让整个 `CompressionJob` 带生命周期参数，
+而它现在是个能 `Clone` 的普通结构体。
+
+**默认 `Approx`**：`CompressionJob::start(...)` 那条老路一个字都不变（旧调用点、
+example、单测都不受影响）；FFI 那条 `build_job` 在 `start_with` 之后 `.with_count(...)`。
+
+### 验证
+
+- 新增 `the_summary_length_gate_follows_the_vocabulary`：同一份五千字草稿，
+  字符近似下撞 `TooLong`，换一份"四字一 token"的小词表就不撞，两个数差一个量级。
+  草稿先满足覆盖率——否则先撞 `Coverage`，测的就不是长度闸。
+- `files.rs` 那两条单测跟着补了 `Count::Approx` 参数。
+- 本机只跑了 `rustfmt --check`（D498 之后本地不跑 cargo），全绿交给 `verify.yml`。
+
+### 没做的
+
+`compress.rs` 里还剩三处 `estimate_tokens`：`summary_injection`（把摘要装成一条消息时
+算 `tokens` 字段）、`divider::summary_tokens()`（从库里的摘要正文算）、以及一条测试。
+前两处**不该**换：它们算的是"库里那条消息占多少"，而库里的 `message.tokens` 一律是
+L0 口径（写库那一刻算的），换成词表会让同一列里两种口径混着放。

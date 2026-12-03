@@ -8,7 +8,7 @@
 //! **替换**——上一次的摘录只活在摘要正文里，这一次不会把它再抄一遍，不会越压越多。
 
 use crate::message::{AtomicUnit, Message, Role};
-use crate::tokens::estimate_tokens;
+use crate::tokens::Count;
 
 /// 一条摘录最多几条消息。
 ///
@@ -30,7 +30,7 @@ pub const SUMMARY_MAX_TOKENS: u32 = 2048;
 /// - 跳过工具消息和带 `tool_calls` 的助手消息——它们离开伙伴就不合法，喂进上下文只会制造鬼话；
 /// - 从最近往回找，凑不出想要的槽位就少给（宁缺勿造）；
 /// - 超过 token 上限的那条直接不要，不做截断（截断就不是原话了）。
-pub fn pick(units: &[AtomicUnit]) -> Vec<Message> {
+pub fn pick(units: &[AtomicUnit], count: Count) -> Vec<Message> {
     let candidates: Vec<&Message> = units
         .iter()
         .flat_map(|unit| unit.messages.iter())
@@ -54,7 +54,7 @@ pub fn pick(units: &[AtomicUnit]) -> Vec<Message> {
             if message.role != want {
                 continue;
             }
-            let cost = estimate_tokens(&message.content());
+            let cost = count.of(&message.content());
             if cost <= budget {
                 found = Some((index, cost));
             }

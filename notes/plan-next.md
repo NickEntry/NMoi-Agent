@@ -164,6 +164,19 @@ kotlinc 除 9 条既有 `R` 之外零 error；先红后绿一条（旧口径 5�
 kotlinc 9 条既有 `R`；JNI 仍 99。
 **未实测**：真机上首次落地与解析耗时、APK 增量、删掉落地文件后能自己重拷。
 
+## 2.9 这一轮做完的（D497–D500，2026-12-03 晚）
+
+- **D497**：内置兜底词表的绝对线判定乘 1.1（`BUILTIN_SAFETY`），命中导入条目仍是 1.0；
+  三条 JSON 各带一位 `tokenizer_builtin`，同源于 `tokenizerChoice(...)`。
+- **D498**：本地不再跑 cargo；CI 拆成 `verify.yml`（Rust）+ `ci.yml`（出包）。
+- **D499**：再拆出 `android-check.yml`（源码对账 6 条 + Kotlin 编译 + 单测，不编 Rust）；
+  三份都带 `concurrency: cancel-in-progress`。
+- **D500**：压缩的四道长度闸切到真词表（`tokens::Count`）。
+
+**验证**：`verify` / `android-check` / `ci` 三份在同一个 commit（`acb1e2b`）上全绿；
+那一轮的 APK 与上一份**逐字节相同**（22,065,294 / `b9c61418`）——构建链目前可复现。
+**未实测**：D500 那几条闸在真机上与端点的对账（要一份真词表 + 真会话，V227 一起走）。
+
 ## 3. 真机判据（这一轮攒下来的，按优先级）
 
 全部在 `notes/verification-sheet.md`，编号都在。**这些没走，就等于没验过。**
@@ -189,8 +202,10 @@ kotlinc 9 条既有 `R`；JNI 仍 99。
 
 - **§6（usage 落库 + 消息尾部那一行）早就做完了**——D442（2026-11-26，schema v22 那四条
   `ALTER TABLE messages` 就是它）。上一份交接单写"这一轮没做"是错的，别照着重做。
-- **§8 剩下的**：窗口切点/判据已切完（D494）；`compress.rs` 内部那 16 处
-  `estimate_tokens` 是摘要长度闸，不是切点，另做一轮；`bpe.rs` 已瘦成单份 o200k 兜底（D496）。
+- ~~**§8 剩下的**~~ —— **已做完（D500）**：窗口切点/判据（D494）+ 压缩的四道长度闸
+  （摘要上限 / 摘录 / 文件节 / 兜底列表）都按这一轮的词表数；`bpe.rs` 瘦成单份 o200k 兜底（D496）。
+  `compress.rs` 里还剩三处 `estimate_tokens`，是**库里那一列的口径**（写库时算的 L0），
+  故意不换——换了会让同一列混两种口径。
 - ~~HF tokenizer 接进 `Estimator`~~ —— **已做（D493）**：`Level::L2` 单列一档，
   `turn_run` / `regenerate_turn` / `context_breakdown` 各收一个可选的 `tokenizer` 路径
   （只加 JSON 字段，JNI 仍 99）。剩下的是 §6 usage 落库与 §8 旧估算退役。

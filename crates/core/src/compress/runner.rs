@@ -19,7 +19,7 @@ use crate::message::{Message, OutgoingToolCall, Role};
 use crate::runtime::{ChatClient, ChatRequest};
 use crate::source::SourceTag;
 use crate::stream::FinishReason;
-use crate::tokens::estimate_tokens;
+use crate::tokens::Count;
 use crate::transport::Transport;
 
 use super::{CompressError, CompressionJob, CompressionOutcome, JobState};
@@ -126,7 +126,10 @@ pub fn material(job: &CompressionJob) -> String {
 }
 
 /// 组第一轮的消息：脚手架 + 材料。两条都进不了主上下文——它们只活在这条请求里。
-pub fn scaffold(job: &CompressionJob) -> Vec<Message> {
+///
+/// `count` 是这一轮的数 token 口径（D500）：这两条的 `tokens` 字段只用于组请求，
+/// 但它们与摘要共用同一套尺子，免得同一份请求里出现两种口径的数。
+pub fn scaffold(job: &CompressionJob, count: Count) -> Vec<Message> {
     let session = SessionId::new();
     let created_at = 0;
     vec![
@@ -135,7 +138,7 @@ pub fn scaffold(job: &CompressionJob) -> Vec<Message> {
             Role::System,
             SourceTag::InstructionInjection,
             SCAFFOLD,
-            estimate_tokens(SCAFFOLD),
+            count.of(SCAFFOLD),
             created_at,
             LogicalClock::new(1),
         ),
@@ -163,7 +166,8 @@ pub fn drive<T: Transport, S: ArchiveStore>(
     config: &LoopConfig,
     now: i64,
 ) -> Result<LoopReport, CompressError> {
-    let mut messages = scaffold(job);
+    let count = job.count();
+    let mut messages = scaffold(job, count);
     // 角色那段排在内置脚手架之后（D318）：脚手架说"你在干什么"，角色那段说"这个模型要怎么写"，
     // 后者更具体，所以它靠后。空串等于没有——空 system 有的上游会当成"清空系统提示"。
     if let Some(extra) = config.system.as_deref().map(str::trim) {
@@ -180,7 +184,7 @@ pub fn drive<T: Transport, S: ArchiveStore>(
                     Role::System,
                     SourceTag::InstructionInjection,
                     extra,
-                    estimate_tokens(extra),
+                    count.of(extra),
                     0,
                     LogicalClock::new(2),
                 ),
@@ -231,13 +235,14 @@ pub fn drive<T: Transport, S: ArchiveStore>(
         if outgoing.is_empty() {
             // 模型没调工具就停了。把话收回来，给它一次机会；这条 nudge 也算一次往返。
             if !text.trim().is_empty() {
-                messages.push(plain_message(seq, Role::Assistant, &text));
+                messages.push(plain_message(seq, Role::Assistant, &text, count));
                 seq += 1;
             }
             messages.push(plain_message(
                 seq,
                 Role::User,
                 "还没收到 compress_draft_done。请用草稿工具继续写，写完调用它。",
+                count,
             ));
             seq += 1;
             report
@@ -250,7 +255,7 @@ pub fn drive<T: Transport, S: ArchiveStore>(
         let mut call_message = Message::tool_call_message(
             MessageId::new(SessionId::new(), seq),
             outgoing.clone(),
-            estimate_tokens(&text),
+            count.of(&text),
             now,
             LogicalClock::new(seq),
         );
@@ -291,6 +296,7 @@ pub fn drive<T: Transport, S: ArchiveStore>(
                             "拒绝提交：{summary}。把缺的项补进草稿再调用 compress_draft_done\
                              （还可退回 {rounds_left} 次）。"
                         ),
+                        count,
                     ));
                     seq += 1;
                 }
@@ -302,6 +308,7 @@ pub fn drive<T: Transport, S: ArchiveStore>(
                         &format!(
                             "拒绝提交：摘要 {tokens} token，超过上限 {limit}。先把重复的、可推断的内容删掉再压一遍（只留事实、决定、未完成项），然后重新调用 compress_draft_done。",
                         ),
+                        count,
                     ));
                     seq += 1;
                 }
@@ -317,7 +324,7 @@ pub fn drive<T: Transport, S: ArchiveStore>(
     }
 }
 
-fn plain_message(seq: u64, role: Role, text: &str) -> Message {
+fn plain_message(seq: u64, role: Role, text: &str, count: Count) -> Message {
     Message::text(
         MessageId::new(SessionId::new(), seq),
         role,
@@ -327,7 +334,7 @@ fn plain_message(seq: u64, role: Role, text: &str) -> Message {
             SourceTag::InstructionInjection
         },
         text,
-        estimate_tokens(text),
+        count.of(text),
         0,
         LogicalClock::new(seq),
     )

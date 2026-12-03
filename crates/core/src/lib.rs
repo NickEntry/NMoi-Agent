@@ -151,7 +151,9 @@ pub use source::SourceTag;
 pub use speech::{AsrEngine, SpeechConfig, TtsEngine};
 pub use sse::{SseError, SseFrame, SseReader};
 pub use stream::{Completion, FinishReason, StreamEvent, StreamParseError, StreamParser, ToolCall};
-pub use tokens::{estimate_tokens, format_k, Calibration, Class, Estimate, Estimator, Level};
+pub use tokens::{
+    estimate_tokens, format_k, Calibration, Class, Count, Estimate, Estimator, Level,
+};
 pub use tools::{Tool, ToolContext, ToolOutcome, ToolRegistry};
 pub use transport::{
     HttpRequest, HttpResponse, Method, PlainHttpTransport, ResponseBody, Transport, TransportError,

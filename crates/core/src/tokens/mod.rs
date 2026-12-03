@@ -24,6 +24,62 @@ pub use calibrate::{build_key, parse_key, Calibration};
 pub use class::{classify, Class, Classifier};
 pub use estimate::{Estimate, Estimator, Level};
 
+/// 一段文本怎么数 token（D500）。
+///
+/// 压缩里那几道闸——摘要长度上限、摘录预算、会话文件那一节、兜底列表——以前一律用
+/// [`estimate_tokens`]（L0 字符近似）。中文上它高估近一倍，于是"摘要不超过 2048 token"
+/// 实际只放得下一千出头，而模型是照着真词表在写；`keep_recent` 已经按词表算了（D494），
+/// 这几道闸没跟上，就成了同一件事的两套口径。
+///
+/// 现在它们跟着**这一轮用的那份词表**走：有就按它数，没有才退回字符近似。
+#[derive(Clone, Copy)]
+pub enum Count {
+    /// 真词表：导入的那份，或随包带的内置那份（D496）。
+    ///
+    /// 存 `&'static`：`hf::cache()` 是进程级单例，返回的就是它；压缩任务会跨几十秒
+    /// 与多次模型往返，借一个短生命周期的引用就得让整个 `CompressionJob` 带生命周期参数，
+    /// 而它现在是个能 `Clone` 的普通结构体。
+    Exact(&'static hf::HfTokenizer),
+    /// 字符近似（L0）：没有词表可用时的兜底。
+    Approx,
+}
+
+impl Count {
+    pub fn new(tokenizer: Option<&'static hf::HfTokenizer>) -> Self {
+        match tokenizer {
+            Some(tokenizer) => Count::Exact(tokenizer),
+            None => Count::Approx,
+        }
+    }
+
+    pub fn of(self, text: &str) -> u32 {
+        match self {
+            Count::Exact(tokenizer) => tokenizer.count(text) as u32,
+            Count::Approx => estimate_tokens(text),
+        }
+    }
+
+    /// 这一份是"按词表数"还是"字符近似"。界面与报告用它说明数字的来源。
+    pub fn is_exact(self) -> bool {
+        matches!(self, Count::Exact(_))
+    }
+}
+
+impl Default for Count {
+    fn default() -> Self {
+        Count::Approx
+    }
+}
+
+impl std::fmt::Debug for Count {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Count::Exact(tokenizer) => write!(f, "Count::Exact(vocab={})", tokenizer.vocab_size()),
+            Count::Approx => f.write_str("Count::Approx"),
+        }
+    }
+}
+
 /// 启发式估算：ASCII 字母数字按 4 字符 ≈ 1 token，CJK 与符号按 1 字符 ≈ 1 token。
 ///
 /// 中日韩文本的 BPE 合并率低，按字符计比按字节计更接近真实值；纯英文偏保守
