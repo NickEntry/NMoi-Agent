@@ -1,15 +1,12 @@
 //! L1：本地 BPE（D94）。
 //!
-//! 词表来自 `tiktoken-rs`，编进二进制、不联网、不读远端。两个词表：
+//! 词表来自 `tiktoken-rs`，编进二进制、不联网、不读远端。
 //!
-//! | 词表 | 给谁 |
-//! |---|---|
-//! | [`Vocab::Cl100k`] | gpt-4 / gpt-3.5 / claude（近似） |
-//! | [`Vocab::O200k`] | gpt-4o / o 系列 / 中文各家 / **认不出的所有模型** |
-//!
-//! 为什么不是一个词表：同一段 1000 汉字，cl100k 切 1218、o200k 切 781，差 1.56 倍。
-//! 只用 o200k，gpt-4 的中文会话被低估 36%；只用 cl100k，中文会话高估 1.94 倍，
-//! 窗口用了 39% 就触发压缩。两个都留，多花的只是 1.64MB（D94）。
+//! **只剩一份 `o200k`（D496）**：主路已经换成随包带的 1017 词表（`tokens::hf`，
+//! 命中导入条目或内置兜底都走它），tiktoken 只在"连内置词表都读不出来"时兜一下。
+//! 原来还有 cl100k 给 gpt-4 / gpt-3.5 / claude——那一档已经不现实了：
+//! 这些模型对 1017 词表来说差别远小于"没有词表"，而两份词表让缓存、校准桶、
+//! 界面上那句"用的是哪一档"都要多分叉一次。删掉它省下的不只是 1.64MB。
 //!
 //! 初始化不便宜（o200k 691ms / cl100k 296ms，实测），所以：进程内单例 +
 //! [`warm`] 让调用方在后台线程提前热；编码结果按内容哈希缓存。
@@ -20,47 +17,32 @@ use std::sync::{Mutex, OnceLock};
 /// 词表。序列化只在诊断里用到，所以给的是短名。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Vocab {
-    Cl100k,
     O200k,
 }
 
 impl Vocab {
     pub fn as_str(self) -> &'static str {
         match self {
-            Vocab::Cl100k => "cl100k",
             Vocab::O200k => "o200k",
         }
     }
 
     fn slot(self) -> usize {
         match self {
-            Vocab::Cl100k => 0,
-            Vocab::O200k => 1,
+            Vocab::O200k => 0,
         }
     }
 }
 
-/// 按模型名挑词表。只看名字，不查表、不联网（D94）。
+/// 模型名 → 哪份内置词表。
 ///
-/// 认不出就是 `O200k`：那是实测下来最贴"中文混合"的基准，也是 D91 说的兜底。
-pub fn vocab_for_model(model: &str) -> Vocab {
-    let name = model.to_ascii_lowercase();
-    // 4o / 4.1 / 5 / chatgpt 都已经是 o200k 家族，必须先判——
-    // 它们全都包含 "gpt-4"，顺序反了就会被下面的 cl100k 规则吞掉。
-    if name.contains("gpt-4o") || name.contains("gpt-4.1") || name.contains("gpt-5") {
-        return Vocab::O200k;
-    }
-    // o1 / o3 / o4 系列可能带 provider 前缀（`openai/o3-mini`），所以按界符找。
-    if name.starts_with("o1") || name.starts_with("o3") || name.starts_with("o4") {
-        return Vocab::O200k;
-    }
-    if name.contains("/o1") || name.contains("/o3") || name.contains("/o4") {
-        return Vocab::O200k;
-    }
-    if name.contains("gpt-4") || name.contains("gpt-3") || name.contains("claude") {
-        return Vocab::Cl100k;
-    }
-    // deepseek / qwen / glm / kimi / doubao / gemini / 认不出的自定义名：都走 o200k。
+/// **只返回 `o200k`**（D496）。以前按 `gpt-4*` / `gpt-3*` / `claude` 分去 cl100k，
+/// 那一档现在没有意义了：主路是随包带的 1017 词表，tiktoken 只在它读不出来时兜底，
+/// 而兜底那一下不该再按名字分两份。
+///
+/// 这个函数留着而不是删掉：调用点（`Estimator`、`warm`、诊断）按"模型 → 词表"
+/// 取，将来真要多份内置词表时，改的是这里一处。
+pub fn vocab_for_model(_model: &str) -> Vocab {
     Vocab::O200k
 }
 
@@ -141,19 +123,11 @@ pub fn warm(model: &str) {
 fn table(vocab: Vocab) -> Option<&'static std::sync::Arc<Mutex<tiktoken_rs::CoreBPE>>> {
     use std::sync::Arc;
 
-    static CL100K: OnceLock<Option<Arc<Mutex<tiktoken_rs::CoreBPE>>>> = OnceLock::new();
     static O200K: OnceLock<Option<Arc<Mutex<tiktoken_rs::CoreBPE>>>> = OnceLock::new();
 
     match vocab {
         // 用 `Result` 版而不是 `*_singleton()`：后者内部 `unwrap`，
         // 内嵌词表万一坏了会变成 panic，而我们宁可退 L0。
-        Vocab::Cl100k => CL100K
-            .get_or_init(|| {
-                tiktoken_rs::cl100k_base()
-                    .ok()
-                    .map(|bpe| Arc::new(Mutex::new(bpe)))
-            })
-            .as_ref(),
         Vocab::O200k => O200K
             .get_or_init(|| {
                 tiktoken_rs::o200k_base()
@@ -168,20 +142,21 @@ fn table(vocab: Vocab) -> Option<&'static std::sync::Arc<Mutex<tiktoken_rs::Core
 mod tests {
     use super::*;
 
+    /// 只剩一份兜底词表：名字里带什么都不再分叉（D496）。
     #[test]
-    fn model_family_mapping() {
-        assert_eq!(vocab_for_model("gpt-4"), Vocab::Cl100k);
-        assert_eq!(vocab_for_model("openai/gpt-4-turbo"), Vocab::Cl100k);
-        assert_eq!(vocab_for_model("gpt-3.5-turbo"), Vocab::Cl100k);
-        assert_eq!(vocab_for_model("claude-3-5-sonnet"), Vocab::Cl100k);
-        // 4o / 4.1 / 5 都含 "gpt-4"，顺序反了就会掉进 cl100k。
-        assert_eq!(vocab_for_model("gpt-4o"), Vocab::O200k);
-        assert_eq!(vocab_for_model("gpt-4.1-mini"), Vocab::O200k);
-        assert_eq!(vocab_for_model("o3-mini"), Vocab::O200k);
-        assert_eq!(vocab_for_model("openai/o1"), Vocab::O200k);
-        // 中文各家与认不出的名字 → 兜底 o200k。
-        assert_eq!(vocab_for_model("vendor/model-a"), Vocab::O200k);
-        assert_eq!(vocab_for_model("自定义模型"), Vocab::O200k);
+    fn every_model_gets_the_same_fallback_vocabulary() {
+        for name in [
+            "gpt-4",
+            "gpt-4o",
+            "gpt-3.5-turbo",
+            "claude-3-5-sonnet",
+            "o3-mini",
+            "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "vendor/model-a",
+            "自定义模型",
+        ] {
+            assert_eq!(vocab_for_model(name), Vocab::O200k, "{name}");
+        }
     }
 
     #[test]
@@ -193,21 +168,11 @@ mod tests {
     #[test]
     fn bpe_counts_are_stable_and_cached() {
         let text = "hello world";
-        let first = count(Vocab::Cl100k, text).expect("cl100k 可用");
+        let first = count(Vocab::O200k, text).expect("o200k 可用");
         assert_eq!(first, 2);
         // 第二次走缓存，值必须一样。
-        assert_eq!(count(Vocab::Cl100k, text), Some(first));
+        assert_eq!(count(Vocab::O200k, text), Some(first));
         assert!(available());
-    }
-
-    #[cfg(feature = "bpe")]
-    #[test]
-    fn two_vocabs_disagree_on_chinese() {
-        // 这条就是"为什么留两个词表"的证据：同一个词，两个表差得出来。
-        let text = "我们要把上下文窗口切成几段先估算每段占多少再决定从哪里断开";
-        let cl = count(Vocab::Cl100k, text).expect("cl100k");
-        let o2 = count(Vocab::O200k, text).expect("o200k");
-        assert!(cl > o2, "cl100k {cl} 应当比 o200k {o2} 切得更碎");
     }
 
     #[cfg(feature = "bpe")]

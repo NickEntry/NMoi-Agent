@@ -379,6 +379,14 @@ impl HfTokenizer {
         self.encode(text).len()
     }
 
+    /// 词表外的内容占位用哪个 id。
+    ///
+    /// 有 `unk_id` 就用它（语义正确）；没有就用 [`OUT_OF_VOCAB`] 这个**不可能出现的 id**。
+    /// 这个 id 只为"数出几个"服务，解码时不该见到它。
+    fn unknown_id(&self) -> u32 {
+        self.unk_id.unwrap_or(OUT_OF_VOCAB)
+    }
+
     fn normalize(&self, text: &str) -> String {
         match &self.norm {
             Norm::None | Norm::Nop => text.to_string(),
@@ -435,11 +443,11 @@ impl HfTokenizer {
         for symbol in symbols {
             match self.vocab.get(&symbol) {
                 Some(id) => out.push(*id),
-                None => {
-                    if let Some(unk) = self.unk_id {
-                        out.push(unk);
-                    }
-                }
+                // 词表外的符号：**不丢**（D496）。字节级词表里一个符号就是一个字节，
+                // 所以"按字节算"正好等于"一个符号一个 token"。
+                // 别拿 `symbol.len()` 去乘：那是这个**字节级字符**的 UTF-8 字节数（常见 2），
+                // 不是原来那个字节的个数——按它算会把每个未知字节记成 2 个 token。
+                None => out.push(self.unknown_id()),
             }
         }
     }
@@ -486,9 +494,9 @@ impl HfTokenizer {
         }
 
         if best[n] == NEG {
-            // 切不动：整段当一个 unk（或者丢掉，取决于词表有没有 unk）。
-            if let Some(unk) = self.unk_id {
-                out.push(unk);
+            // 切不动：按字节估，不丢、也不是"整段算一个"（D496）。
+            for _ in 0..unknown_tokens(piece.len()) {
+                out.push(self.unknown_id());
             }
             return;
         }
@@ -534,8 +542,9 @@ impl HfTokenizer {
                     start = end;
                 }
                 None => {
-                    if let Some(unk) = self.unk_id {
-                        out.push(unk);
+                    let bytes = piece[start..].chars().next().map_or(1, char::len_utf8);
+                    for _ in 0..unknown_tokens(bytes) {
+                        out.push(self.unknown_id());
                     }
                     start += 1;
                 }
@@ -1050,6 +1059,35 @@ fn bert_pieces(text: &str) -> Vec<String> {
 /// GPT-2 的 byte-level 映射：把每个字节搬成一个可见的 Unicode 字符。
 ///
 /// 规则：可打印的 ASCII 原样，其余 160 个字节按顺序映射到 U+0100 之后。
+/// 没有 `unk_id` 的词表里，词表外内容用的占位 id（不是真 token，只为计数）。
+const OUT_OF_VOCAB: u32 = u32::MAX;
+
+/// 词表外的内容怎么计（D496）。
+///
+/// 以前两条路都有问题：有 `unk_id` 就记 **1 个**（一个 4 字节的 emoji 也只算 1），
+/// 没有 `unk_id` 就**整段丢掉**（一个汉字就这么没了）。后者是静默低估——
+/// 界面上数字小一点点，压缩判据却因此晚一步触发。
+///
+/// 现在按字节估，系数取自**同一段内容用这份 1017 词表切出来的实测值**：
+///
+/// | 内容 | token/字节 |
+/// |---|---|
+/// | 英文正文 | 0.222 |
+/// | 中英混排 | 0.227 |
+/// | Rust 代码 | 0.261 |
+/// | 中文正文 / JSON | 0.264 |
+/// | Markdown 表 | 0.283 |
+/// | emoji | 0.521 |
+/// | 十六进制 | 0.575 |
+/// | base64 | 0.695 |
+///
+/// 取最坏那一档 0.7，向上取整、至少 1。**方向是故意选高的**：
+/// 高估会让压缩早一点触发（代价是提前压一次），低估会直接撞上游上限（代价是这一轮白跑）。
+fn unknown_tokens(bytes: usize) -> usize {
+    const TOKENS_PER_BYTE: f64 = 0.7;
+    ((bytes as f64 * TOKENS_PER_BYTE).ceil() as usize).max(1)
+}
+
 fn byte_level(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.as_bytes() {
@@ -1106,10 +1144,24 @@ mod tests {
         // hello → h+e → he；l+l → ll；he+ll → hell；hell+o → hello（词表里有）→ 一个 id。
         assert_eq!(tok.encode("hello"), vec![6]);
         // " world" 走 ByteLevel 变成 `Ġworld`，但合并表里只有 `Ġ world`（两个整词），
-        // 而 BPE 是在**字符**上做合并的，所以这一步合不出来：
-        // 只剩词表里单独有的 Ġ / o / l。w、r、d 不在词表里又没有 unk → 丢掉。
-        // 这条钉住的是"BPE 不会拿多字符词条直接匹配"——它只认合并表。
-        assert_eq!(tok.encode(" world"), vec![7, 3, 2]);
+        // 而 BPE 是在**字节**上做合并的，所以这一步合不出来：
+        // 只剩词表里单独有的 Ġ / o / l。w、r、d 三个不在词表里、这份词表又没有 unk_id
+        // ——以前**整段丢掉**（数出来 3），现在一个未知字节记一个（D496），所以是 6 个。
+        // 这条同时钉两件事：BPE 不拿多字符词条直接匹配；未知内容不许悄悄消失。
+        assert_eq!(
+            tok.encode(" world"),
+            vec![7, OUT_OF_VOCAB, 3, OUT_OF_VOCAB, 2, OUT_OF_VOCAB]
+        );
+    }
+
+    /// 一份**没有 unk_id** 的词表遇到未知字节：以前数出来是 0，现在是 1 个字节 1 个 token。
+    #[test]
+    fn 未知字节不再被悄悄丢掉() {
+        let tok = tiny_bpe();
+        assert!(tok.unk_id.is_none(), "这份小词表本来就没有 unk");
+        assert_eq!(tok.count("xyz"), 3, "三个都不在词表里 → 三个 token");
+        // 有一个在词表里（o）也照样算得出来。
+        assert_eq!(tok.count("oxz"), 3);
     }
 
     #[test]

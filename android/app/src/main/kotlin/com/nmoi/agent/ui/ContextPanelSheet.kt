@@ -125,11 +125,12 @@ internal fun ContextPanelSheet(
             }
             Text(
                 text = when (level) {
-                    // L2 = 用户导入的真词表（D492）：逐 token 数出来，不存在"估算"那一层。
+                    // L2 = 真词表逐 token 数出来（D492）：命中的导入条目、或随包带的
+                    // 那份兜底词表（D496）。两种都算 L2——它们都是"按词表数"，不是估算。
                     // 仍然标「预估」——端点账单那一栏是另一件事（`usage` 三列）。
-                    "l2" -> "你导入的词表逐 token 数出来的；不是端点的账单"
-                    "l1" -> "本地词表 + 校准；不是端点的账单"
-                    else -> "字符近似（还没跑过一轮，或没编本地词表，或没有条目命中）"
+                    "l2" -> "按这一轮用的词表逐 token 数出来的（导入的或内置的）；不是端点的账单"
+                    "l1" -> "tiktoken 词表 + 校准；不是端点的账单"
+                    else -> "字符近似（还没跑过一轮，或词表读不出来）"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

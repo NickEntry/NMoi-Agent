@@ -147,6 +147,23 @@ kotlinc 除 9 条既有 `R` 之外零 error；先红后绿一条（旧口径 5�
 
 **§8 第 4 步（删 `bpe.rs` / `class.rs`）仍然不做**，等这一步真机对过账。
 
+## 2.8 这一轮做完的（D496，2026-12-03 下午）
+
+**1017 词表随包带**，成为所有模型的兜底；`cl100k` 退役；词表外内容按字节估。
+
+- `assets/tokenizers/builtin-1017.json`（6,367,257 字节，MIT，128k 词表）+
+  `LICENSES/MIT-deepseek-tokenizer.txt`
+- `BuiltinTokenizer`：首次用到拷到 `files/tokenizers/builtin-1017.json`，
+  `.ok` 记字节数，写完才改名；`tokenizerPath` 变 `suspend`
+- `hf.rs`：未知字节不再丢（一个算一个）；Unigram/WordPiece 的未知字符按
+  `ceil(字节 × 0.7)`——0.7 是实测最坏一档（base64 0.695）
+- `bpe.rs`：`Vocab::Cl100k` 删掉，`vocab_for_model` 一律 `O200k`
+
+**验证**：core **999**、ffi **81**、clippy/fmt 干净；包内那份用 `hf_tokenize` 跑过
+（`vocab=128000`、解析 3233 ms、`hello 你好 世界` 的 id 与 D441 逐字相同）；
+kotlinc 9 条既有 `R`；JNI 仍 99。
+**未实测**：真机上首次落地与解析耗时、APK 增量、删掉落地文件后能自己重拷。
+
 ## 3. 真机判据（这一轮攒下来的，按优先级）
 
 全部在 `notes/verification-sheet.md`，编号都在。**这些没走，就等于没验过。**
@@ -161,6 +178,7 @@ kotlinc 除 9 条既有 `R` 之外零 error；先红后绿一条（旧口径 5�
 | **V225**（3 组 18 项） | 容器终端 `pwd=/workspace` + `apt` / 拖画布翻历史 + 粘进 `vim` / 换库失败那句话 | 装新 APK，**先装好隔离环境** |
 | **V226**（5 项） | 从 Kelivo 导入的图片与文件：看得见、点得开、挂对消息 | **要给一份真备份** |
 | **V227**（2 项） | 压缩面板里的切点与压完窗口大小对得上（D494）；导入词表后同一条会话前后两次 plan 一致 | 装新 APK + 导一份词表 |
+| **V228**（6 项） | 内置 1017 词表落地（`.ok` 与 6,367,257 字节）、第二次启动不重拷、删掉能自己回来、面板级别不是"字符近似"（D496） | 装新 APK，先别进会话 |
 
 **V222 排在最前是因为它只能靠用户**：单测里那份库是按实测形状造的，
 验的是"读得出来、认得对"，不是"真包能读"。
@@ -171,8 +189,8 @@ kotlinc 除 9 条既有 `R` 之外零 error；先红后绿一条（旧口径 5�
 
 - **§6（usage 落库 + 消息尾部那一行）早就做完了**——D442（2026-11-26，schema v22 那四条
   `ALTER TABLE messages` 就是它）。上一份交接单写"这一轮没做"是错的，别照着重做。
-- **§8 剩下的**：见 D494 末尾——窗口切点/判据已经切完；`compress.rs` 内部那 16 处
-  `estimate_tokens` 是摘要长度闸，不是切点，另做一轮。
+- **§8 剩下的**：窗口切点/判据已切完（D494）；`compress.rs` 内部那 16 处
+  `estimate_tokens` 是摘要长度闸，不是切点，另做一轮；`bpe.rs` 已瘦成单份 o200k 兜底（D496）。
 - ~~HF tokenizer 接进 `Estimator`~~ —— **已做（D493）**：`Level::L2` 单列一档，
   `turn_run` / `regenerate_turn` / `context_breakdown` 各收一个可选的 `tokenizer` 路径
   （只加 JSON 字段，JNI 仍 99）。剩下的是 §6 usage 落库与 §8 旧估算退役。

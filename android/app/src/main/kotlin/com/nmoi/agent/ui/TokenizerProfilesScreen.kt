@@ -50,8 +50,9 @@ import kotlinx.coroutines.withContext
  *
  * # 从导入到生效
  *
- * 顺序即优先级：从上往下第一条命中的用它；一个都没命中时按模型家族用编进包里的
- * tiktoken 词表（gpt-4 / claude 那一支 cl100k，其余 o200k，D94）。
+ * 顺序即优先级：从上往下第一条命中的用它；一个都没命中时用**随包带的那份**
+ * ——`DeepSeek-V4.1-Flash-1017` 的 `tokenizer.json`（128k 词表，MIT，D496）。
+ * 只有它都读不出来（assets 没打进来 / 拷不出来）才退 tiktoken（o200k，L1）。
  *
  * 命中之后这个数是真的在用的：`turn_run` / `regenerate_turn` / `context_breakdown`
  * 都递词表进去（D493），压缩的切点与判据也走同一个估算器（D494）。
@@ -157,8 +158,8 @@ internal fun TokenizerProfilesScreen(onBack: () -> Unit) {
 
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "没命中任何条目时，按模型家族用编进包里的 tiktoken 词表" +
-                        "（gpt-4 / claude 那一支 cl100k，其余 o200k）。\n" +
+                    text = "没命中任何条目时，用随包带的 DeepSeek-V4.1-Flash-1017 词表兜底" +
+                        "（128k 词表 · MIT · 不进你的条目列表，也删不掉）。\n" +
                         "命中条目之后，请求、上下文面板、压缩的切点都按那一份词表算。" +
                         "词表算出来的数一律标「预估」；端点回了 usage 的标「实际」。",
                     style = MaterialTheme.typography.labelSmall,

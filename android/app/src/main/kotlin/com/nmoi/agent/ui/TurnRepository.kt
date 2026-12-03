@@ -161,20 +161,18 @@ private suspend fun skillsBlock(context: android.content.Context): String? {
  * 把条目按顺序喂进去、把命中的那一份换成**绝对路径**。
  *
  * 文件不在也算没命中：索引里记着 `bytes > 0`，但用户可能从文件管理器里删了它。
- * 那种情况下退回内置词表，不该让这一轮发不出去。
+ * 那种情况下退回**随包带的 1017 词表**（D496），不该让这一轮发不出去。
+ * 只有连那份都读不出来（assets 没打进来 / 拷不出来）才返回 null，退回 tiktoken。
  */
-internal fun tokenizerPath(context: Context, modelId: String): String? {
+internal suspend fun tokenizerPath(context: Context, modelId: String): String? {
     val pick = TokenizerProfiles.pick(modelId, TokenizerProfileStore.load(context))
-    val profile = when (pick) {
-        is TokenizerPick.Profile -> pick.profile
-        TokenizerPick.Builtin -> return null
+    if (pick is TokenizerPick.Profile) {
+        val file = TokenizerProfileStore.file(context, pick.profile.id)
+        if (file.isFile && file.length() > 0L) return file.absolutePath
+        // 索引里还记着，文件被用户从文件管理器删掉了：往后落到兜底。
+        NLog.w("Token", "「${pick.profile.name}」的词表文件不在了：退回内置词表")
     }
-    val file = TokenizerProfileStore.file(context, profile.id)
-    if (!file.isFile || file.length() <= 0L) {
-        NLog.w("Token", "「${profile.name}」的词表文件不在了：退回内置词表")
-        return null
-    }
-    return file.absolutePath
+    return BuiltinTokenizer.ensure(context)?.absolutePath
 }
 
 internal object TurnRepository {

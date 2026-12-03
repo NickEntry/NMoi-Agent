@@ -41,6 +41,10 @@
 - **只内嵌一份**：其它模型（Qwen / Llama / 各家）的词表许可各不相同（有的带使用限制，
   有的要求同意条款），一份一份审下来不值当。用户自己导入的那几份，责任与许可是他的。
 
+**已落地（2026-12-03，D496）**：这份词表随包带（`assets/tokenizers/builtin-1017.json`，
+6,367,257 字节），任何模型没命中条目时都用它，`LICENSES/MIT-deepseek-tokenizer.txt` 已加。
+cl100k 同时退役（`Vocab::Cl100k` 删掉），tiktoken 只剩 o200k 一档兜"连内置都读不出来"。
+
 成本（实测，本机 aarch64 PRoot，Python `tokenizers` 0.23.3）：
 
 ```text
