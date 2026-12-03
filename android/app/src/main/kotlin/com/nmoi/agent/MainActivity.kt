@@ -966,7 +966,8 @@ class MainActivity : ComponentActivity() {
                         )
 
                         is Route.SettingsGroupRoute -> when (val group = route.group) {
-                            // 外观与调试已有真实现，其余组先给"还没接线"的清单。
+                            // 12 组各有真落点（6 组在根页转独立路由，6 组在这里）；
+                            // 少一个不会有编译错，靠 `scripts/check_settings_groups.py` 对账。
                             // 应用设置（0.15m）：默认上下文窗口 + 重试是否留新版本。
                             SettingsGroup.App -> AppSettingsScreen(
                                 context = context,

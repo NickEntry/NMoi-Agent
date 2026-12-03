@@ -48,16 +48,19 @@ import kotlinx.coroutines.withContext
  *   有适配的 tokenizer.json 的就用，按照条目排序来决定匹配的优先级，最上方的条目最先匹配，
  *   内置 tokenizer.json 是作为没有命中规则下的默认回退的 token 计算用的」
  *
+ * # 从导入到生效
+ *
+ * 顺序即优先级：从上往下第一条命中的用它；一个都没命中时按模型家族用编进包里的
+ * tiktoken 词表（gpt-4 / claude 那一支 cl100k，其余 o200k，D94）。
+ *
+ * 命中之后这个数是真的在用的：`turn_run` / `regenerate_turn` / `context_breakdown`
+ * 都递词表进去（D493），压缩的切点与判据也走同一个估算器（D494）。
+ * 往这一页加"导了也还没生效"之类的话之前先跑一遍链路——它现在会生效。
+ *
  * # 顺序怎么改
  *
  * 先给**上移 / 下移**两个动作（行尾那两个箭头）。拖拽排序要跟横滑、长按抢手势，
  * 值得单独一轮；而"顺序就是优先级"这件事，两个箭头已经能表达清楚。
- *
- * # 现在还没接的一格
- *
- * 词表本身已经能导进来、能校验、能算"命中哪一条"；**真正拿它数 token 的接线还没做**
- * （Rust 侧要按条目加载词表）。所以这一页底部有一句诚实的说明，而不是让用户以为
- * 导完就生效了——"点了没反应"比"还没接"更糟。
  */
 @Composable
 internal fun TokenizerProfilesScreen(onBack: () -> Unit) {
@@ -154,9 +157,10 @@ internal fun TokenizerProfilesScreen(onBack: () -> Unit) {
 
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "没命中任何条目时用内置那份词表（随包带，DeepSeek-V4.1-Flash-1017，MIT）。" +
-                        "词表算出来的数一律标「预估」；端点回了 usage 的标「实际」。\n" +
-                        "现在这一批只做到「导入与匹配」——真正拿词表数 token 的接线还没接，界面上暂时不会变。",
+                    text = "没命中任何条目时，按模型家族用编进包里的 tiktoken 词表" +
+                        "（gpt-4 / claude 那一支 cl100k，其余 o200k）。\n" +
+                        "命中条目之后，请求、上下文面板、压缩的切点都按那一份词表算。" +
+                        "词表算出来的数一律标「预估」；端点回了 usage 的标「实际」。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
