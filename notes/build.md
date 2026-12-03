@@ -72,13 +72,13 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      22,063,438
-sha256   6ff7fdd9eccef6cc06a4f9fe786c7357（前 32）
-commit   b79a77b（D496：1017 词表随包带 + cl100k 退役）
-CI run   47051434197（七 job 全绿，含 test (windows-latest)）
+字节      22,065,294
+sha256   b9c6141811e2ff4d90dc81d69981b831（前 32）
+commit   1e46e54（D497 内置词表余量 1.1 + D498 CI 拆两份）
+CI run   47126109401（ci：android 一个 job）；verify 47126109303 七个 job 全绿
 schema   v22（未变）
 四样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
-          lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致（22,063,438 / 6ff7fdd9）
+          lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致（22,065,294 / b9c61418）
 词表      assets/tokenizers/builtin-1017.json 在包里，解压后 **6,367,257 字节**、
           sha256 前 32 = c90dfa01249db1be4245780a052ede75（与仓库里那份逐字节相同），
           进包走 deflate（压缩后 2,220,283）——所以只能 `assets.open()` 读，不能 `openFd`
@@ -86,7 +86,8 @@ schema   v22（未变）
 JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 99，与 Kotlin 侧声明一致
           装之前确认目标不是目录；装之后 `cmp` 一次
 
-上一份      20,693,593 / 1c91d612319a8f9fe9f4cd7b1bfc7f1d / 16e649b（run 47042468478，D495）
+上一份      22,063,438 / 6ff7fdd9eccef6cc06a4f9fe786c7357 / b79a77b（run 47051434197，D496）
+再上一份    20,693,593 / 1c91d612319a8f9fe9f4cd7b1bfc7f1d / 16e649b（run 47042468478，D495）
 再上一份    20,693,613 / 87dc2901c55c2ec8dcc1bf83a0ebb9df / fb9fcb6（run 47031463339，D494）
 再上一份    20,694,353 / 8f370119151c9b070d8fd7afdd8d7df7 / bc05925（run 46917284369，D493）
 再上一份    20,647,885 / e1d1031bf9b20588f3601cd9492ed2ce / df17a15（run 46882170702，D492）
