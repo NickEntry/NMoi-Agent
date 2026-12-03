@@ -185,7 +185,7 @@ mod tests {
     #[test]
     fn picks_three_in_chronological_order() {
         let b = plain();
-        let picked = pick(&b.units);
+        let picked = pick(&b.units, Count::Approx);
         assert_eq!(picked.len(), 3);
         // 期望：倒数第三条 assistant、最后一条 user、最后一条 assistant
         assert_eq!(picked[0].content(), "那就先坐着。");
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn content_is_verbatim() {
         let b = plain();
-        for message in pick(&b.units) {
+        for message in pick(&b.units, Count::Approx) {
             let source = b
                 .units
                 .iter()
@@ -215,7 +215,7 @@ mod tests {
         b.user("查一下文件。");
         b.tool_round();
         b.assistant("查完了。");
-        let picked = pick(&b.units);
+        let picked = pick(&b.units, Count::Approx);
         assert!(picked.iter().all(|m| m.role != Role::Tool));
         assert!(picked.iter().all(|m| m.tool_calls().is_empty()));
         assert_eq!(picked.last().unwrap().content(), "查完了。");
@@ -228,21 +228,21 @@ mod tests {
         // 一条超长的助手消息：超过 EXCERPT_MAX_TOKENS，应整条放弃而不是切一半。
         let long = "长".repeat(EXCERPT_MAX_TOKENS as usize * 2);
         b.assistant(&long);
-        let picked = pick(&b.units);
+        let picked = pick(&b.units, Count::Approx);
         assert!(picked.is_empty(), "超预算的原话不该被截断后塞进来");
     }
 
     #[test]
     fn empty_window_yields_nothing_and_no_empty_header() {
         let b = Builder::new();
-        assert!(pick(&b.units).is_empty());
+        assert!(pick(&b.units, Count::Approx).is_empty());
         assert!(render(&[]).is_none());
     }
 
     #[test]
     fn render_labels_roles_and_has_header() {
         let b = plain();
-        let text = render(&pick(&b.units)).expect("有原话就该有渲染结果");
+        let text = render(&pick(&b.units, Count::Approx)).expect("有原话就该有渲染结果");
         assert!(text.starts_with("[原文节选"));
         assert!(text.contains("我：有。"));
         assert!(text.contains("用户：周六有空吗？"));
@@ -252,12 +252,12 @@ mod tests {
     #[test]
     fn second_pass_does_not_accumulate_old_excerpt() {
         let b = plain();
-        let first = pick(&b.units);
+        let first = pick(&b.units, Count::Approx);
         // 模拟"第一次压缩之后"：窗口只剩最后两条原文，前面换成摘要（摘要不在 units 里）。
         let mut after = Builder::new();
         after.user("周六有空吗？");
         after.assistant("有。");
-        let second = pick(&after.units);
+        let second = pick(&after.units, Count::Approx);
         assert_eq!(second.len(), 2);
         let old: Vec<String> = first.iter().map(|m| m.content().clone()).collect();
         let new: Vec<String> = second.iter().map(|m| m.content().clone()).collect();

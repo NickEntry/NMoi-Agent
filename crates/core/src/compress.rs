@@ -1520,20 +1520,24 @@ mod tests {
         ));
 
         // 同一份草稿，换一份把"摘要摘要"合成一个 token 的词表：四字一 token，远低于上限。
-        let tokenizer = crate::tokens::hf::HfTokenizer::from_json(
-            r#"{
-                "added_tokens": [],
-                "normalizer": null,
-                "pre_tokenizer": null,
-                "model": {
-                    "type": "BPE",
-                    "vocab": {"摘":0,"要":1,"摘要":2,"摘要摘要":3},
-                    "merges": ["摘 要", "摘要 摘要"]
-                }
-            }"#,
-        )
-        .expect("小词表");
-        let mut exact = job.clone().with_count(Count::Exact(&tokenizer));
+        // `Count::Exact` 存的是 `&'static`（生产里来自 `hf::cache()` 的进程级单例）。
+        // 测试里没有那个单例，就泄漏一份：进程结束就回收，而这条测的是口径不是生命周期。
+        let tokenizer: &'static crate::tokens::hf::HfTokenizer = Box::leak(Box::new(
+            crate::tokens::hf::HfTokenizer::from_json(
+                r#"{
+                    "added_tokens": [],
+                    "normalizer": null,
+                    "pre_tokenizer": null,
+                    "model": {
+                        "type": "BPE",
+                        "vocab": {"摘":0,"要":1,"摘要":2,"摘要摘要":3},
+                        "merges": ["摘 要", "摘要 摘要"]
+                    }
+                }"#,
+            )
+            .expect("小词表"),
+        ));
+        let mut exact = job.clone().with_count(Count::Exact(tokenizer));
         let outcome = exact
             .commit(&mut MemoryArchive::new(), 20)
             .expect("按词表数不该超");
