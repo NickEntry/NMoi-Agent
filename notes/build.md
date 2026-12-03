@@ -72,19 +72,20 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      20,693,613
-sha256   87dc2901c55c2ec8dcc1bf83a0ebb9df（前 32）
-commit   fb9fcb6（D494：压缩判据与切点切到同一个估算器）
-CI run   47031463339（七 job 全绿，含 test (windows-latest)）
+字节      20,693,593
+sha256   1c91d612319a8f9fe9f4cd7b1bfc7f1d（前 32）
+commit   16e649b（D495：词表页那句「接线还没接」删掉）
+CI run   47042468478（七 job 全绿，含 test (windows-latest)）
 JNI      99 个（未变：这一轮没动接口）
 schema   v22（未变）
 四样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
-          lib/arm64-v8a/libnmoi_ffi.so 都在；装前装后各算一次 sha256，两次相同（20,693,613 / 87dc2901）
+          lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致（20,693,593 / 1c91d612）
           JNI 对账：.so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 99（`nm -D` 当场跑过），
           与 Kotlin 侧声明的 99 一致
-          装之前确认目标不是目录；装的是同一份字节（哈希对过）
+          装之前确认目标不是目录；装之后 `cmp` 一次
 
-上一份      20,694,353 / 8f370119151c9b070d8fd7afdd8d7df7 / bc05925（run 46917284369，D493）
+上一份      20,693,613 / 87dc2901c55c2ec8dcc1bf83a0ebb9df / fb9fcb6（run 47031463339，D494）
+再上一份    20,694,353 / 8f370119151c9b070d8fd7afdd8d7df7 / bc05925（run 46917284369，D493）
 再上一份    20,647,885 / e1d1031bf9b20588f3601cd9492ed2ce / df17a15（run 46882170702，D492）
 再上一份    20,638,029 / 125816a0b181971600d38f8e9c08b42f / 006f842（run 46838271223，D491）
 再上一份    20,630,325 / a58f9c74251e3f86e2e9e549e4cd9a71 / 7f10b8d（run 46711288855，D490）
