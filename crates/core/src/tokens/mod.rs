@@ -32,7 +32,7 @@ pub use estimate::{Estimate, Estimator, Level};
 /// 这几道闸没跟上，就成了同一件事的两套口径。
 ///
 /// 现在它们跟着**这一轮用的那份词表**走：有就按它数，没有才退回字符近似。
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub enum Count {
     /// 真词表：导入的那份，或随包带的内置那份（D496）。
     ///
@@ -40,7 +40,9 @@ pub enum Count {
     /// 与多次模型往返，借一个短生命周期的引用就得让整个 `CompressionJob` 带生命周期参数，
     /// 而它现在是个能 `Clone` 的普通结构体。
     Exact(&'static hf::HfTokenizer),
-    /// 字符近似（L0）：没有词表可用时的兜底。
+    /// 字符近似（L0）：没有词表可用时的兜底。**默认这一档**——
+    /// 老调用点（`CompressionJob::start`、example、单测）一个字都不用改。
+    #[default]
     Approx,
 }
 
@@ -62,12 +64,6 @@ impl Count {
     /// 这一份是"按词表数"还是"字符近似"。界面与报告用它说明数字的来源。
     pub fn is_exact(self) -> bool {
         matches!(self, Count::Exact(_))
-    }
-}
-
-impl Default for Count {
-    fn default() -> Self {
-        Count::Approx
     }
 }
 
