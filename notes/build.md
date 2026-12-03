@@ -76,6 +76,9 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 sha256   b9c6141811e2ff4d90dc81d69981b831（前 32）
 commit   1e46e54（D497 内置词表余量 1.1 + D498 CI 拆两份）
 CI run   47126109401（ci：android 一个 job）；verify 47126109303 七个 job 全绿
+         再构建一次（`acb1e2b`，run 47131102740，三份 workflow 拆分之后）**字节完全相同**：
+         22,065,294 / b9c61418——那一轮只动了 workflow 与文档，产物没有理由变。
+         也就是说这条构建链目前是**可复现**的（同一个 commit 的两轮构建逐字节相同）。
 schema   v22（未变）
 四样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致（22,065,294 / b9c61418）
