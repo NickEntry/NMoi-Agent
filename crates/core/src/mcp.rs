@@ -410,8 +410,8 @@ impl<'a> McpClient<'a> {
         loop {
             let frame = stream
                 .next_frame()
-                .ok_or_else(|| McpError::Protocol("事件流一开始就断了".into()))?
-                .map_err(|error| McpError::Protocol(error.to_string()))?;
+                .map_err(|error| McpError::Protocol(error.to_string()))?
+                .ok_or_else(|| McpError::Protocol("事件流一开始就断了".into()))?;
             if frame.event.as_deref() == Some("endpoint") {
                 return Ok(Link::Sse {
                     endpoint: resolve(&server.url, frame.data.trim()),
@@ -466,8 +466,8 @@ fn read_sse_until(
     loop {
         let frame = stream
             .next_frame()
-            .ok_or_else(|| McpError::Offline("SSE 事件流断了".into()))?
-            .map_err(|error| McpError::Protocol(error.to_string()))?;
+            .map_err(|error| McpError::Protocol(error.to_string()))?
+            .ok_or_else(|| McpError::Offline("SSE 事件流断了".into()))?;
         if !frame.data.trim().is_empty() {
             data.push_str(&frame.data);
             if let Ok(value) = serde_json::from_str::<Value>(&data) {
