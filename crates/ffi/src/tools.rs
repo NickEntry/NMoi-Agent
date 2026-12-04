@@ -637,6 +637,54 @@ pub extern "C" fn nmoi_terminal_cancel_json(input: *const c_char) -> *mut c_char
     })
 }
 
+/// 用户点「朗读」那一下（D503）：把一段文字合成为音频文件。
+///
+/// 与 `nmoi_tool_invoke_json("Speak", …)` 的区别是**谁发起**：那条是模型在工具循环里调，
+/// 要过能力开关；这一条是用户自己点的一颗按钮，与"用户自己敲的命令不过门控"同一条规矩。
+///
+/// 入参：`{ "text": "…", "voice": { "tts": {...} }, "dir": "/…/sessions/<id>/audio" }`。
+/// `voice` 的形状与 `turn_run` 的 `voice` **同一份**（界面那边复用 `VoiceRepository.turnJson`），
+/// 所以"朗读用哪一条"和"对话里 Speak 用哪一条"不会分叉。
+///
+/// 出参：`{ "path", "bytes", "duration_ms", "voice", "model", "cached" }`。
+/// 同一段文字 + 同一个音色落同一个文件名，第二次点不再发请求（`cached: true`）。
+#[no_mangle]
+pub extern "C" fn nmoi_speak_json(config: *const c_char) -> *mut c_char {
+    run_json(|| {
+        let text = read_str(config, "config")?;
+        let root: Value = serde_json::from_str(text)
+            .map_err(|error| FfiError::new("bad_argument", format!("不是 JSON：{error}")))?;
+        let spoken = root
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| FfiError::new("bad_argument", "缺 text（要读的那段话）"))?;
+        let dir = root
+            .get("dir")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty())
+            .ok_or_else(|| FfiError::new("bad_argument", "缺 dir（这条会话的音频目录）"))?;
+        let voice = root
+            .get("voice")
+            .ok_or_else(|| FfiError::new("bad_argument", "缺 voice（语音服务那一条）"))
+            .and_then(|value| {
+                nmoi_core::voicecaps::VoiceCaps::from_json(value)
+                    .map_err(|error| FfiError::new("bad_argument", error))
+            })?;
+        let slot = voice.tts.as_ref().ok_or_else(|| {
+            FfiError::new(
+                "voice",
+                "还没选文字转语音：设置 → 工具与工作区 → 语音 → 语音服务里加一条并选中它",
+            )
+        })?;
+        let transport = crate::proxy::transport();
+        nmoi_core::speak::speak_text(&transport, slot, spoken, std::path::Path::new(dir))
+            .map_err(|error| FfiError::new("voice", error))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -732,52 +780,4 @@ mod tests {
             "报错要点名缺的是哪一格：{value}"
         );
     }
-}
-
-/// 用户点「朗读」那一下（D503）：把一段文字合成为音频文件。
-///
-/// 与 `nmoi_tool_invoke_json("Speak", …)` 的区别是**谁发起**：那条是模型在工具循环里调，
-/// 要过能力开关；这一条是用户自己点的一颗按钮，与"用户自己敲的命令不过门控"同一条规矩。
-///
-/// 入参：`{ "text": "…", "voice": { "tts": {...} }, "dir": "/…/sessions/<id>/audio" }`。
-/// `voice` 的形状与 `turn_run` 的 `voice` **同一份**（界面那边复用 `VoiceRepository.turnJson`），
-/// 所以"朗读用哪一条"和"对话里 Speak 用哪一条"不会分叉。
-///
-/// 出参：`{ "path", "bytes", "duration_ms", "voice", "model", "cached" }`。
-/// 同一段文字 + 同一个音色落同一个文件名，第二次点不再发请求（`cached: true`）。
-#[no_mangle]
-pub extern "C" fn nmoi_speak_json(config: *const c_char) -> *mut c_char {
-    run_json(|| {
-        let text = read_str(config, "config")?;
-        let root: Value = serde_json::from_str(text)
-            .map_err(|error| FfiError::new("bad_argument", format!("不是 JSON：{error}")))?;
-        let spoken = root
-            .get("text")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .ok_or_else(|| FfiError::new("bad_argument", "缺 text（要读的那段话）"))?;
-        let dir = root
-            .get("dir")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|dir| !dir.is_empty())
-            .ok_or_else(|| FfiError::new("bad_argument", "缺 dir（这条会话的音频目录）"))?;
-        let voice = root
-            .get("voice")
-            .ok_or_else(|| FfiError::new("bad_argument", "缺 voice（语音服务那一条）"))
-            .and_then(|value| {
-                nmoi_core::voicecaps::VoiceCaps::from_json(value)
-                    .map_err(|error| FfiError::new("bad_argument", error))
-            })?;
-        let slot = voice.tts.as_ref().ok_or_else(|| {
-            FfiError::new(
-                "voice",
-                "还没选文字转语音：设置 → 工具与工作区 → 语音 → 语音服务里加一条并选中它",
-            )
-        })?;
-        let transport = crate::proxy::transport();
-        nmoi_core::speak::speak_text(&transport, slot, spoken, std::path::Path::new(dir))
-            .map_err(|error| FfiError::new("voice", error))
-    })
 }
