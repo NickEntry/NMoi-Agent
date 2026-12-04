@@ -38,6 +38,8 @@ import com.nmoi.agent.ui.LogChannelScreen
 import com.nmoi.agent.ui.LogKind
 import com.nmoi.agent.ui.LogListScreen
 import com.nmoi.agent.ui.LogSettingsScreen
+import com.nmoi.agent.ui.McpEditScreen
+import com.nmoi.agent.ui.McpScreen
 import com.nmoi.agent.ui.LorebookScreen
 import com.nmoi.agent.ui.DraftStore
 import com.nmoi.agent.ui.MessageEditScreen

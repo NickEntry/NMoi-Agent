@@ -317,7 +317,7 @@ pub extern "C" fn nmoi_mcp_probe_json(spec: *const c_char) -> *mut c_char {
         let tools = client.tools();
         client.close();
         let tools = tools.map_err(mcp_error)?;
-        let rows = serde_json::to_value(&tools)
+        let rows = serde_json::to_value(tools)
             .map_err(|error| FfiError::new("internal", format!("工具清单序列化失败：{error}")))?;
         Ok(json!({
             "server": server.id,

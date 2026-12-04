@@ -884,9 +884,9 @@ internal fun SettingsCard(
 internal fun SettingChip(
     label: String,
     selected: Boolean,
-    onClick: () -> Unit,
     /** 灰的那一档：**点不动**。名字里要写清缺什么（见 MCP 的「容器（未安装）」）。 */
     enabled: Boolean = true,
+    onClick: () -> Unit,
 ) {
     Surface(
         shape = RoundedCornerShape(999.dp),
