@@ -294,11 +294,7 @@ pub(crate) fn parse_server(root: &Value) -> Result<McpServer, FfiError> {
 ///
 /// 没有 `mcp` 字段（或空数组）= 这一轮没有 MCP 工具。**不报错**：老客户端、
 /// 以及"一台都没配"都是正常情况。
-pub(crate) fn parse_registrations(text: &str) -> Result<Vec<McpRegistration>, FfiError> {
-    registrations_of(&root_of(text)?)
-}
-
-/// 同上，但直接吃一份已经解析好的配置（`turn_run` / `regenerate` 手上都是这一份）。
+/// 直接吃一份已经解析好的配置（`turn_run` / `regenerate` 手上都是这一份）。
 pub(crate) fn registrations_of(root: &Value) -> Result<Vec<McpRegistration>, FfiError> {
     let Some(value) = root.get("mcp") else {
         return Ok(Vec::new());

@@ -346,9 +346,11 @@ internal object McpRepository {
         val array = JSONArray()
         for (server in load(context)) {
             if (!server.enabled || server.tools.isEmpty()) continue
-            val spec = runCatching { spec(context, server) }.getOrElse {
+            val built = runCatching { spec(context, server) }
+            val spec = built.getOrNull()
+            if (spec == null) {
                 // 拼不出来（容器没装、命令空着）：这一台这一轮不参与，记一行日志。
-                NLog.w("Mcp", "${server.id} 这一轮没带上：${it.message}")
+                NLog.w("Mcp", "${server.id} 这一轮没带上：${built.exceptionOrNull()?.message}")
                 continue
             }
             val tools = JSONArray()
