@@ -508,6 +508,61 @@ mod tests {
         }
     }
 
+    /// 两条 C ABI 的入口也要有一组"参数不对"的判据：它们不联网，只走参数检查。
+    ///
+    /// 为什么专门测这个：界面第一次用就会撞上这两条（`tool` 空、`arguments` 给了数组），
+    /// 而这时的错误必须点名是哪一格，不是一句"调不通"。
+    fn call_abi(spec: &str) -> Value {
+        let cstring = std::ffi::CString::new(spec).expect("测试文本不含 NUL");
+        let pointer = nmoi_mcp_call_json(cstring.as_ptr());
+        assert!(!pointer.is_null(), "JSON 函数不允许返回 null");
+        let text = unsafe { std::ffi::CStr::from_ptr(pointer) }
+            .to_str()
+            .expect("JSON 是 UTF-8")
+            .to_string();
+        unsafe { crate::nmoi_string_free(pointer) };
+        serde_json::from_str(&text).expect("返回值必须是合法 JSON")
+    }
+
+    #[test]
+    fn call_without_a_tool_name_says_which_field() {
+        let value = call_abi(
+            &json!({ "id": "fs", "transport": "http", "url": "https://host/mcp" }).to_string(),
+        );
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["error"]["kind"], "bad_argument");
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("tool"),
+            "{value}"
+        );
+    }
+
+    #[test]
+    fn call_with_non_object_arguments_is_refused() {
+        let value = call_abi(
+            &json!({
+                "id": "fs",
+                "transport": "http",
+                "url": "https://host/mcp",
+                "tool": "read",
+                "arguments": [1, 2]
+            })
+            .to_string(),
+        );
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["error"]["kind"], "bad_argument");
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("arguments"),
+            "{value}"
+        );
+    }
+
     #[test]
     fn guest_cwd_refuses_absolute_and_dotdot() {
         let base = json!({
