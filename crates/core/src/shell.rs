@@ -467,14 +467,30 @@ impl EnvirSpec {
     /// 目录不许建硬链接（SELinux，见 `NMoi-Notes/pitfalls.md`）。proot 的这个扩展把
     /// 硬链接换成符号链接，代价是每条命令多一次 ptrace 拦截。
     pub fn terminal_argv(&self, workspace: &Path, guest: &[String]) -> Vec<String> {
+        self.terminal_argv_in(workspace, None, guest)
+    }
+
+    /// 同上，但能指定容器里的起始目录（D505：MCP 的 STDIO server 有自己的 cwd）。
+    ///
+    /// `guest_cwd` 是**相对 `/workspace` 的路径**，与 `WorkSpace-EnvirShell` 的
+    /// `cwd` 同一套词法规则（由调用方校验，这里不碰文件系统）。`None` = 落在 `/workspace`。
+    ///
+    /// 抽成参数而不是让调用方自己 `-w`：`-w` 只认最后一个，而绑定序列里已经有
+    /// 一串 `-b`，自己再拼一遍就是第二份「绑定该怎么写」。
+    pub fn terminal_argv_in(
+        &self,
+        workspace: &Path,
+        guest_cwd: Option<&str>,
+        guest: &[String],
+    ) -> Vec<String> {
         let mut argv = vec![
             self.proot.display().to_string(),
             "--link2symlink".into(),
             // App 被杀时把容器里的进程一起带走（PDEATHSIG 只杀 proot 自己，
-            // tracee 会被 reparent 到 init 继续跑——那正是"存了但看不见"）。
+            // tracee 会被 reparent 到 init 继续跑——那正是「存了但看不见」）。
             "--kill-on-exit".into(),
         ];
-        argv.extend(self.proot_prefix(workspace, None));
+        argv.extend(self.proot_prefix(workspace, guest_cwd));
         argv.extend(guest.iter().cloned());
         argv
     }

@@ -261,6 +261,19 @@ internal object NmoiFfi {
     suspend fun speak(config: JSONObject): Result<JSONObject> =
         call("speak") { NativeBridge.speakJson(config.toString()) }
 
+    /**
+     * MCP：连一次，拿工具清单（D505）。返回值里有 `tools` 与 `protocol`。
+     *
+     * **在 IO 线程上**：HTTP/SSE 是一次真实往返，STDIO 要起一个进程（可能要几秒）。
+     * 界面点「测试连接」时就按“正在连”显示，不要在主线程等。
+     */
+    suspend fun mcpProbe(spec: JSONObject): Result<JSONObject> =
+        call("mcp_probe") { NativeBridge.mcpProbeJson(spec.toString()) }
+
+    /** MCP：调一个工具（D505）。`spec` 里要带 `tool` 与 `arguments`。 */
+    suspend fun mcpCall(spec: JSONObject): Result<JSONObject> =
+        call("mcp_call") { NativeBridge.mcpCallJson(spec.toString()) }
+
     /** 只算压缩切点：调它不会动任何数据（D305）。 */
     suspend fun compressPlan(config: JSONObject): Result<JSONObject> =
         call("compress_plan") { NativeBridge.compressPlanJson(config.toString()) }

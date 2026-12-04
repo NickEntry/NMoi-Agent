@@ -37,6 +37,8 @@ mod images;
 #[cfg(feature = "jni")]
 mod jni_bridge;
 mod json;
+/// MCP 的两条入口（D505）：连上列工具 / 调一个工具。C ABI 与 JNI 共用同一份实现。
+pub mod mcp;
 pub mod preset;
 mod proxy;
 /// 持久 PTY（D477）：终端那一页的底座。**只在 unix 上有**（见 `nmoi_core::pty`）。

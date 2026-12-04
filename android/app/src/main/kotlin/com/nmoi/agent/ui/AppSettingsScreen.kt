@@ -885,6 +885,8 @@ internal fun SettingChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    /** 灰的那一档：**点不动**。名字里要写清缺什么（见 MCP 的「容器（未安装）」）。 */
+    enabled: Boolean = true,
 ) {
     Surface(
         shape = RoundedCornerShape(999.dp),
@@ -893,15 +895,15 @@ internal fun SettingChip(
         } else {
             MaterialTheme.colorScheme.surfaceContainerHighest
         },
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = if (enabled) Modifier.clickable(onClick = onClick) else Modifier,
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
-            color = if (selected) {
-                MaterialTheme.colorScheme.onPrimary
-            } else {
-                MaterialTheme.colorScheme.onSurface
+            color = when {
+                selected -> MaterialTheme.colorScheme.onPrimary
+                enabled -> MaterialTheme.colorScheme.onSurface
+                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
             },
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
         )

@@ -189,6 +189,10 @@ internal fun ChatScreen(
     onOpenSkills: () -> Unit = {},
     /** 从工具菜单的工作区那一行进「设置 → 工具与工作区 → 工作区 → 这一个」（D403）。 */
     onOpenWorkspacePage: (String) -> Unit = {},
+    /** 从工具菜单的 MCP 那一组进服务器列表（D505）。 */
+    onOpenMcp: () -> Unit = {},
+    /** 从工具菜单里点一台 MCP 服务器：直接进它的编辑页（`id == null` = 新建）。 */
+    onOpenMcpEdit: (String?) -> Unit = {},
 ) {
     val context = LocalContext.current
     // 草稿按会话存（0.15b）：切走再切回来，那半句还在。空白会话也有自己的桶。
@@ -2586,6 +2590,8 @@ internal fun ChatScreen(
                 onOpenTerminal = { id -> onOpenTerminal(id) },
                 onOpenEnvir = { onOpenEnvir() },
                 onOpenWorkspacePage = { id -> onOpenWorkspacePage(id) },
+                onOpenMcp = { onOpenMcp() },
+                onOpenMcpEdit = { id -> onOpenMcpEdit(id) },
             )
         }
 
@@ -7661,6 +7667,10 @@ private fun ToolSheet(
     onOpenEnvir: () -> Unit,
     /** 进「设置 → 工具与工作区 → 工作区 → 这一个」（D403）。 */
     onOpenWorkspacePage: (String) -> Unit = {},
+    /** 进 MCP 服务器列表（D505）。 */
+    onOpenMcp: () -> Unit = {},
+    /** 直接进某一台 MCP 服务器的编辑页（D505）。 */
+    onOpenMcpEdit: (String?) -> Unit = {},
 ) {
     val context = LocalContext.current
     val databasePath = remember(context) { ProviderRepository.databasePath(context) }
@@ -7826,20 +7836,72 @@ private fun ToolSheet(
 
             // ---- MCP 服务器 ----
             // **空的分组也要能展开收起**（用户 2026-11-24：MCP 那个点了没反应）。
-            // 展开后没有条目时写一句"还没有配置"，不摆一个点了不动的空壳。
+            //
+            // 一行一台：名字 + 一句状态（`已连 · N 个工具` / `没连上：原因`）。
+            // 点行进它的编辑页——**这一版没有开关**：工具还没进对话，摆一个拨了什么都不发生的
+            // 开关比不摆更糟（D505 的分界）。
+            val servers = remember { McpRepository.load(context) }
             ToolGroupHeader(
                 title = "MCP服务器",
-                value = "0/0",
+                value = "${servers.count { it.enabled }}/${servers.size}",
                 folded = folded.contains("MCP服务器"),
                 onToggle = { toggleFold("MCP服务器") },
             )
             if (!folded.contains("MCP服务器")) {
-                Text(
-                    text = "还没有配置 MCP 服务器。这一批还没接（计划稿里排在终端之后）。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                )
+                if (servers.isEmpty()) {
+                    ToolEntryRow(
+                        title = "添加服务器",
+                        icon = ActionIcons.Plus,
+                        value = "",
+                        onClick = {
+                            onDismiss()
+                            onOpenMcp()
+                        },
+                    )
+                } else {
+                    servers.forEach { server ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .clickable {
+                                    onDismiss()
+                                    onOpenMcpEdit(server.id)
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                Text(
+                                    text = server.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = McpRepository.statusLine(server),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (server.enabled && server.lastOk == false) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    ToolEntryRow(
+                        title = "管理服务器",
+                        icon = ActionIcons.Plus,
+                        value = "",
+                        onClick = {
+                            onDismiss()
+                            onOpenMcp()
+                        },
+                    )
+                }
             }
 
             // ---- 工作区 ----

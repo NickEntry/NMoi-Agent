@@ -147,6 +147,16 @@ private sealed interface Route {
     /** 隔离环境（D165）：安装 / 状态 / 删除 / 自检。入口在「工具与工作区」里。 */
     data object Envir : Route
 
+    /**
+     * MCP 服务器列表（D505）：入口在「工具与工作区」，聊天页「工具」面板那一行也通到这儿。
+     *
+     * 与工作区那一条同一个道理：一个页面、两个入口，所以只留一个路由。
+     */
+    data object Mcp : Route
+
+    /** 一台 MCP 服务器的编辑页（D505）：`id == null` = 新建。 */
+    data class McpEdit(val id: String?) : Route
+
     /** 工作区（D234）：列 / 新建 / 改名 / 删除。入口在「工具与工作区」里。 */
     data object Workspace : Route
 
@@ -720,6 +730,10 @@ class MainActivity : ComponentActivity() {
                             onOpenFiles = { id -> backStack = backStack + Route.WorkspaceFiles(id) },
                             onOpenTerminal = { id -> backStack = backStack + Route.Terminal(id) },
                             onOpenEnvir = { backStack = backStack + Route.Envir },
+                            // MCP（D505）：工具面板那一组装在列表页里，也直接通到某一台的编辑页。
+                            // 两条都只压一层，返回一次回聊天页。
+                            onOpenMcp = { backStack = backStack + Route.Mcp },
+                            onOpenMcpEdit = { id -> backStack = backStack + Route.McpEdit(id) },
                             // 技能（D444）：与设置 → 应用设置 → 技能是同一屏，
                             // 所以只压一层，返回直接回聊天页。
                             onOpenSkills = { backStack = backStack + Route.Skills },
@@ -829,6 +843,16 @@ class MainActivity : ComponentActivity() {
                         )
 
                         Route.Envir -> EnvirScreen(
+                            onBack = { backStack = backStack.dropLast(1) },
+                        )
+
+                        Route.Mcp -> McpScreen(
+                            onBack = { backStack = backStack.dropLast(1) },
+                            onOpen = { id -> backStack = backStack + Route.McpEdit(id) },
+                        )
+
+                        is Route.McpEdit -> McpEditScreen(
+                            serverId = route.id,
                             onBack = { backStack = backStack.dropLast(1) },
                         )
 
@@ -1009,6 +1033,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenEnvir = { backStack = backStack + Route.Envir },
                                 onOpenWorkspace = { backStack = backStack + Route.Workspace },
                                 onOpenVoice = { backStack = backStack + Route.Voice },
+                                onOpenMcp = { backStack = backStack + Route.Mcp },
                             )
 
                             // 存储只管"清"（空间都被谁占了）；备份只管"搬"（带走 / 搬回来）。
@@ -1120,6 +1145,7 @@ private fun routeKeyOf(route: Route): String = when (route) {
     is Route.ProviderEdit -> "provider:${route.id ?: "new"}:${route.focusModel ?: ""}"
     is Route.ProviderKeys -> "keys:${route.id}"
     is Route.PresetEdit -> "preset:${route.id}"
+    is Route.McpEdit -> "mcp:${route.id ?: "new"}"
     is Route.LogChannel -> "log:${route.kind}"
     is Route.LicenseDocRoute -> "license:${route.doc}"
     else -> route.javaClass.simpleName ?: "page"

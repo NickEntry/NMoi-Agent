@@ -101,6 +101,22 @@ internal object NativeBridge {
     external fun sevenzWriteJson(spec: String): String
 
     /**
+     * MCP：连一次，把 `tools/list` 的结果交回来（D505）。
+     *
+     * `spec` 的形状见 `crates/ffi/src/mcp.rs` 的模块文档。出参
+     * `{server,protocol,name,ms,tools:[{name,description,input_schema}]}`。
+     */
+    external fun mcpProbeJson(spec: String): String
+
+    /**
+     * MCP：连一次，调一个工具。在上面那份之外多 `tool` 与 `arguments`。
+     *
+     * 对面说"这次调用失败"时是 `ok:false` + `error.kind=mcp_server`，
+     * 与"连不上"（`mcp_connect`）分开——两件事的处理完全不同。
+     */
+    external fun mcpCallJson(spec: String): String
+
+    /**
      * 7z 的清单（D470）：`{"src":"<包路径>"}` → `{src,bytes,count,entries:[{name,is_dir,size}]}`。
      *
      * 不解压。导入前先拿它把"包里有什么"摆出来——那比"解完再看"省得多，

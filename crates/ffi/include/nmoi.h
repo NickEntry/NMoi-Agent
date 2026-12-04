@@ -289,6 +289,24 @@ char *nmoi_tool_names_json(void);
  */
 char *nmoi_speak_json(const char *config);
 
+/**
+ * MCP：连一次，把 `tools/list` 的结果交回来（D505）。
+ *
+ * 入参见 `crates/ffi/src/mcp.rs` 的模块文档：`id` / `transport` / `url` / `headers` /
+ * `command` / `args` / `cwd` / `env` / `shell` / `envir` / `workspace`。
+ * 出参 `{"server","protocol","name","ms","tools":[{"name","description","input_schema"}]}`。
+ * 失败时 `error.kind` 是 `bad_argument` / `mcp_connect` / `mcp_protocol` / `mcp_offline`。
+ */
+char *nmoi_mcp_probe_json(const char *spec);
+
+/**
+ * MCP：连一次，调一个工具。
+ *
+ * 入参在上面那份之外多 `tool` 与 `arguments`（对象）。出参
+ * `{"server","tool","text","bytes","ms"}`；对面说这次调用失败时 `error.kind` 是 `mcp_server`。
+ */
+char *nmoi_mcp_call_json(const char *spec);
+
 /* 按策略裁过的声明表——发给模型的就是这一份。workspace_handle = 0 表示没绑工作区。 */
 char *nmoi_tool_specs_json(uint64_t workspace_handle, int32_t read_only);
 

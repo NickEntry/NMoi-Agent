@@ -2229,6 +2229,45 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_speakJson<'local>(
     to_jstring(&mut env, text)
 }
 
+/// `NativeBridge.mcpProbeJson(spec)`：连一个 MCP 服务器，把工具清单交回界面（D505）。
+///
+/// 与 C ABI 的 `nmoi_mcp_probe_json` 是同一份实现。这一层只做转发——
+/// 传输、握手、JSON-RPC 的 id 对账都在 `nmoi_core::mcp` 里。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_mcpProbeJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match c_string(spec, "spec") {
+            Ok(c_spec) => take_json(crate::mcp::nmoi_mcp_probe_json(c_spec.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
+/// `NativeBridge.mcpCallJson(spec)`：调一个 MCP 工具（D505）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_mcpCallJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match c_string(spec, "spec") {
+            Ok(c_spec) => take_json(crate::mcp::nmoi_mcp_call_json(c_spec.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
 /// `NativeBridge.sevenzWriteJson(spec)`：把一组文件打成一份 7z（D425）。
 ///
 /// 形状与其它 JSON 函数一致：参数是一个 JSON 文本，返回也是 JSON 文本。

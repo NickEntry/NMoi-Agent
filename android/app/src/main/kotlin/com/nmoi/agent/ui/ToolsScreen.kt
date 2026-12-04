@@ -54,6 +54,7 @@ internal fun ToolsScreen(
     onOpenEnvir: () -> Unit,
     onOpenWorkspace: () -> Unit,
     onOpenVoice: () -> Unit,
+    onOpenMcp: () -> Unit = {},
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var nativeShell by remember { mutableStateOf(ToolingRepository.nativeShell(context)) }
@@ -243,6 +244,46 @@ internal fun ToolsScreen(
                                         EnvirRepository.Health.Ok -> "已装 · 自检通过"
                                         EnvirRepository.Health.NeedsRepair -> "已装 · 需要修复"
                                         EnvirRepository.Health.Unchecked -> "已装 · 没自检过"
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                        Text(
+                            text = "›",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
+                }
+
+                SectionLabel("MCP 服务器")
+                GroupCard {
+                    val servers = remember { McpRepository.load(context) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenMcp)
+                            .padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "服务器（${servers.size} 台）",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = when {
+                                    servers.isEmpty() -> "HTTP / SSE / STDIO 三种都行；还没添加"
+                                    else -> {
+                                        val up = servers.count { it.enabled }
+                                        val tools = servers.filter { it.enabled }.sumOf { it.tools.size }
+                                        "$up 台启用 · $tools 个工具（上次连上时的清单）"
                                     }
                                 },
                                 style = MaterialTheme.typography.labelSmall,
