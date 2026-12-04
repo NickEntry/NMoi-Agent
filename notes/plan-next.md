@@ -215,11 +215,9 @@ kotlinc 9 条既有 `R`；JNI 仍 99。
   8 层上限；界面上补了册设置面板（以前册级那几项根本没有入口）。
 - **TTS 的用户侧入口**：`Speak` 是模型工具，界面侧没有"对话之外调一个工具"的 FFI。
   要接就得加一条（会动 JNI 符号数）。现在用户只能等模型自己调，调完在工具结果里播。
-- **三个 `terminal*Json` JNI 方法 0 调用点**（D395 旧命令式终端留下的）：
-  `terminalRunJson` / `terminalWriteJson` / `terminalCancelJson`。**要不要删问用户**——
-  删了 JNI 从 99 掉到 96。
-- **`parts-core` / `parts-edit` / `parts-v15` 三个分支** 0 ahead、实质废弃；
-  **要不要删问用户**。
+- ~~**三个 `terminal*Json` JNI 方法**~~ —— **已删（D501）**：JNI 99 → 96。
+  C ABI 那三个 `nmoi_terminal_*_json` 留着（`nmoi.h` 公开面，`abi_smoke.c` 在调）。
+- ~~**`parts-core` / `parts-edit` / `parts-v15` 三个分支**~~ —— **已删（D501）**，0 ahead 确认过。
 - **`origin`（codeberg）落后很多**，一直只推 github。
 
 ---

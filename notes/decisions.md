@@ -8050,3 +8050,19 @@ example、单测都不受影响）；FFI 那条 `build_job` 在 `start_with` 之
 算 `tokens` 字段）、`divider::summary_tokens()`（从库里的摘要正文算）、以及一条测试。
 前两处**不该**换：它们算的是"库里那条消息占多少"，而库里的 `message.tokens` 一律是
 L0 口径（写库那一刻算的），换成词表会让同一列里两种口径混着放。
+
+## D501 删掉三条 JNI 与三个分支（2026-12-03）
+
+用户 2026-12-03：「1删」「2删」。
+
+**三条 `terminal*Json`（JNI 99 → 96）**：`terminalRunJson` / `terminalWriteJson` /
+`terminalCancelJson`。它们的实现是 D395 那套"命令式终端"（跑一条命令、管道喂字节、按会话停），
+而 D478 换成真 PTY 之后界面走的是 `pty*Json` 六条——这三条**一个调用点都没有**。
+Kotlin 声明与 `jni_bridge.rs` 的包装一起删。
+
+**C ABI 那三个 `nmoi_terminal_*_json` 留着**，理由与 JNI 不同：它们是 `nmoi.h` 里公开的
+C 面，`abi_smoke.c` 真在调（终端能跑通 / `changes` 键永远在 / 空命令报错 / 缺 root 点名）。
+删它们要连公共头与 C 验收一起改，而收益只是少三个函数——那是另一件事。
+
+**三个本地分支**：`parts-core` / `parts-edit` / `parts-v15`，**0 ahead、360~365 behind**，
+且远端（github / codeberg）都没有它们。删除不丢任何提交。
