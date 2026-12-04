@@ -128,6 +128,9 @@ internal class TerminalSession(
             env = env,
             cols = cols,
             rows = rows,
+            // 系统 shell 要摘掉指向 rootfs glibc 的那几个（D502），否则装过容器之后
+            // 它一 execve 就 CANNOT LINK EXECUTABLE。
+            envRemove = target.dropEnv,
         )
         opened.fold(
             onSuccess = {

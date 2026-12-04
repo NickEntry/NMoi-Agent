@@ -8066,3 +8066,56 @@ C 面，`abi_smoke.c` 真在调（终端能跑通 / `changes` 键永远在 / 空
 
 **三个本地分支**：`parts-core` / `parts-edit` / `parts-v15`，**0 ahead、360~365 behind**，
 且远端（github / codeberg）都没有它们。删除不丢任何提交。
+
+## D502 系统 shell 全平台 + 文件权限 / Shizuku / root（2026-12-03）
+
+用户 2026-12-03：「3.在安卓要实现，这个全平台都要实现的（系统 shell）。顺带一提建议弄几个
+相关按钮/开关，在这个系统 shell 的下面，比如文件权限按钮……然后再弄一个 shizuku 模式开关，
+还有一个 root 模式开关」。
+
+### 系统 shell 为什么在安卓上起不来
+
+以前 `ShellTargets.system` 写死 `program = listOf("sh")`。**装过隔离环境之后**，进程环境里
+留着指向 rootfs glibc 的 `LD_LIBRARY_PATH` / `LD_PRELOAD`，于是 bionic 编的 `/system/bin/sh`
+在 `execve` 那一刻 `CANNOT LINK EXECUTABLE`——而没装容器的机器上怎么试都正常。
+这条坏法只在装了容器的设备上出现，正是最容易被当成"个别机型问题"的那一类。
+
+两处一起改：
+
+1. **程序走绝对路径**：Android 上 `/system/bin/sh`（`File.canExecute()` 现问），桌面上退回 `sh`；
+2. **`PtySpec` 加 `env_remove`**：从继承的环境里**摘掉**而不是覆盖成空串——
+   空串仍然算"定义过"，动态链接器照读不误。
+
+附带的三个变量也一起摘（`PROOT_LOADER` / `PROOT_TMP_DIR` / `PROOT_NO_SECCOMP`）：
+它们不会让 sh 起不来，但会让它以为自己在容器里，报告里那句话就成了假的。
+
+### 三档身份（互斥，不是三个独立开关）
+
+| 档 | exec 什么 | 判据 |
+|---|---|---|
+| 普通 | `/system/bin/sh` | 永远可用 |
+| root | `/system/bin/su` 等五个固定位置 | 找得到可执行的 `su` |
+| Shizuku | `sh <rish 脚本>` | 找得到 `/data/local/tmp/rish` 或旧版的 `start.sh` |
+
+**判据是"文件在不在"，不是"试着跑一次"**：后者每次开菜单都要 fork 一个进程，
+而"没装 su"与"装了但拒绝授权"必须分开说。缺什么就写在那一行上并灰掉（不摆点了没反应的开关）。
+
+点一档就切过去、其余自动关——三颗独立开关会造出"既是 root 又是 Shizuku"这种状态。
+切换后**立刻按新身份重开这一条终端**，否则用户点完看不出有没有生效。
+
+### 文件权限
+
+两级：应用私有目录永远有；共享存储（`/sdcard`）在 11+ 要 `MANAGE_EXTERNAL_STORAGE`，
+10 及以下是 `READ/WRITE_EXTERNAL_STORAGE`。**已有权限时不摆按钮，写「已激活」**。
+`request()` 返回 `false` 时（个别 ROM 裁掉了那一页设置）界面说一句"去系统设置里手动给"，
+不静默。
+
+清单里两条旧权限都带 `maxSdkVersion`（`READ` 到 32、`WRITE` 到 29），
+`MANAGE_EXTERNAL_STORAGE` 带 `tools:ignore="ScopedStorage"`。
+
+### 验证
+
+- kotlinc 全量：除既有 9 条 `R` 之外零 error（D498 之后本机不跑 cargo，Rust 那侧交给 CI）
+- `rustfmt --check` 过（`pty.rs` 的 `env_remove`）
+- **未实测**：真机上普通档在"装过容器之后"能不能起来；root / Shizuku 两档要真设备且真装了
+  对应工具；`MANAGE_EXTERNAL_STORAGE` 的设置页跳转（ROM 差异大）。写成 V229。

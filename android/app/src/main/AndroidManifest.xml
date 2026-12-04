@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
         <!-- 发请求：没有这条，connect() 在真机上直接 EPERM（2026-10-27 真机日志
          "连接失败 127.0.0.1:<端口>: Operation not permitted"） -->
@@ -14,6 +15,20 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!--
+      文件权限（D502）：系统 shell 要能看见 /sdcard。
+      11+ 走 MANAGE_EXTERNAL_STORAGE（"所有文件访问"），10 及以下是那两个运行时权限。
+      两个都写、都带 maxSdkVersion：不写上限的话 Play 会把 11+ 也当成要旧权限。
+    -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
 
     <application
         android:label="@string/app_name"

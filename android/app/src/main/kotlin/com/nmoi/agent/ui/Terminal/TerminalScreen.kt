@@ -459,6 +459,53 @@ internal fun TerminalScreen(
                         },
                     ),
                 )
+                add(
+                    SheetItem(
+                        label = "文件权限",
+                        icon = ActionIcons.Folder,
+                        // 有了就写「已激活」，**不摆按钮**——按了没反应的按钮比不摆更坏。
+                        value = if (FileAccess.granted(context)) "已激活" else null,
+                        hint = if (FileAccess.granted(context)) null else "点一下去系统设置里给「所有文件访问」",
+                        onClick = if (FileAccess.granted(context)) {
+                            null
+                        } else {
+                            {
+                                sessionSheet = false
+                                if (!FileAccess.request(context)) {
+                                    notice = "这台设备上找不到那个设置页：去系统设置里手动给「所有文件访问」"
+                                }
+                            }
+                        },
+                    ),
+                )
+                // 三档身份各一颗开关（D502）。**同一时刻只有一档**：它们是互斥的，
+                // 所以点一下就切过去、别的自动关——摆三个独立开关会造出"既是 root 又是 Shizuku"的状态。
+                for (mode in ShellMode.entries) {
+                    val active = ShellPrivilege.mode(context) == mode
+                    val missing = ShellPrivilege.unavailable(context, mode)
+                    add(
+                        SheetItem(
+                            label = "系统 shell：${mode.label}",
+                            value = when {
+                                active -> "当前"
+                                missing != null -> "不可用"
+                                else -> null
+                            },
+                            hint = if (missing != null) missing else null,
+                            onClick = if (missing != null) {
+                                null
+                            } else {
+                                {
+                                    ShellPrivilege.setMode(context, mode)
+                                    sessionSheet = false
+                                    // 立刻按新身份重开这一条：用户点完就能看见效果，
+                                    // 而不是"下次开终端才生效"那样看不出点了有没有用。
+                                    TerminalSessions.restart(session, ShellTargets.byLabel(context, session.targetLabel))
+                                }
+                            },
+                        ),
+                    )
+                }
                 for (candidate in targets) {
                     add(
                         SheetItem(

@@ -70,6 +70,14 @@ pub struct PtySpec {
     /// 否则 `vim` 与 `opencode` 这类程序会关掉颜色、甚至走降级渲染。
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// 要从继承来的环境里**摘掉**的变量名（D502）。
+    ///
+    /// 为什么需要它、而不是把值覆盖成空串：`LD_PRELOAD` / `LD_LIBRARY_PATH` 指向
+    /// rootfs 里的 glibc 时，bionic 编的 `/system/bin/sh` 会在 `execve` 那一刻
+    /// `CANNOT LINK EXECUTABLE`——而"设置成空串"仍然算定义了，动态链接器照读不误。
+    /// 系统 shell 与 root / Shizuku 两档都要摘掉这几个，否则它们只在容器装过之后才坏。
+    #[serde(default)]
+    pub env_remove: Vec<String>,
     /// 列数（字符）。`0` = 80。
     #[serde(default)]
     pub cols: u16,
@@ -185,6 +193,9 @@ pub fn open(id: &str, spec: &PtySpec) -> Result<u64, PtyError> {
     // 继承当前进程的环境，再叠上调用方给的那几项。
     let mut env: Vec<CString> = Vec::new();
     for (key, value) in std::env::vars() {
+        if spec.env_remove.iter().any(|drop| drop == &key) {
+            continue;
+        }
         let entry = format!("{key}={value}");
         if let Ok(text) = CString::new(entry) {
             env.push(text);

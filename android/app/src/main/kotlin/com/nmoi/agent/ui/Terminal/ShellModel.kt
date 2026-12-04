@@ -31,6 +31,13 @@ internal data class ShellTarget(
     val available: Boolean = true,
     val unavailableReason: String? = null,
     /**
+     * 要从继承来的环境里摘掉的变量名（D502）。
+     *
+     * 系统 shell 必须摘 `LD_PRELOAD` / `LD_LIBRARY_PATH`：容器装过之后它们指向
+     * rootfs 里的 glibc，而 `/system/bin/sh` 是 bionic 编的，留着就 `CANNOT LINK EXECUTABLE`。
+     */
+    val dropEnv: List<String> = emptyList(),
+    /**
      * 真起终端前现算 argv / env（容器档用）。给了它就**不看** [program] / [env]。
      *
      * 失败要如实返回（比如 `ensureLibLinks` 建不出链接），那一句会被原样显示在状态行上。
@@ -50,14 +57,33 @@ internal object ShellTargets {
      * `opencode` 这类程序走降级渲染。`COLORTERM=truecolor` 是给认这个变量的程序看的
      * （`38;2;r;g;b` 真彩）。
      */
-    val system = ShellTarget(
-        label = "系统 shell",
-        program = listOf("sh"),
-        env = mapOf(
-            "TERM" to "xterm-256color",
-            "COLORTERM" to "truecolor",
-        ),
-    )
+    /**
+     * 系统 shell（D502）：**全平台都要能起来**。
+     *
+     * 以前这里写死 `program = listOf("sh")`，于是 Android 上它只在没装隔离环境时能用——
+     * 装过之后进程环境里留着指向 rootfs glibc 的 `LD_LIBRARY_PATH`，
+     * bionic 的 `/system/bin/sh` 一 `execve` 就 `CANNOT LINK EXECUTABLE`。
+     * 现在两件事一起改：程序走绝对路径（`/system/bin/sh`），并把那两个变量**摘掉**。
+     *
+     * `program` 随 [ShellPrivilege.mode] 变（普通 / root / Shizuku），
+     * 而它的判据要**现算**——用户可能刚装上 root 或刚在 Shizuku 里开了 shell。
+     */
+    fun system(context: Context): ShellTarget {
+        val mode = ShellPrivilege.mode(context)
+        val argv = ShellPrivilege.argv(mode, context)
+        val reason = ShellPrivilege.unavailable(context, mode)
+        return ShellTarget(
+            label = if (mode == ShellMode.Normal) "系统 shell" else "系统 shell（${mode.label}）",
+            program = argv.orEmpty(),
+            env = mapOf(
+                "TERM" to "xterm-256color",
+                "COLORTERM" to "truecolor",
+            ),
+            dropEnv = ShellPrivilege.dropEnv,
+            available = argv != null,
+            unavailableReason = reason,
+        )
+    }
 
     /**
      * 容器终端（D486）：`proot` 进 Ubuntu rootfs，起点是容器里的 `/workspace`。
@@ -115,7 +141,7 @@ internal object ShellTargets {
                     "隔离环境还没装好：设置 → 工具与工作区 → 隔离环境里先装一次"
                 },
             ),
-            system,
+            system(context),
         )
     }
 
@@ -127,7 +153,7 @@ internal object ShellTargets {
      * 起不来时由 PTY 那一层如实报错（`起不来：在 PATH 里找不到 sh`）。
      */
     fun default(context: Context): ShellTarget =
-        all(context).firstOrNull { it.available } ?: system
+        all(context).firstOrNull { it.available } ?: system(context)
 
     fun byLabel(context: Context, label: String): ShellTarget =
         all(context).firstOrNull { it.label == label } ?: default(context)

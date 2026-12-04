@@ -31,6 +31,8 @@ internal object PtyBridge {
         env: Map<String, String>,
         cols: Int,
         rows: Int,
+        /** 要从继承来的环境里摘掉的变量名（D502）：系统 shell 要摘 `LD_PRELOAD` 那几个。 */
+        envRemove: List<String> = emptyList(),
     ): Result<PtyOpened> = runCatching {
         val spec = JSONObject()
             .put("id", id)
@@ -40,6 +42,7 @@ internal object PtyBridge {
                     .put("cwd", cwd)
                     .put("argv", org.json.JSONArray(program))
                     .put("env", JSONObject(env.toMap()))
+                    .put("env_remove", org.json.JSONArray(envRemove))
                     .put("cols", cols)
                     .put("rows", rows),
             )
