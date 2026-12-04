@@ -390,7 +390,8 @@ impl<'a> McpClient<'a> {
     }
 
     fn open_sse(server: &'a McpServer, transport: &'a dyn Transport) -> Result<Link<'a>, McpError> {
-        let mut request = HttpRequest::get(server.url.clone()).with_read_timeout(READ_TIMEOUT);
+        let mut request = HttpRequest::new(crate::transport::Method::Get, server.url.clone())
+            .with_read_timeout(READ_TIMEOUT);
         request
             .headers
             .push(("accept".into(), "text/event-stream".into()));
