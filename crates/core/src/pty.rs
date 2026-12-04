@@ -503,9 +503,35 @@ mod tests {
             cwd: std::env::temp_dir().display().to_string(),
             argv: vec!["sh".into(), "-c".into(), script.into()],
             env: BTreeMap::new(),
+            env_remove: Vec::new(),
             cols: 80,
             rows: 24,
         }
+    }
+
+    /// `env_remove` 要真的把变量摘掉（D502）。
+    ///
+    /// 系统 shell 靠它活命：`LD_PRELOAD` / `LD_LIBRARY_PATH` 指向 rootfs 里的 glibc 时，
+    /// bionic 的 `/system/bin/sh` 会在 `execve` 那一刻 `CANNOT LINK EXECUTABLE`。
+    /// 覆盖成空串**不管用**——空串也算"定义过"，动态链接器照读不误。
+    #[test]
+    fn env_remove_drops_the_variable_instead_of_blanking_it() {
+        // 先在自己的进程里种一个，子进程才可能"继承"到它。
+        std::env::set_var("NMOI_PTY_DROP_ME", "leaked");
+        std::env::set_var("NMOI_PTY_KEEP_ME", "kept");
+        let mut spec =
+            sh("printf '%s|%s' \"${NMOI_PTY_DROP_ME-unset}\" \"${NMOI_PTY_KEEP_ME-unset}\"");
+        spec.env_remove = vec!["NMOI_PTY_DROP_ME".into()];
+        let id = format!("env-remove-{}", std::process::id());
+        open(&id, &spec).expect("开得起来");
+        let text = drain(&id, 5_000);
+        close(&id);
+        std::env::remove_var("NMOI_PTY_DROP_ME");
+        std::env::remove_var("NMOI_PTY_KEEP_ME");
+        assert!(
+            text.contains("unset|kept"),
+            "摘掉的那个应当是 unset：{text}"
+        );
     }
 
     /// 把缓冲读到子进程退出为止（最多等 `ms` 毫秒）。
