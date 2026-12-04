@@ -147,6 +147,18 @@ enum Link<'a> {
     },
 }
 
+/// 手写 `Debug`：`Link` 里有一个 reader 和一个子进程，derive 不出来，
+/// 而测试里 `expect_err` 要它（`Result<T, E>` 的 `T` 也得能格式化）。
+impl std::fmt::Debug for McpClient<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpClient")
+            .field("id", &self.server.id)
+            .field("transport", &self.server.transport)
+            .field("protocol", &self.protocol)
+            .finish()
+    }
+}
+
 /// 一个连上的会话。用完 `close()`（STDIO 要收子进程）。
 pub struct McpClient<'a> {
     server: &'a McpServer,
@@ -582,10 +594,12 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("{} {}", request.method.as_str(), request.url));
-            let (status, body) =
-                self.replies.lock().unwrap().pop_front().ok_or_else(|| {
-                    crate::transport::TransportError::Failed("没有更多回包".into())
-                })?;
+            let (status, body) = self
+                .replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .ok_or_else(|| crate::transport::TransportError::Io("没有更多回包".into()))?;
             Ok(crate::transport::HttpResponse {
                 status,
                 headers: Vec::new(),
