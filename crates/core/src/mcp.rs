@@ -289,13 +289,26 @@ impl<'a> McpClient<'a> {
     fn request(&mut self, method: &str, params: Value) -> Result<Value, McpError> {
         let id = self.next_id();
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        let response = match &mut self.link {
-            Link::Http => self.http_round(&message, id)?,
-            Link::Sse { endpoint, stream } => {
-                self.sse_post(endpoint.clone(), &message)?;
-                read_sse_until(stream, id)?
+        // 分两步：先把要用的东西借出来，再调别的方法。
+        // 直接 `match &mut self.link { … self.http_round() … }` 会同时借 `self` 两次（E0499）。
+        let response = match self.server.transport {
+            McpTransport::Http => self.http_round(&message, id)?,
+            McpTransport::Sse => {
+                let endpoint = match &self.link {
+                    Link::Sse { endpoint, .. } => endpoint.clone(),
+                    _ => return Err(McpError::Offline("SSE 的连接状态丢了".into())),
+                };
+                self.sse_post(endpoint, &message)?;
+                match &mut self.link {
+                    Link::Sse { stream, .. } => read_sse_until(stream, id)?,
+                    _ => return Err(McpError::Offline("SSE 的事件流没了".into())),
+                }
             }
-            Link::Stdio { child, out } => {
+            McpTransport::Stdio => {
+                let (child, out) = match &mut self.link {
+                    Link::Stdio { child, out } => (child, out),
+                    _ => return Err(McpError::Offline("STDIO 的子进程没了".into())),
+                };
                 write_line(child, &message)?;
                 read_stdio_until(out, id)?
             }
@@ -312,17 +325,23 @@ impl<'a> McpClient<'a> {
 
     fn notify(&mut self, method: &str) -> Result<(), McpError> {
         let message = json!({ "jsonrpc": "2.0", "method": method });
-        match &mut self.link {
-            Link::Http => {
-                // 无 id 的通知：HTTP 那一档照发，回包不读（有的实现回 202 空 body）。
+        match self.server.transport {
+            // 无 id 的通知：HTTP 那一档照发，回包不读（有的实现回 202 空 body）。
+            McpTransport::Http => {
                 let _ = self.post(self.server.url.clone(), &message)?;
                 Ok(())
             }
-            Link::Sse { endpoint, .. } => {
-                let endpoint = endpoint.clone();
+            McpTransport::Sse => {
+                let endpoint = match &self.link {
+                    Link::Sse { endpoint, .. } => endpoint.clone(),
+                    _ => return Err(McpError::Offline("SSE 的连接状态丢了".into())),
+                };
                 self.sse_post(endpoint, &message)
             }
-            Link::Stdio { child, .. } => write_line(child, &message),
+            McpTransport::Stdio => match &mut self.link {
+                Link::Stdio { child, .. } => write_line(child, &message),
+                _ => Err(McpError::Offline("STDIO 的子进程没了".into())),
+            },
         }
     }
 
