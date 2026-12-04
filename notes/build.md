@@ -74,8 +74,10 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 路径      /workspace/NMoi-Agent-debug.apk
 字节      22,183,958
 sha256   cc8e654606f120904769b31fe4874049（前 32）
-commit   D505（MCP 的 FFI 两条 + 配置仓 + 列表/编辑页，`1703527`）
-CI run   47389144764（ci：android 一个 job）
+commit   D505（MCP 的 FFI 两条 + 配置仓 + 列表/编辑页，`6ef0c44`）
+CI run   47392115603（ci：android 一个 job）
+         与上一轮 `1703527`（run 47389144764）**逐字节相同**（22,183,958 / cc8e6546）：
+         两轮之间只多了两条不联网的 ABI 参数测试，产物没变——又一次可复现的证据。
          构建可复现的证据在 `acb1e2b` 那一轮：同一个 commit 重打一次，产物逐字节相同。
 schema   v22（未变）
 四样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
