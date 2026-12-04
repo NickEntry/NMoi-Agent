@@ -1399,6 +1399,17 @@ fn turn_json(turn: &SessionTurn, presets: &Value) -> Value {
     })
 }
 
+/// 这一轮的工具表：内置那些 + 请求里带的 MCP（D506）。
+///
+/// 抽成函数是因为 `turn_run` 与 `regenerate` 都要用，而"先内置、再 MCP"这个顺序
+/// 有含义：`register_mcp` 会覆盖同名条目，MCP 在前的话，一个名字叫 `read_file` 的
+/// 远端工具会悄悄顶掉本地的那个读文件工具。
+fn registry_with_mcp(root: &Value) -> Result<ToolRegistry, FfiError> {
+    let mut registry = ToolRegistry::workspace_defaults();
+    registry.register_mcp(&crate::mcp::registrations_of(root)?);
+    Ok(registry)
+}
+
 /// 跑一轮会话。**同步阻塞**——在 UI 的工作线程上调，别在主线程。
 ///
 /// 返回体里有 `report.cancelled` / `report.finished`：
@@ -1423,10 +1434,10 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
         // 为了一个可选数组改它的签名不值当。
         let images = parse_images(text)?;
         let files = parse_files(text)?;
-        let stream = serde_json::from_str::<Value>(text)
-            .ok()
-            .and_then(|root| root.get("stream").and_then(Value::as_bool))
-            .unwrap_or(false);
+        // 这一份配置这一轮要用三处（MCP、流式、词表），解一次就够。
+        let root: Value = serde_json::from_str(text)
+            .map_err(|error| FfiError::new("bad_argument", format!("配置不是 JSON：{error}")))?;
+        let stream = root.get("stream").and_then(Value::as_bool).unwrap_or(false);
 
         // 顺序有讲究：先登记取消（可能因为"同一会话已有一轮"直接失败），
         // 再取出 storage——反过来的话失败路径还得把 storage 放回去。
@@ -1441,7 +1452,9 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
             Some(id) => Some(with_workspace(id, |workspace| Ok(workspace.clone()))?),
         };
         let policy = policy_for(&input);
-        let registry = ToolRegistry::workspace_defaults();
+        // 内置工具 + 请求里带的 MCP（D506）。清单是界面 probe 回来的那一份——
+        // 这一层不连、只接：声明时连一次会让"声明出去了、其实连不上"变成常态。
+        let registry = registry_with_mcp(&root)?;
 
         let provider = provider_config(&input);
         // 系统提示词里的占位符在这里替换（D176）：名单是**这一轮**的，
@@ -1506,12 +1519,11 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
         // 语音合成（0.17d）：与 `client` 共用同一份代理句柄，但走二进制回包那条路。
         let voice_transport = crate::proxy::transport();
         // 这一轮用哪份词表（D492）：界面按条目顺序挑好，这里只负责加载（带缓存）。
-        let tokenizer_root = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
-        let tokenizer = parse_tokenizer(&tokenizer_root);
+        let tokenizer = parse_tokenizer(&root);
         let session_config = SessionConfig {
             calibrations: &calibrations,
             tokenizer,
-            tokenizer_builtin: tokenizer_is_builtin(&tokenizer_root),
+            tokenizer_builtin: tokenizer_is_builtin(&root),
             // 自动重试还没接到设置面（D70 的 UI 还不存在），所以 FFI 这条路先不重发：
             // 一个用户关不掉的开关，比没有这个开关更糟。
             retry: None,
@@ -1829,7 +1841,7 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
             Some(id) => Some(with_workspace(id, |workspace| Ok(workspace.clone()))?),
         };
         let policy = policy_for(&input);
-        let registry = ToolRegistry::workspace_defaults();
+        let registry = registry_with_mcp(&root)?;
 
         let provider = provider_config(&input);
         let system = input.system.as_deref().map(|text| {

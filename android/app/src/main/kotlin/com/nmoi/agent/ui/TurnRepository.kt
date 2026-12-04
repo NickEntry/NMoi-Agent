@@ -415,6 +415,12 @@ internal object TurnRepository {
                                 ToolingRepository.workspaceToolsOff(context, bound.id)).distinct(),
                         ),
                     )
+                    // MCP（D506）：启用且探到过工具的服务器，连清单一起递进去。
+                    // core 只接、不连——声明时连一次会让"声明出去了、其实连不上"变成常态。
+                    .also { row ->
+                        val mcp = McpRepository.turnJson(context)
+                        if (mcp.length() > 0) row.put("mcp", mcp)
+                    }
                     // 语音现状（0.17c）：`Voice-Caps` 只读这一段。没配就不发——
                     // core 那边"没这一段"= 不声明这个工具。
                     .also { row -> VoiceRepository.turnJson(context)?.let { row.put("voice", it) } }

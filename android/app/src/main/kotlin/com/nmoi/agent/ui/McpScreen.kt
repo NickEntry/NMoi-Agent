@@ -42,11 +42,11 @@ import kotlinx.coroutines.launch
  * 一行一台：名字 + 一句状态（`已连 · N 个工具` / `没连上：原因` / `还没连过`），
  * 右边一个开关（这台参不参与），点行本身进编辑页。
  *
- * # 为什么这一版没有"每个工具一个开关"
+ * # 两级开关各管一件事（D506）
  *
- * 工具**还没进对话**：`mcp__<服务器>__<工具>` 这一类名字在 core 里已经有判定，
- * 但本轮请求里还没把声明放进注册表。这时候在界面上摆一排工具开关，拨了什么都不发生
- * ——那比没有更糟。所以这一版只摆"这台服务器要不要连"，工具清单在编辑页里**只看**。
+ * 列表这一行的开关 = **这台参不参与**（关掉之后 `turn_run` 不带它，core 也就不会声明
+ * 它的工具）。工具级的开关在编辑页的「工具」那一段，落在 `tools_off` 里，
+ * 管的是"这一条声明不声明"。两者都真的有效果——所以都摆出来。
  *
  * # 状态那一句从哪来
  *
@@ -213,6 +213,9 @@ internal fun McpEditScreen(
     var workspaceId by remember { mutableStateOf(existing?.workspaceId.orEmpty()) }
     var enabled by remember { mutableStateOf(existing?.enabled ?: true) }
     var tools by remember { mutableStateOf(existing?.tools.orEmpty()) }
+    // 面板上关掉的那一批。工具级的开关落在 `tools_off` 里（键是 `mcp__<id>__<工具>`）：
+    // 关掉 = 这一轮**不声明**，不是声明了再拒绝（与本地工具那一条同一套语义）。
+    var off by remember { mutableStateOf(ToolingRepository.toolsOff(context).toSet()) }
     var notice by remember { mutableStateOf<String?>(null) }
     var probing by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -495,19 +498,21 @@ internal fun McpEditScreen(
                 // ---- 工具（只读）----
                 if (tools.isNotEmpty()) {
                     Text(
-                        text = "工具（${tools.size}）",
+                        text = "工具（${tools.size}）· 关掉的不声明给模型",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
                     )
                     SettingsCard {
                         tools.forEachIndexed { index, tool ->
+                            val full = "mcp__${id.trim()}__${tool.name}"
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+                                    .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                                     Text(
                                         text = tool.name,
                                         style = MaterialTheme.typography.bodyMedium,
@@ -526,6 +531,13 @@ internal fun McpEditScreen(
                                         )
                                     }
                                 }
+                                Switch(
+                                    checked = !off.contains(full),
+                                    onCheckedChange = { on ->
+                                        ToolingRepository.setToolOff(context, full, !on)
+                                        off = if (on) off - full else off + full
+                                    },
+                                )
                             }
                             if (index != tools.lastIndex) RowDivider(leading = 14.dp)
                         }

@@ -474,6 +474,31 @@ impl ToolRegistry {
         self.tools.insert(tool.name().to_string(), tool);
     }
 
+    /// 把一批 MCP 工具接进来（D506），返回**真的接上了的**服务器 id。
+    ///
+    /// 这条与 [`Self::workspace_defaults`] 不是一类：那些是编译期就有的，这些是
+    /// 一轮开始时由界面递进来的（界面 probe 过、拿到清单）。所以调用点是 FFI 那一条
+    /// 路径，而不是 `workspace_defaults`。
+    ///
+    /// 没有工具的服务器不进返回值——"连上了但一个工具都没有"与"没连上"在声明上
+    /// 是同一件事（都没有可声明的东西），分开只会让 `connected_mcp` 里多一个空 id。
+    pub fn register_mcp(&mut self, registrations: &[crate::mcp::McpRegistration]) -> Vec<String> {
+        let mut connected: Vec<String> = Vec::new();
+        for registration in registrations {
+            for tool in &registration.tools {
+                self.register(Box::new(crate::mcp::McpToolAdapter::new(
+                    registration,
+                    tool,
+                )));
+            }
+            let id = registration.server.id.clone();
+            if !registration.tools.is_empty() && !connected.iter().any(|up| up == &id) {
+                connected.push(id);
+            }
+        }
+        connected
+    }
+
     pub fn names(&self) -> Vec<&str> {
         self.tools.keys().map(String::as_str).collect()
     }
@@ -521,7 +546,13 @@ impl ToolRegistry {
     pub fn specs_excluding(&self, policy: &AssistantPolicy, off: &[String]) -> Vec<ToolSpec> {
         self.tools
             .values()
-            .filter(|tool| policy.allows(tool.capability()))
+            // MCP 工具的门在**服务器那一级**（界面上的开关 + `gate::plan_tools` 的两级门）：
+            // 走到这里的每一条都已经"这台服务器要参与"。再拿能力位拦一道的话，
+            // HTTP 那条会因为"网络开关"而整体消失——而那个开关管的是 `System-Shell`
+            // 这类本机能力，用户根本不会想到它管 MCP。
+            .filter(|tool| {
+                crate::budget::is_mcp_tool(tool.name()) || policy.allows(tool.capability())
+            })
             .filter(|tool| !off.iter().any(|name| name == tool.name()))
             .map(|tool| tool.spec())
             .collect()

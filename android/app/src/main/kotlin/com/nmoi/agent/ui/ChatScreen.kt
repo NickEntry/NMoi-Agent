@@ -7837,10 +7837,10 @@ private fun ToolSheet(
             // ---- MCP 服务器 ----
             // **空的分组也要能展开收起**（用户 2026-11-24：MCP 那个点了没反应）。
             //
-            // 一行一台：名字 + 一句状态（`已连 · N 个工具` / `没连上：原因`）。
-            // 点行进它的编辑页——**这一版没有开关**：工具还没进对话，摆一个拨了什么都不发生的
-            // 开关比不摆更糟（D505 的分界）。
-            val servers = remember { McpRepository.load(context) }
+            // 一行一台：名字 + 一句状态（`已连 · N 个工具` / `没连上：原因`）+ 开关。
+            // 开关是"这台参不参与"（D506 起真的有后果：关掉之后 `turn_run` 不带这一台）；
+            // 工具级的开关在编辑页里。点行本身进编辑页。
+            var servers by remember { mutableStateOf(McpRepository.load(context)) }
             ToolGroupHeader(
                 title = "MCP服务器",
                 value = "${servers.count { it.enabled }}/${servers.size}",
@@ -7870,7 +7870,9 @@ private fun ToolSheet(
                                 },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                            Column(
+                                modifier = Modifier.weight(1f).padding(start = 12.dp, end = 4.dp),
+                            ) {
                                 Text(
                                     text = server.name,
                                     style = MaterialTheme.typography.bodyMedium,
@@ -7890,6 +7892,14 @@ private fun ToolSheet(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            // 开关就是"这台参不参与"（D506 起它真的有后果了：关掉之后
+                            // `turn_run` 不带这一台，core 也就不会声明它的工具）。
+                            androidx.compose.material3.Switch(
+                                checked = server.enabled,
+                                onCheckedChange = { on ->
+                                    servers = McpRepository.setEnabled(context, server.id, on)
+                                },
+                            )
                         }
                     }
                     ToolEntryRow(

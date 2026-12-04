@@ -23,12 +23,13 @@ import java.io.File
  * - 设置 → 工具与工作区 → MCP 服务器：列表 / 编辑 / 测试连接；
  * - 聊天页「工具」面板：每个服务器一行（名字 + `已连/总数`），点开进编辑页。
  *
- * # 还没有接的那一段
+ * # 工具怎么进对话（D506）
  *
- * 工具**还没进对话**：`mcp__<服务器>__<工具>` 这一类名字在 core 里已经有判定
- * （`budget::is_mcp_tool` / `gate::mcp_server_of`），但本轮请求里还没把它们的声明放进
- * 注册表，所以模型这一版还看不见它们。界面上因此**不摆"每个工具一个开关"**——
- * 摆了却只在存一个偏好，那比没有更糟。
+ * `turnJson()` 把"启用且探到过工具"的服务器连清单一起递进 `turn_run`，core 按
+ * `mcp__<服务器>__<工具>` 注册进本轮的工具表。所以界面上那两个开关都真的有效果：
+ * 服务器那一颗决定"这一台带不带"，工具那一颗落在 `tools_off` 里、决定"这一条声明不声明"。
+ *
+ * 清单是**上一次 probe 的结果**：没探到过的服务器这一轮不参与（`tools` 为空就不发）。
  */
 internal enum class McpTransportKind(val wire: String, val label: String) {
     Http("http", "HTTP"),
@@ -59,8 +60,18 @@ internal enum class McpShellKind(val wire: String, val label: String) {
     }
 }
 
-/** `tools/list` 回来的一条。名字与描述原样留着：模型看到的就是这两个字。 */
-internal class McpToolRow(val name: String, val description: String)
+/**
+ * `tools/list` 回来的一条。
+ *
+ * `schema` 是对面报的 `inputSchema` 原文（JSON 文本）。留着它是因为**模型要看参数**：
+ * 只给名字与描述，模型只能瞎猜参数名。空串 = 那次 probe 没带 schema，
+ * 发给 core 时按"没有参数"处理，不编一个。
+ */
+internal class McpToolRow(
+    val name: String,
+    val description: String,
+    val schema: String = "",
+)
 
 /**
  * 一台服务器。
@@ -298,7 +309,8 @@ internal object McpRepository {
         val result = NmoiFfi.mcpProbe(row)
         return result.fold(
             onSuccess = { envelope ->
-                val tools = readTools(envelope.optJSONArray("tools"))
+                // `input_schema` 原样留成文本：它是给模型看的声明，中间不改一个字节。
+                val tools = readTools(envelope.optJSONArray("tools"), withSchema = true)
                 remember(
                     context,
                     server.id,
@@ -322,6 +334,40 @@ internal object McpRepository {
                 Result.failure(failure)
             },
         )
+    }
+
+    /**
+     * 一轮请求里带的那一份（D506）：**只带启用且探到过工具的**服务器。
+     *
+     * 没探到工具的（新加的、上次没连上的）不发——发了 core 也只会注册出零个工具，
+     * 而"启用着却一条都没声明"在界面上就是一句空话。
+     */
+    fun turnJson(context: Context): JSONArray {
+        val array = JSONArray()
+        for (server in load(context)) {
+            if (!server.enabled || server.tools.isEmpty()) continue
+            val spec = runCatching { spec(context, server) }.getOrElse {
+                // 拼不出来（容器没装、命令空着）：这一台这一轮不参与，记一行日志。
+                NLog.w("Mcp", "${server.id} 这一轮没带上：${it.message}")
+                continue
+            }
+            val tools = JSONArray()
+            for (tool in server.tools) {
+                tools.put(
+                    JSONObject()
+                        .put("name", tool.name)
+                        .put("description", tool.description)
+                        .put(
+                            "input_schema",
+                            runCatching { JSONObject(tool.schema.ifBlank { "{}" }) }
+                                .getOrElse { JSONObject() },
+                        ),
+                )
+            }
+            spec.put("tools", tools)
+            array.put(spec)
+        }
+        return array
     }
 
     /** 调一个工具。参数是 JSON 对象文本（模型给的那一份原样转交）。 */
@@ -403,7 +449,12 @@ internal object McpRepository {
             "tools",
             JSONArray().also { rows ->
                 for (tool in server.tools) {
-                    rows.put(JSONObject().put("name", tool.name).put("description", tool.description))
+                    rows.put(
+                        JSONObject()
+                            .put("name", tool.name)
+                            .put("description", tool.description)
+                            .put("schema", tool.schema),
+                    )
                 }
             },
         )
@@ -441,14 +492,26 @@ internal object McpRepository {
         return out
     }
 
-    private fun readTools(value: JSONArray?): List<McpToolRow> {
+    private fun readTools(value: JSONArray?, withSchema: Boolean = false): List<McpToolRow> {
         if (value == null) return emptyList()
         val out = mutableListOf<McpToolRow>()
         for (index in 0 until value.length()) {
             val row = value.optJSONObject(index) ?: continue
             val name = row.optString("name", "").trim()
             if (name.isEmpty()) continue
-            out.add(McpToolRow(name, row.optString("description", "")))
+            out.add(
+                McpToolRow(
+                    name = name,
+                    description = row.optString("description", ""),
+                    // 探回来的那一份叫 `input_schema`（FFI 的信封名），盘上那一份叫
+                    // `schema`——两个名字是同一个东西，只在这里对齐一次。
+                    schema = if (withSchema) {
+                        row.optJSONObject("input_schema")?.toString().orEmpty()
+                    } else {
+                        row.optString("schema", "")
+                    },
+                ),
+            )
         }
         return out
     }

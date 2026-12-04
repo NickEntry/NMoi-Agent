@@ -582,6 +582,122 @@ fn text_of(result: &Value) -> String {
     out.join("\n")
 }
 
+// ---------------------------------------------------------------------------
+// 接进工具表（D506）
+// ---------------------------------------------------------------------------
+
+/// 一条要声明给模型的 MCP 工具。
+///
+/// 名字是**对面给的那个**（`read_file`），不是 `mcp__…` 那个全名——
+/// 全名由 [`McpRegistration::full_name`] 现拼，两处各存一份迟早对不上。
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpToolEntry {
+    pub name: String,
+    pub description: String,
+    /// 对面报的 `inputSchema`，原样转给模型。
+    pub input_schema: Value,
+}
+
+/// 一台服务器 + 它的工具清单。
+///
+/// **连接已经发生过了**：清单是界面 probe 回来的那一份。这里不再连一次——
+/// 一轮开始时连一次、把清单交进来，比"声明时连、调用时再连"少一轮往返，
+/// 也避免了"声明出去了、其实连不上"那种最坏的情况。
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpRegistration {
+    pub server: McpServer,
+    pub tools: Vec<McpToolEntry>,
+}
+
+impl McpRegistration {
+    /// 工具在注册表里的名字：`mcp__<服务器 id>__<对面给的名字>`。
+    ///
+    /// 这个形状是**契约**：`budget::is_mcp_tool` 认前缀、`gate::mcp_server_of` 切服务器、
+    /// 面板上关掉的那一条也按这个名字存。改它等于换一套工具名。
+    pub fn full_name(&self, tool: &str) -> String {
+        format!("mcp__{}__{}", self.server.id, tool)
+    }
+}
+
+/// 一条 MCP 工具接到 [`crate::tools::ToolRegistry`] 上的适配器（D506）。
+///
+/// 它自己不带连接：每次 `invoke` 起一次会话（HTTP 无状态、STDIO 一个进程），
+/// 用完 `close()`。理由与 FFI 那两条一样——常驻会话要跨调用持有 reader 与子进程，
+/// 而 `Tool` 是 `Send + Sync` 的、活在一轮的注册表里，不该带这种东西。
+pub struct McpToolAdapter {
+    full_name: String,
+    server: McpServer,
+    tool: McpToolEntry,
+}
+
+impl McpToolAdapter {
+    pub fn new(registration: &McpRegistration, tool: &McpToolEntry) -> Self {
+        Self {
+            full_name: registration.full_name(&tool.name),
+            server: registration.server.clone(),
+            tool: tool.clone(),
+        }
+    }
+}
+
+impl std::fmt::Debug for McpToolAdapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpToolAdapter")
+            .field("name", &self.full_name)
+            .field("transport", &self.server.transport)
+            .finish()
+    }
+}
+
+impl crate::tools::Tool for McpToolAdapter {
+    fn name(&self) -> &str {
+        &self.full_name
+    }
+
+    fn description(&self) -> &str {
+        &self.tool.description
+    }
+
+    fn schema(&self) -> Value {
+        self.tool.input_schema.clone()
+    }
+
+    /// 给界面与预算层的一个标注，**不是**这一层真正的门。
+    ///
+    /// 真正的门在"这台服务器要不要参与"那一级（界面上的开关 + `gate::plan_tools` 的
+    /// 两级门）。这里写 `Network` / `NativeShell`，是为了让工具面板能说清
+    /// "这一条要联网" / "这一条要起本机进程"。
+    fn capability(&self) -> crate::policy::Capability {
+        match self.server.transport {
+            McpTransport::Stdio => crate::policy::Capability::NativeShell,
+            McpTransport::Http | McpTransport::Sse => crate::policy::Capability::Network,
+        }
+    }
+
+    fn invoke(
+        &self,
+        arguments: &Value,
+        ctx: &crate::tools::ToolContext<'_>,
+    ) -> crate::tools::ToolOutcome {
+        use crate::tools::ToolOutcome;
+        let Some(transport) = ctx.transport else {
+            return ToolOutcome::failed("这一轮没有网络层：MCP 工具调不了（入口没带 transport）");
+        };
+        let mut client = match McpClient::connect(&self.server, transport) {
+            Ok(client) => client,
+            Err(error) => {
+                return ToolOutcome::failed(format!("连不上「{}」：{error}", self.server.id))
+            }
+        };
+        let called = client.call(&self.tool.name, arguments.clone());
+        client.close();
+        match called {
+            Ok(text) => ToolOutcome::ok(text),
+            Err(error) => ToolOutcome::failed(format!("{}：{error}", self.tool.name)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -774,5 +890,69 @@ mod tests {
             error.to_string().contains("protocolVersion"),
             "要报在协议那一层：{error}"
         );
+    }
+
+    // ---- 接进工具表（D506）----
+
+    fn registration(transport: McpTransport, tools: &[&str]) -> McpRegistration {
+        McpRegistration {
+            server: server(transport),
+            tools: tools
+                .iter()
+                .map(|name| McpToolEntry {
+                    name: (*name).to_string(),
+                    description: format!("{name} 的说明"),
+                    input_schema: json!({ "type": "object", "properties": {} }),
+                })
+                .collect(),
+        }
+    }
+
+    /// 全名是契约：`mcp__<服务器>__<工具>`。预算、门控、面板上关掉的那一条都认这个形状。
+    #[test]
+    fn adapter_takes_the_contract_name_and_the_remote_schema() {
+        let row = registration(McpTransport::Http, &["read"]);
+        let adapter = McpToolAdapter::new(&row, &row.tools[0]);
+        use crate::tools::Tool;
+        assert_eq!(adapter.name(), "mcp__t__read");
+        assert_eq!(adapter.description(), "read 的说明");
+        assert_eq!(adapter.schema()["type"], "object");
+        assert_eq!(adapter.capability(), crate::policy::Capability::Network);
+
+        let local = registration(McpTransport::Stdio, &["read"]);
+        assert_eq!(
+            McpToolAdapter::new(&local, &local.tools[0]).capability(),
+            crate::policy::Capability::NativeShell,
+            "STDIO 那一档要起本机进程"
+        );
+    }
+
+    /// 注册之后**真的进声明表**，而且不受"网络 / 本机命令"那两个开关的影响——
+    /// MCP 的门在服务器那一级，用户不会想到 `System-Shell` 的开关管着 MCP。
+    #[test]
+    fn registered_tools_are_declared_even_when_the_policy_locks_everything_down() {
+        let row = registration(McpTransport::Http, &["read", "write"]);
+        let mut registry = crate::tools::ToolRegistry::new();
+        let connected = registry.register_mcp(std::slice::from_ref(&row));
+        assert_eq!(connected, vec!["t".to_string()]);
+
+        let policy = crate::policy::AssistantPolicy::locked_down();
+        let specs = registry.specs_excluding(&policy, &[]);
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].name, "mcp__t__read");
+
+        // 面板上关掉的那一条不声明（`tools_off` 是这条路唯一的门）。
+        let kept = registry.specs_excluding(&policy, &["mcp__t__write".to_string()]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].name, "mcp__t__read");
+    }
+
+    /// 连上了但一个工具都没有：不进 `connected`——那一栏说的是"有工具可声明"。
+    #[test]
+    fn a_server_without_tools_is_not_counted_as_connected() {
+        let row = registration(McpTransport::Http, &[]);
+        let mut registry = crate::tools::ToolRegistry::new();
+        assert!(registry.register_mcp(std::slice::from_ref(&row)).is_empty());
+        assert!(registry.is_empty());
     }
 }

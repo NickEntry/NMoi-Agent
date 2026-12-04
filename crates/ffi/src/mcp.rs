@@ -41,7 +41,9 @@ use std::ffi::c_char;
 use std::path::Path;
 use std::time::Instant;
 
-use nmoi_core::mcp::{McpClient, McpError, McpServer, McpShell, McpTransport};
+use nmoi_core::mcp::{
+    McpClient, McpError, McpRegistration, McpServer, McpShell, McpToolEntry, McpTransport,
+};
 use serde_json::{json, Value};
 
 use crate::json::{read_str, run_json, FfiError};
@@ -169,7 +171,7 @@ fn guest_cwd_of(root: &Value) -> Result<Option<String>, FfiError> {
 ///
 /// 这里承担的是"缺哪一格、斜在哪儿"的解释：命令起不来的时候，界面需要的不是
 /// `McpError::Connect`，而是"stdio 这一档要 `command`"。
-fn parse_server(root: &Value) -> Result<McpServer, FfiError> {
+pub(crate) fn parse_server(root: &Value) -> Result<McpServer, FfiError> {
     let id = text_of(root, "id");
     if id.is_empty() {
         return Err(FfiError::new(
@@ -283,6 +285,61 @@ fn parse_server(root: &Value) -> Result<McpServer, FfiError> {
         argv_prefix,
         env_remove,
     })
+}
+
+/// 一轮请求里带的 MCP 那一份（D506）：每台服务器一条，带它探到的工具清单。
+///
+/// 形状就是 probe 那条 spec 再加一个 `tools` 数组，所以界面把同一份配置原样递过来即可，
+/// 不必在两处各解释一遍字段。
+///
+/// 没有 `mcp` 字段（或空数组）= 这一轮没有 MCP 工具。**不报错**：老客户端、
+/// 以及"一台都没配"都是正常情况。
+pub(crate) fn parse_registrations(text: &str) -> Result<Vec<McpRegistration>, FfiError> {
+    registrations_of(&root_of(text)?)
+}
+
+/// 同上，但直接吃一份已经解析好的配置（`turn_run` / `regenerate` 手上都是这一份）。
+pub(crate) fn registrations_of(root: &Value) -> Result<Vec<McpRegistration>, FfiError> {
+    let Some(value) = root.get("mcp") else {
+        return Ok(Vec::new());
+    };
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let rows = value
+        .as_array()
+        .ok_or_else(|| FfiError::new("bad_argument", "`mcp` 要是数组（每台服务器一条）"))?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let server = parse_server(row)?;
+        let mut tools = Vec::new();
+        if let Some(items) = row.get("tools").and_then(Value::as_array) {
+            for item in items {
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if name.is_empty() {
+                    continue;
+                }
+                tools.push(McpToolEntry {
+                    name: name.to_string(),
+                    description: item
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    input_schema: item
+                        .get("input_schema")
+                        .cloned()
+                        .unwrap_or_else(|| json!({ "type": "object", "properties": {} })),
+                });
+            }
+        }
+        out.push(McpRegistration { server, tools });
+    }
+    Ok(out)
 }
 
 /// `McpError` → 稳定的 `kind`。文案会改，kind 不会。
@@ -561,6 +618,39 @@ mod tests {
                 .contains("arguments"),
             "{value}"
         );
+    }
+
+    /// 一轮请求里那一份：服务器 + 工具清单（D506）。
+    #[test]
+    fn registrations_carry_the_server_and_its_tools() {
+        let root = json!({
+            "mcp": [{
+                "id": "fs",
+                "transport": "http",
+                "url": "https://host/mcp",
+                "tools": [
+                    { "name": "read", "description": "读", "input_schema": { "type": "object" } },
+                    { "description": "没有名字的那一条要跳过" }
+                ]
+            }]
+        });
+        let rows = registrations_of(&root).expect("认得");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].server.id, "fs");
+        assert_eq!(rows[0].tools.len(), 1);
+        assert_eq!(rows[0].full_name("read"), "mcp__fs__read");
+        assert_eq!(rows[0].tools[0].input_schema["type"], "object");
+    }
+
+    /// 没有 `mcp` 字段 / 空数组都等于"这一轮没有 MCP 工具"，不是错。
+    #[test]
+    fn a_config_without_mcp_means_no_registrations() {
+        assert!(registrations_of(&json!({ "session": "s" }))
+            .expect("空就是空")
+            .is_empty());
+        assert!(registrations_of(&json!({ "mcp": [] }))
+            .expect("空数组也是空")
+            .is_empty());
     }
 
     #[test]
