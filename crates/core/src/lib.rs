@@ -60,6 +60,7 @@ pub mod shellask;
 pub mod shellguard;
 pub mod skills;
 pub mod source;
+pub mod mcp;
 pub mod speak;
 pub mod speech;
 pub mod sse;
