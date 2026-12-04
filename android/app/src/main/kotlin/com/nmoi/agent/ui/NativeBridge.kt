@@ -90,6 +90,14 @@ internal object NativeBridge {
      * 压缩在 core 那一份里做（`nmoi_core::sevenz`）：它跟 `7z` 命令行对得上，
      * 界面上再写一份会让"有时能开、有时不能开"变成常态。
      */
+    /**
+     * 用户点「朗读」那一下（D503）：把一段文字合成为音频文件。
+     *
+     * 与 `toolInvokeJson("Speak", …)` 的区别是**谁发起**：那边是模型在工具循环里调、
+     * 要过能力开关；这一条是用户自己按的按钮。
+     */
+    external fun speakJson(config: String): String
+
     external fun sevenzWriteJson(spec: String): String
 
     /**

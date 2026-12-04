@@ -2208,6 +2208,27 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_proxyServerStopJson<'
     to_jstring(&mut env, text)
 }
 
+/// `NativeBridge.speakJson(config)`：用户点「朗读」那一下（D503）。
+///
+/// 与工具循环里的 `Speak` 共用同一条实现（`nmoi_speak_json`），区别只在谁发起：
+/// 那边过能力开关，这边是用户自己按的按钮。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_speakJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    config: JString<'local>,
+) -> jstring {
+    let config = read_string(&mut env, &config);
+    let text = guarded(move || match config {
+        Some(config) => match c_string(config, "config") {
+            Ok(c_config) => take_json(crate::tools::nmoi_speak_json(c_config.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
 /// `NativeBridge.sevenzWriteJson(spec)`：把一组文件打成一份 7z（D425）。
 ///
 /// 形状与其它 JSON 函数一致：参数是一个 JSON 文本，返回也是 JSON 文本。

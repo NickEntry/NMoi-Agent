@@ -279,6 +279,16 @@ char *nmoi_terminal_run_json(const char *config);
 /* 全部工具名（不看策略）。 */
 char *nmoi_tool_names_json(void);
 
+/**
+ * 用户点「朗读」那一下（D503）：把一段文字合成为音频文件。
+ *
+ * 入参 `{"text","voice":{"tts":{…}},"dir":"…/sessions/<id>/audio"}`，`voice` 的形状
+ * 与 `nmoi_turn_run_json` 的 `voice` 是同一份。
+ * 出参 `{"path","bytes","duration_ms","voice","model","cached"}`；
+ * 同一段文字 + 同一个音色落同一个文件名，第二次不再发请求。
+ */
+char *nmoi_speak_json(const char *config);
+
 /* 按策略裁过的声明表——发给模型的就是这一份。workspace_handle = 0 表示没绑工作区。 */
 char *nmoi_tool_specs_json(uint64_t workspace_handle, int32_t read_only);
 

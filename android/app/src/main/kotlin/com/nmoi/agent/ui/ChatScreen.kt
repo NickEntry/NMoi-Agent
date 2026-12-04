@@ -210,6 +210,21 @@ internal fun ChatScreen(
     // 压缩那一条线的详情（D324）：压过之后整段历史不再进请求，用户得能看见、也得能撤回。
     var showCompacted by remember(sessionId) { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+
+    // 朗读（D503）：**切会话要打断并复位**。播放器只有一份（`ReadAloud`），
+    // 不清的话上一场的声音会跟着进新会话，而那个位置是"另一个人的消息"。
+    LaunchedEffect(sessionId) {
+        ReadAloud.stop()
+        ReadAloud.attach(scope)
+    }
+    // 朗读失败（没配语音 / 端点拒了）在消息区上方给一行，不弹窗：
+    // 失败的原因通常是一句话（"还没选文字转语音"），弹窗之后还要再点一次关。
+    LaunchedEffect(ReadAloud.problem) {
+        ReadAloud.problem?.let { message ->
+            notice = message
+            ReadAloud.clearProblem()
+        }
+    }
     // 提示"上一轮还没结束"）。原来 `remember {}` 不带 key，切会话时这个状态跟着上一场
     // 留在原地，于是新会话一进来就是 busy。
     var busy by remember(sessionId) {
@@ -4890,6 +4905,24 @@ private fun AssistantMessage(
                 retryNote = "重试这一轮",
                 onTranslate = onTranslate,
                 translateNote = "翻译这条",
+                // 朗读（D503）：读的是正文，思考与工具输出不念。
+                // `content` 空（纯工具消息）就没有可读的东西，按钮灰着。
+                onSpeak = if (message.content.isBlank()) {
+                    null
+                } else {
+                    {
+                        // 会话 id 就在消息 id 里（`<会话>:<seq>`，见 `MessageId::Display`）：
+                        // 音频目录要 `sessions/<会话>/audio`，不必再往这一层传一个 sessionId。
+                        ReadAloud.toggle(
+                            context = context,
+                            sessionId = message.id.substringBefore(':'),
+                            messageId = message.id,
+                            text = message.content,
+                        )
+                    }
+                },
+                speaking = ReadAloud.speakingId == message.id,
+                preparing = ReadAloud.preparingId == message.id,
                 versionControl = { VersionControl(message = message, onPick = onVersion) },
             )
         }
@@ -5572,6 +5605,17 @@ private fun MessageActionRow(
     onTranslate: (() -> Unit)? = null,
     /** 读屏与长按提示念的那句。灰着的时候它就是"为什么灰"。 */
     translateNote: String = "翻译",
+    /**
+     * 朗读（D503）。`null` = 这一条没有可读的正文（工具消息、空白回复），按钮灰着。
+     *
+     * 读的是**这条消息的正文**：思考与工具输出不是"他说的话"，念出来只会让用户
+     * 在听到一半时不知道现在读到哪儿了。
+     */
+    onSpeak: (() -> Unit)? = null,
+    /** 这一条正在读。按钮变成"停止"，且用的是同一颗图标——状态记在这一个位置上。 */
+    speaking: Boolean = false,
+    /** 这一条正在请求合成（还没开始响）。点下去要有一眼看得见的变化。 */
+    preparing: Boolean = false,
     versionControl: @Composable () -> Unit = {},
 ) {
     Row(
@@ -5594,19 +5638,20 @@ private fun MessageActionRow(
             compact = true,
             enabled = onRetry != null,
         )
-        // TTS 这一颗**还没有用户侧的入口**，不是"没时间"：
-        // `Speak` 是模型工具（`crates/core/src/speak.rs`），它要 `ToolContext` 里的
-        // 传输层、会话音频目录与策略，而界面这一侧没有任何一条 FFI 能在**对话之外**
-        // 调一个工具。要接就得加一条这样的 FFI（会动 JNI 符号数），那是独立一件活。
-        //
-        // 现在用户能听到的路径是**通的**：模型调 `Speak` 之后，工具结果里那一行
-        // `AudioResultRow` 就地给一个播放键。所以这不是"功能没有"，是"用户点不到"。
+        // 朗读（D503）：点一下读这一条的正文，再点一下停。
+        // 状态只有一份（`ReadAloud`）：正在读哪一条，哪一条的这一颗就是"停止"。
+        // 读完自动复位；切会话由上面那一层调 `ReadAloud.stop()`。
         IconActionButton(
-            image = ActionIcons.Volume2,
-            description = "文字转语音：让模型读（这一颗还不能直接点）",
-            onClick = {},
+            image = if (speaking) ActionIcons.Square else ActionIcons.Volume2,
+            description = when {
+                preparing -> "正在合成这段音频…"
+                speaking -> "停止朗读"
+                onSpeak == null -> "朗读这条（这条消息没有正文可读）"
+                else -> "朗读这条"
+            },
+            onClick = { onSpeak?.invoke() },
             compact = true,
-            enabled = false,
+            enabled = onSpeak != null && !preparing,
         )
         IconActionButton(
             image = ActionIcons.Languages,

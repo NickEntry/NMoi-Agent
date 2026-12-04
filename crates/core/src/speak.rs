@@ -187,6 +187,61 @@ impl Tool for SpeakTool {
     }
 }
 
+/// 用户点「朗读」那一下的入口（D503）：把一段文字合成成音频文件，返回路径与时长。
+///
+/// 与 `Speak` 工具的区别只有"谁发起"：那边是模型在工具循环里调，这边是界面上的一颗按钮。
+/// 所以它**不碰策略、不读 ToolContext**——用户自己按的，与 `System-Shell` 里"用户自己敲的命令"同一条规矩。
+///
+/// 三条边界照旧：只认 OpenAI 形状、只要 wav、产物落在会话自己的 `audio/` 目录里。
+/// 同一个音色 + 同一段文字落同一个文件名（`fingerprint`），所以重复读同一条消息不再发请求。
+pub fn speak_text(
+    transport: &dyn Transport,
+    slot: &VoiceSlot,
+    text: &str,
+    dir: &Path,
+) -> Result<Value, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("这段话是空的".into());
+    }
+    if text.chars().count() > MAX_TEXT {
+        return Err(format!(
+            "这段话 {} 个字，超过了 {MAX_TEXT}：只读一条消息的一段",
+            text.chars().count()
+        ));
+    }
+    supported(slot)?;
+    let voice = slot.voice.trim();
+    if voice.is_empty() {
+        return Err("这一条没有音色：在语音服务里填一个".into());
+    }
+    let segment = Segment {
+        text: text.to_string(),
+        voice: voice.to_string(),
+        rate: None,
+        pause_ms: 0,
+    };
+    let mut wav = synthesize(transport, slot, &segment)?;
+    audio::normalize(&mut wav, PEAK, true);
+    audio::fade(&mut wav, 8, 8);
+    let bytes = audio::encode_wav(&wav);
+    let hash = fingerprint(std::slice::from_ref(&segment), slot);
+    let path = dir.join(format!("{hash}.wav"));
+    // 同一段文字 + 同一个音色 = 同一个文件。第二次点「朗读」不再发请求。
+    let cached = path.is_file();
+    if !cached {
+        write_atomic(&path, &bytes)?;
+    }
+    Ok(json!({
+        "path": path.to_string_lossy(),
+        "bytes": bytes.len(),
+        "duration_ms": duration_ms(&wav),
+        "voice": segment.voice,
+        "model": slot.model,
+        "cached": cached,
+    }))
+}
+
 /// 这一条能不能走这条链。不能的话把"现在支持哪一种"一起说出来。
 fn supported(slot: &VoiceSlot) -> Result<(), String> {
     match slot.provider.as_str() {

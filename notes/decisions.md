@@ -8119,3 +8119,50 @@ C 面，`abi_smoke.c` 真在调（终端能跑通 / `changes` 键永远在 / 空
 - `rustfmt --check` 过（`pty.rs` 的 `env_remove`）
 - **未实测**：真机上普通档在"装过容器之后"能不能起来；root / Shizuku 两档要真设备且真装了
   对应工具；`MANAGE_EXTERNAL_STORAGE` 的设置页跳转（ROM 差异大）。写成 V229。
+
+## D503 朗读：用户点得到的 TTS + 读到哪一条记在哪儿（2026-12-03）
+
+用户 2026-12-03：「4.关于 TTS 我的建议是两个，一个是 UI 点击朗读按钮主动调用，自动讲 AI 输出的
+消息（读的是直接消息，不是工具和思考的内容），记得朗读按钮要有启动和停止状态记忆，如果朗读
+结束了自动把功能和状态复位到"启动"，或者如果切会话自动打断朗读并复位。然后就是模型可以调用
+TTS 来把文字转成音频来使用」。
+
+### 模型那条路本来就在
+
+`Speak` 工具（0.17d）一直是通的：模型在工具循环里调它，产物落在
+`sessions/<id>/audio/<hash>.wav`，工具结果那一行就地给播放键。缺的只是**用户点得到**。
+
+### 界面那条路：一条 FFI + 一个状态机
+
+- `speak::speak_text(transport, slot, text, dir)`（core）：与 `Speak` 共用 `synthesize` /
+  `normalize` / `fade` / `fingerprint`，只是**不碰策略、不读 ToolContext**——
+  用户自己按的按钮，与"用户自己敲的命令不过门控"同一条规矩。
+- `nmoi_speak_json` + `NmoiFfi.speak`（JNI 96 → **97**）：入参 `{text, voice, dir}`，
+  `voice` 与 `turn_run` 的 `voice` **同一份**（界面复用 `VoiceRepository.turnJson`），
+  所以"朗读用哪一条"和"对话里 `Speak` 用哪一条"不会分叉。
+- `ReadAloud`（Kotlin，进程级单例）：唯一的一份"现在在读哪一条"。
+
+### 三条状态规则（用户点名要的）
+
+1. **读的是消息正文**：`reasoning` 与工具输出不念——那些不是"他说的话"，
+   念出来用户听到一半会不知道现在读到哪儿。
+2. **两态记在同一个位置**：正在读的那一条，按钮就是「停止」（图标换成方块）；
+   别处都是「朗读」。**只存一份**，两处各记一份就会出现"点了停止但还在响"。
+3. **读完自动复位**（`setOnCompletionListener` 里清 `speakingId`）；
+   **切会话打断并复位**（`LaunchedEffect(sessionId)` 里 `ReadAloud.stop()`）。
+   播放器也只有一个：两个 `MediaPlayer` 抢音频焦点，真机上的表现是其中一个永远不出声。
+
+`preparingId` 是第三条状态：请求合成要几百毫秒到两秒，这段时间按钮要有一眼看得见的变化
+（否则点了像没反应）。
+
+### 缓存
+
+同一段文字 + 同一个音色 = 同一个文件名（`fingerprint`），所以**重复读同一条消息不再发请求**。
+`speak_text` 先看文件在不在，在就不再合成（返回 `cached: true`）。
+
+### 验证
+
+- kotlinc 全量：除既有 9 条 `R` 之外零 error；`rustfmt --check` 过
+- JNI **97**（`check_jni_symbols.sh` 报的数是 Kotlin 侧声明数）
+- **未实测**：真机上点朗读 → 听到声音 → 结束复位；切会话打断；没配语音时那一行红字。
+  写成 V230。

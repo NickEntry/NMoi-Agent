@@ -252,6 +252,15 @@ internal object NmoiFfi {
     suspend fun turnRun(config: JSONObject): Result<JSONObject> =
         call("turn_run") { NativeBridge.turnRunJson(config.toString()) }
 
+    /**
+     * 用户点「朗读」那一下（D503）：把一段文字合成为音频文件。
+     *
+     * 与 `Speak` 工具的区别只有"谁发起"：那边是模型在工具循环里调、要过能力开关；
+     * 这一条是用户自己按的按钮。返回 `{path, bytes, duration_ms, voice, model, cached}`。
+     */
+    suspend fun speak(config: JSONObject): Result<JSONObject> =
+        call("speak") { NativeBridge.speakJson(config.toString()) }
+
     /** 只算压缩切点：调它不会动任何数据（D305）。 */
     suspend fun compressPlan(config: JSONObject): Result<JSONObject> =
         call("compress_plan") { NativeBridge.compressPlanJson(config.toString()) }
