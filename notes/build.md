@@ -72,14 +72,14 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      22,081,186
-sha256   dbc4d3b56e0fb2369df65016eb48f0a8（前 32）
-commit   cb94eed（D503 朗读：一条 FFI + 状态机）
-CI run   47337582618（ci：android 一个 job）
+字节      22,082,498
+sha256   414c8361cc6c4c3d3564b8ebf3607660（前 32）
+commit   D504 第一步（`crates/core/src/mcp.rs`：三条传输的客户端）
+CI run   47347050662（ci：android 一个 job）
          构建可复现的证据在 `acb1e2b` 那一轮：同一个 commit 重打一次，产物逐字节相同。
 schema   v22（未变）
 四样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
-          lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致（22,081,186 / dbc4d3b5）
+          lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致（22,082,498 / 414c8361）
 词表      assets/tokenizers/builtin-1017.json 在包里，解压后 **6,367,257 字节**、
           sha256 前 32 = c90dfa01249db1be4245780a052ede75（与仓库里那份逐字节相同），
           进包走 deflate（压缩后 2,220,283）——所以只能 `assets.open()` 读，不能 `openFd`
@@ -87,7 +87,8 @@ schema   v22（未变）
 JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **97**（D501 删三条、D503 加朗读）
           装之前确认目标不是目录；装之后 `cmp` 一次
 
-上一份      22,070,718 / 8608b5055ef45ea9443d9184beae81b2 / 346396a（run 47292379786，D501/D502）
+上一份      22,081,186 / dbc4d3b56e0fb2369df65016eb48f0a8 / cb94eed（run 47337582618，D503）
+再上一份    22,070,718 / 8608b5055ef45ea9443d9184beae81b2 / 346396a（run 47292379786，D501/D502）
 再上一份    22,065,638 / 1720f3299b045585783946b77cdad267 / 147a53a（run 47143415241，D500）
 再上一份    22,065,294 / b9c6141811e2ff4d90dc81d69981b831 / 1e46e54（run 47126109401，D497/D498）
 再上一份    22,063,438 / 6ff7fdd9eccef6cc06a4f9fe786c7357 / b79a77b（run 47051434197，D496）

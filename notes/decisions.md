@@ -8166,3 +8166,58 @@ TTS 来把文字转成音频来使用」。
 - JNI **97**（`check_jni_symbols.sh` 报的数是 Kotlin 侧声明数）
 - **未实测**：真机上点朗读 → 听到声音 → 结束复位；切会话打断；没配语音时那一行红字。
   写成 V230。
+
+## D504 MCP 第一步：三条传输的客户端（2026-12-03）
+
+用户 2026-12-03：「MCP 肯定接，我记得按计划的话是做三种类型，HTTP、SSE、然后 STDIO，都要做。
+STDIO 安卓计划要给选项（后面做 linux 端也要给，记一下），就是该配置使用的 shell 是哪个
+shell（系统 shell 还是容器 shell）。MCP 在聊天的工具窗口显示的只有某个 mcp 的开关，
+至于工具开关本身我记得我说过它的处理方法吧，你要不找找？」
+
+**找到了**：`notes/voice.md` §1 那张表写着——「MCP 服务器：每个服务器一行，右侧
+`已连工具数/总数` + 开关（跟现在 MCP 那块对齐）」。与你给的截图一致（`1/3`、`38/38`、`4/4`、`43/43`）。
+所以聊天页那一层只有**按服务器的开关**，工具级的开关在 MCP 编辑页的「工具」页签里（截图 5 那两个 tab）。
+
+### 这一步落了什么
+
+`crates/core/src/mcp.rs`：`McpClient` + 三条传输 + `initialize` / `tools/list` / `tools/call`。
+
+- **HTTP**：POST 一条 JSON-RPC；回包要么是 JSON，要么是一条 SSE 帧（有的实现按 `Accept` 回帧），
+  两种都认。
+- **SSE**：先 GET 事件流，第一帧必须是 `endpoint`（POST 的目标）；它是相对地址时按 origin 拼
+  （`/messages?sessionId=…` 这种）。之后 POST → 从事件流里等 `id` 相同的响应。
+- **STDIO**：起一个进程，**一行一个 JSON**（不是 LSP 那种带长度头）。stdout 上不是 JSON 的行
+  （启动横幅、日志）跳过，不报错。
+
+三处取舍：
+
+1. **一次一个请求，不并发**。并发会让"id 与响应错配"很难查，而 MCP 服务端没义务处理并发。
+2. **容器那一档的 proot 参数由调用方算好传进来**（`argv_prefix`）：这一层不认识 proot，
+   也不该认识——它只管"起一个进程"。
+3. **`env_remove` 也带上了**（与 D502 同一套）：系统 shell 那一档要把指向 rootfs glibc 的
+   `LD_PRELOAD` / `LD_LIBRARY_PATH` 摘掉，否则 server 起不来。
+
+`text_of` 只认 `text` 块，其它类型如实写一句「[image 块：这一版只显示文本]」——
+静默丢块会让模型以为结果就这么点。
+
+### 验证
+
+六条单测，`test (ubuntu)` 与 `test (windows)` 都绿：
+
+- `http_round_trips_handshake_and_tools`（三次往返；没有名字的工具跳过；非文本块要点名）
+- `a_reply_with_the_wrong_id_is_refused`（id 对不上必须报错，不能把别人的响应当自己的）
+- `a_jsonrpc_error_becomes_a_message`（`error.message` 变成人话）
+- `an_sse_framed_body_is_accepted`（HTTP 那一档回 SSE 帧也认）
+- `a_relative_endpoint_is_resolved_against_the_origin`（三种拼法）
+- `stdio_talks_to_a_real_process`（真起 `sh -c cat`；回声不是 MCP，所以**失败在协议那一层**
+  ——这条钉的是"进程起来了、写了、读回来了"）
+
+### 还没做（下一步）
+
+- FFI：`nmoi_mcp_probe_json`（探测 + 列工具）、`nmoi_mcp_call_json`（调工具）；
+- 界面：MCP 列表 / 添加 / 编辑（三个传输各自的表单 + `OAuth` + 自定义请求头 + 绑定工作区）；
+- 聊天页「工具」面板里按服务器一行（`已连/总数` + 开关）；
+- 工具名映射：`mcp__<服务器>__<工具>`（`budget::is_mcp_tool` 认这个前缀），
+  以及它们进 `tools_off` 之后"关掉的不声明"。
+- **Linux 端也要给 STDIO 的 shell 选项**（用户点名记一下）——配置里那一格是平台无关的，
+  界面到时候只是多一个"本地 shell"档。
