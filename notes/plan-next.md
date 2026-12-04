@@ -177,6 +177,21 @@ kotlinc 9 条既有 `R`；JNI 仍 99。
 那一轮的 APK 与上一份**逐字节相同**（22,065,294 / `b9c61418`）——构建链目前可复现。
 **未实测**：D500 那几条闸在真机上与端点的对账（要一份真词表 + 真会话，V227 一起走）。
 
+## 2.10 这一轮做完的（D505，2026-12-04）
+
+MCP 的第二步：FFI 两条（`nmoi_mcp_probe_json` / `nmoi_mcp_call_json`）+ `McpRepository`
+（`files/mcp.json`，请求头进 vault）+ 列表/编辑页 + 聊天页 MCP 那一组从死壳换成真条目。
+JNI 97 → 99。**工具还没进对话**，所以界面上没有工具级开关（理由见 D505）。
+
+验证：`verify` 47389144454（core 1008 / ffi 90 / storage 90，clippy 1.75 阻塞绿）、
+`android-check` 47389145064、`ci` 47389144764（APK 22,183,958 / `cc8e6546`）。
+**未实测**：真机上连三种传输、容器那一档、STDIO 在 Android 上摘 `LD_PRELOAD`（V231）。
+
+下一步是"工具进对话"：`turn_run` 收 MCP 那一份 → 注册 `mcp__<id>__<tool>` 进 `ToolRegistry`
+→ `gate::plan_tools` 已经认这个前缀与 `connected_mcp` → 再补工具级开关。
+
+---
+
 ## 3. 真机判据（这一轮攒下来的，按优先级）
 
 全部在 `notes/verification-sheet.md`，编号都在。**这些没走，就等于没验过。**

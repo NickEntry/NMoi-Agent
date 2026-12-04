@@ -8221,3 +8221,74 @@ shell（系统 shell 还是容器 shell）。MCP 在聊天的工具窗口显示�
   以及它们进 `tools_off` 之后"关掉的不声明"。
 - **Linux 端也要给 STDIO 的 shell 选项**（用户点名记一下）——配置里那一格是平台无关的，
   界面到时候只是多一个"本地 shell"档。
+
+## D505 MCP 第二步：FFI 两条 + 配置仓 + 列表/编辑页（2026-12-04）
+
+D504 的下一步。这一批只做**能被界面摸到的那一半**：连一次、看清单、存配置。
+**工具还没进对话**——这一条在下面单列，界面上也不摆"每个工具一个开关"。
+
+### 落了什么
+
+**core**：`EnvirSpec::terminal_argv_in(workspace, guest_cwd, guest)`。`terminal_argv` 改成调它
+（`guest_cwd = None`），所以终端那一档逐字没变。抽出来的理由只有一个：MCP 的 STDIO server
+有自己的起始目录，而 `-w` 只认最后一个——让调用方自己再拼一遍 `-b` 序列，就是第二份
+"绑定该怎么写"（D486 的教训）。
+
+**FFI**（`crates/ffi/src/mcp.rs`，两条 + 9 条单测）：
+
+- `nmoi_mcp_probe_json(spec)` → `{server, protocol, name, ms, tools:[{name, description, input_schema}]}`；
+- `nmoi_mcp_call_json(spec)` → `{server, tool, text, bytes, ms}`，`spec` 里多 `tool` / `arguments`。
+
+`spec` 是界面那一份配置：`id` / `transport` / `url` / `headers` / `command` / `args` / `cwd` /
+`env` / `shell` / `envir` / `workspace`。三处取舍：
+
+1. **每次调用重连一次**。常驻会话要跨 FFI 持有 reader 与子进程，只能进句柄表——那等于让界面
+   管生命周期，正是 `pty` 踩过的那条路。代价是一轮 `initialize`；工具清单在界面上是缓存的。
+2. **`id` 不许含 `__`**，也不许空。工具名是 `mcp__<id>__<tool>`，含了分隔符就认不出属于谁。
+   这条是在 FFI 就拦住的，不是留给 `gate::mcp_server_of` 事后返回 `None`。
+3. **`env_remove` 只在 Android 上填**（`LD_PRELOAD` / `LD_LIBRARY_PATH`，与 D502 同一套）。
+   容器那一档反过来**必须留着** `LD_LIBRARY_PATH`——proot 自己要它；用户填的 `env` 覆盖
+   `proot_env` 那几条（他要换 guest 的 PATH 就算他的）。
+
+JNI 97 → **99**（`mcpProbeJson` / `mcpCallJson`）；C ABI 同名两条进 `nmoi.h`。
+
+**界面**：
+
+- `McpRepository`：配置存 `files/mcp.json`（**请求头不在这里**——见下），
+  带 `load/save/upsert/remove/setEnabled/probe/call/spec`；
+- `McpScreen`（列表）+ `McpEditScreen`（编辑）：三种传输各自的表单、`测试连接`、工具清单（只读）、
+  删除确认；
+- 「设置 → 工具与工作区」多一段「MCP 服务器」；聊天页「工具」面板里 MCP 那一组从死壳换成真条目
+  （`启用数/总数`，一行一台，点行进编辑页；空的时候一行「添加服务器」）。
+
+### 两个有意的"不做"
+
+1. **工具级开关不做**：`mcp__<服务器>__<工具>` 进 `tools_off` 之后"关掉的不声明"这条链路，
+   要等工具真的进了注册表才有意义。现在摆一排开关只会存一个偏好——"点得动却什么也不发生"。
+2. **聊天页那一行不带开关**：`voice.md` §1 那张表要求 `已连/总数` + 开关，开关的语义是"这台
+   服务器参不参与"。参与的前提是工具能进请求；这一批还进不去，所以先只给状态与入口。
+
+### 请求头进 vault（notes/secrets.md L1）
+
+`Authorization` 这类值**只以密文存在**：`Vault.save(context, "mcp-headers-<id>", json)`，
+`mcp.json` 里一个值都不留（连字段都没有）。`remove` 时 `Vault.clear` 吊销那一份。
+`suggestId` 从名字生成标识，撞了加序号——工具名是给模型看的，两台"文件系统"不该互相顶掉。
+
+### 验证（CI，commit `1703527`）
+
+- `verify` **47389144454** 全绿：core **1008**、ffi **90**（+9）、storage **90**；
+  clippy 1.75（阻塞）/ stable / rustfmt / leak / msrv 全过；
+- `android-check` **47389145064** 绿：源码对账 6 条 + Kotlin 编译 + 单测（新增 `McpConfigTest` 8 条）；
+- `ci` **47389144764** 绿，APK **22,183,958** 字节 / `cc8e654606f120904769b31fe4874049`（前 32），
+  六样齐、词表 6,367,257 / `c90dfa01…` 未变，`.so` 里 `Java_com_nmoi_agent_ui_NativeBridge_*` **99** 个。
+- **未实测**：真机上连一台真的 MCP（HTTP / SSE / STDIO 各一条）、容器那一档起 proot、
+  STDIO 在 Android 上摘掉 `LD_PRELOAD` 之后确实起得来。写成 V231。
+
+### 还没做（下一步）
+
+- **工具进对话**：`turn_run` 收 MCP 那一份（服务器 + 工具清单），把 `mcp__…` 注册进
+  `ToolRegistry`（capability 走本地那一档），`gate::plan_tools` 已经认这个前缀与 `connected_mcp`；
+  `tools_off` 那条已经在读；
+- 工具级开关（进编辑页的「工具」页签）；
+- `OAuth` 那一路（现在只有自定义请求头，`Bearer` 手填）；
+- Linux 端 STDIO 的 shell 那一格（配置本来就是平台无关的，缺的是界面上多一档）。
