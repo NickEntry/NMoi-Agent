@@ -21,6 +21,7 @@ internal object AppSettings {
     private const val KEY_IMAGE_LIMIT = "context.image_limit"
     private const val KEY_IMAGE_MODE = "context.image_mode"
     private const val KEY_REGEN_OLD = "turn.regen_old"
+    private const val KEY_RETRY = "turn.retry"
     private const val KEY_IMAGE_TEMP = "context.image_temp_limit"
     private const val KEY_SUGGEST = "context.suggest"
     private const val KEY_ABSOLUTE = "context.absolute"
@@ -117,6 +118,21 @@ internal object AppSettings {
     fun regenOldMessage(context: Context): String {
         val value = prefs(context).getString(KEY_REGEN_OLD, REGEN_OLD_IN_PLACE).orEmpty()
         return if (value == REGEN_OLD_TRUNCATE) REGEN_OLD_TRUNCATE else REGEN_OLD_IN_PLACE
+    }
+
+    /**
+     * 失败自动重试（D513）。默认**关**。
+     *
+     * 关着的时候一次 429 就是一次失败；开着的时候 core 会按出厂那张表等一会儿再发，
+     * 最长等 180 秒——那段时间界面上只有"在跑"，所以默认不替用户做这个决定。
+     */
+    fun retry(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_RETRY, false)
+
+    fun setRetry(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_RETRY, enabled).apply()
+        NLog.i("Settings", "失败自动重试：${if (enabled) "开" else "关"}")
     }
 
     fun setRegenOldMessage(context: Context, value: String) {

@@ -40,6 +40,7 @@ use nmoi_core::provider::{
     ProviderConfig, ProviderKind, SpeedField, SpeedSetting, SpeedTier, ThinkingEffort,
     ThinkingField,
 };
+use nmoi_core::retry::RetryPolicy;
 use nmoi_core::runtime::ChatRequest;
 use nmoi_core::session::{
     regenerate_turn, run_session_turn_with_attachments, SessionConfig, SessionError, SessionTurn,
@@ -1399,6 +1400,22 @@ fn turn_json(turn: &SessionTurn, presets: &Value) -> Value {
     })
 }
 
+/// 这一轮要不要自动重试（D513）。
+///
+/// 入参是**一个布尔**：`true` = 用出厂的那张阈值表（408/429/5xx + 一组关键词，
+/// 最多等 180 秒），`false` / 没给 = 一次就一次。阈值表本身可调（`RetryPolicy` 里那几张
+/// 清单），但那是设置面的另一件事——先让"要不要重试"这一颗开关有落点。
+///
+/// 为什么默认关：重试会**在用户看不到的地方等**（最长三分钟）。默认开的话，
+/// 一次 429 会表现为"点了发送没反应"，而这类误判很难解释。
+fn retry_policy(root: &Value) -> Option<RetryPolicy> {
+    if root.get("retry").and_then(Value::as_bool).unwrap_or(false) {
+        Some(RetryPolicy::default())
+    } else {
+        None
+    }
+}
+
 /// 这一轮的工具表：内置那些 + 请求里带的 MCP（D506）。
 ///
 /// 抽成函数是因为 `turn_run` 与 `regenerate` 都要用：两处各拼一遍的话，
@@ -1454,6 +1471,7 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
             Some(id) => Some(with_workspace(id, |workspace| Ok(workspace.clone()))?),
         };
         let policy = policy_for(&input);
+        let retry = retry_policy(&root);
         // 内置工具 + 请求里带的 MCP（D506）。清单是界面 probe 回来的那一份——
         // 这一层不连、只接：声明时连一次会让"声明出去了、其实连不上"变成常态。
         let registry = registry_with_mcp(&root)?;
@@ -1526,9 +1544,7 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
             calibrations: &calibrations,
             tokenizer,
             tokenizer_builtin: tokenizer_is_builtin(&root),
-            // 自动重试还没接到设置面（D70 的 UI 还不存在），所以 FFI 这条路先不重发：
-            // 一个用户关不掉的开关，比没有这个开关更糟。
-            retry: None,
+            retry: retry.as_ref(),
             suppress_compression: false,
             turn: TurnConfig {
                 max_rounds: input.max_rounds,
@@ -1843,6 +1859,7 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
             Some(id) => Some(with_workspace(id, |workspace| Ok(workspace.clone()))?),
         };
         let policy = policy_for(&input);
+        let retry = retry_policy(&root);
         let registry = registry_with_mcp(&root)?;
 
         let provider = provider_config(&input);
@@ -1903,7 +1920,7 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
             calibrations: &calibrations,
             tokenizer,
             tokenizer_builtin: tokenizer_is_builtin(&tokenizer_root),
-            retry: None,
+            retry: retry.as_ref(),
             allow_new_version,
             suppress_compression: false,
             turn: TurnConfig {
@@ -3504,5 +3521,29 @@ mod partial_tests {
         assert_eq!(off.thinking, ThinkingSetting::disabled());
 
         assert!(apply_complete_thinking(base(), ProviderKind::OpenAiCompatible, "特别高").is_err());
+    }
+}
+
+#[cfg(test)]
+mod retry_wiring_tests {
+    use super::*;
+
+    /// 默认关：没给 / `false` 都不重试。重试会在用户看不到的地方等，默认开会把
+    /// "一次 429"表现成"点了发送没反应"。
+    #[test]
+    fn retry_is_off_unless_asked_for() {
+        assert!(retry_policy(&json!({})).is_none());
+        assert!(retry_policy(&json!({ "retry": false })).is_none());
+        assert!(retry_policy(&json!({ "retry": "true" })).is_none());
+    }
+
+    /// 给了就是出厂那张表：可重试的状态码在里面，停止表也在（顺序那条判据靠它）。
+    #[test]
+    fn asking_for_retry_gets_the_default_policy() {
+        let policy = retry_policy(&json!({ "retry": true })).expect("要有策略");
+        assert!(policy.enabled);
+        assert!(policy.retry_codes.items.contains(&429));
+        assert!(policy.stop_codes.items.contains(&400));
+        assert!(policy.total_budget_s > 0.0);
     }
 }

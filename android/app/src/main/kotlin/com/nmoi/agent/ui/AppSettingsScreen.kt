@@ -68,6 +68,8 @@ internal fun AppSettingsScreen(
     onOpenSkills: () -> Unit = {},
 ) {
     var allowNewVersion by remember { mutableStateOf(AppSettings.allowNewVersion(context)) }
+    // 失败自动重试（D513）：默认关。开着时 core 会按出厂那张表等一会儿再发（最长 180 s）。
+    var retry by remember { mutableStateOf(AppSettings.retry(context)) }
     var regenOld by remember { mutableStateOf(AppSettings.regenOldMessage(context)) }
     var windowText by remember {
         mutableStateOf(AppSettings.defaultContextWindow(context).toString())
@@ -249,6 +251,43 @@ internal fun AppSettingsScreen(
                             allowNewVersion = false
                             AppSettings.setAllowNewVersion(context, false)
                             notice = "重试会覆盖当前这一版"
+                        }
+                    }
+                }
+                }
+
+                if (section == SettingsSection.Generation) {
+                SettingsCard(modifier = Modifier.padding(top = 10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "失败自动重试",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                // 这句是**后果**，不是说明：开着的代价就是"最长等三分钟"，
+                                // 用户据此判断该不该开。
+                                text = "限流 / 服务繁忙 / 5xx 会等一会儿再发一次，最长 180 秒。默认关。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        SettingChip("开", selected = retry) {
+                            retry = true
+                            AppSettings.setRetry(context, true)
+                            notice = "失败会等一会儿再试（最长 180 秒）"
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        SettingChip("关", selected = !retry) {
+                            retry = false
+                            AppSettings.setRetry(context, false)
+                            notice = "失败就失败，不重发"
                         }
                     }
                 }
