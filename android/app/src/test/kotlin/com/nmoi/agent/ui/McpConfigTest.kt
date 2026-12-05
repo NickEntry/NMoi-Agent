@@ -58,6 +58,19 @@ class McpConfigTest {
     }
 
     @Test
+    fun 工作目录两档的坐标系不一样() {
+        // 系统 shell：宿主机绝对路径
+        assertNull(mcpCwdProblem(McpShellKind.System, "/data/user/0/com.nmoi.agent/files"))
+        assertTrue(mcpCwdProblem(McpShellKind.System, "mcp")!!.contains("绝对路径"))
+        // 容器：相对 /workspace
+        assertNull(mcpCwdProblem(McpShellKind.Container, "mcp/fs"))
+        assertTrue(mcpCwdProblem(McpShellKind.Container, "/workspace/mcp")!!.contains("相对"))
+        // 留空两档都行
+        assertNull(mcpCwdProblem(McpShellKind.System, "  "))
+        assertNull(mcpCwdProblem(McpShellKind.Container, ""))
+    }
+
+    @Test
     fun 工具名按服务器标识前缀拼起来() {
         val server = McpServerConfig(id = "fs", name = "文件", transport = McpTransportKind.Stdio)
         assertEquals("mcp__fs__read_file", server.toolName("read_file"))

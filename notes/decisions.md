@@ -8347,3 +8347,43 @@ McpRepository.turnJson()  →  turn_run 的 `mcp` 数组（服务器 spec + tool
 - `OAuth` 那一路（现在只有自定义请求头，`Bearer` 手填）；
 - Linux 端 STDIO 的 shell 那一格（配置本来就平台无关，缺的是界面上多一档）；
 - 探到新工具要用户自己再点一次「测试连接」（没有后台定时探活）。
+
+## D507 MCP 的可用性收尾：进页自动探活 + 默认容器 + 两档 cwd 判据（2026-12-05）
+
+D506 让工具能进对话，但用起来还差三件小事。这三件都不是新功能，是不修就会让人
+"以为坏了"的地方。
+
+### 1. 进列表页时把"从没连过"的探一次
+
+`McpScreen` 的 `LaunchedEffect(Unit)` 里对 `enabled && lastOk == null` 的那些跑一次 probe。
+**只探这一种**：连过的服务器不重连——列表是随手翻的地方，每次进来全探一遍就成了
+"打开设置要等五秒"。想强制刷新用下面新增的那一行「重新检测全部（N 台）」。
+
+- 进度写在标题下面那一行（`连接中 2/3…`）：STDIO 一台可能要起进程、几秒才回，
+  没有进度就是"点了没反应"。
+- 一台一台探：同时起三个 STDIO server 没有收益，失败原因还会挤在一起。
+- 「重新检测全部」用**文字**按钮，不再摆第二颗填色按钮（一屏一个主按钮）。
+  它存在的理由很实在：清单是上一次 probe 的结果，服务器后来加了工具，只有重探才知道。
+
+### 2. 新加一台默认落在容器那一档（装过隔离环境时）
+
+Android 宿主上没有 `node` / `python`，STDIO 走系统 shell 只能跑 PATH 里真有的程序。
+默认落在系统 shell 上，等于第一把就失败，而失败那句话（`spawn npx ENOENT`）看不出是
+"这台机器没有 node"。所以：`containerReady` 时默认 `Container`，命令那一格的
+占位符与说明也跟着档位变（系统壳给 `/system/bin/sh`，容器给 `npx`）。
+
+### 3. 两档的 `cwd` 不是同一个坐标系
+
+系统 shell 是宿主机绝对路径，容器那一档是**相对 `/workspace`**（core 拼成
+`/workspace/<相对>`）。混着填不会立刻报错，只会在测试连接时以一句 spawn 失败出现。
+判据抽成纯函数 `mcpCwdProblem(shell, cwd)`（在 `McpRepository.kt`，可单测），
+保存与测试连接前都会过它。
+
+### 验证
+
+- 脚本：`check_page_background.py` / `check_page_margins.py` / `check_settings_groups.py` 全过；
+  JNI 仍 **99**（这一批没动 ABI）。
+- 单测：`McpConfigTest` 从 8 条到 **9** 条（新增「两档 cwd 坐标系」）。
+- CI 结论见 `notes/build.md` §6 那一轮的 run。
+- **未实测**：真机上"进列表页自动探活"的等待感、"重新检测全部"三台并排时的进度、
+  新加一台默认容器之后第一把就成功。都并进 V233。

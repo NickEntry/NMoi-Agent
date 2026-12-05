@@ -604,6 +604,25 @@ internal fun mcpIdProblem(id: String): String? {
     return null
 }
 
+/**
+ * `cwd` 与 shell 档位配不配。`null` = 可以。
+ *
+ * 两档的"工作目录"根本不是同一个坐标系：系统 shell 是宿主机路径（绝对路径），
+ * 容器那一档是**相对 `/workspace`** 的（core 会拼成 `/workspace/<相对>`）。
+ * 混着填不会立刻报错——它会以一句 spawn 失败的样子出现在测试连接里，
+ * 而那句话看不出是路径填错了。
+ */
+internal fun mcpCwdProblem(shell: McpShellKind, cwd: String): String? {
+    val text = cwd.trim()
+    if (text.isEmpty()) return null
+    return when (shell) {
+        McpShellKind.System ->
+            if (text.startsWith("/")) null else "系统 shell 的工作目录要写绝对路径"
+        McpShellKind.Container ->
+            if (text.startsWith("/")) "容器那一档的工作目录要写相对 /workspace 的路径" else null
+    }
+}
+
 /** 一个工具在面板上的短名：去掉服务器前缀，剩下的就是对面给的那个名字。 */
 internal fun mcpToolShortName(serverId: String, full: String): String =
     full.removePrefix("mcp__${serverId}__")

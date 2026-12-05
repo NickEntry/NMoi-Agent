@@ -20,6 +20,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,8 +60,26 @@ internal fun McpScreen(
     onOpen: (String?) -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var servers by remember { mutableStateOf(McpRepository.load(context)) }
     val enabled = servers.count { it.enabled }
+    // 探活进度：`(做完几台, 一共几台)`。`null` = 没在探。
+    // 为什么要有这一行：STDIO 那一档一台可能要起进程、几秒才回；没有进度就是"点了没反应"。
+    var probing by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+
+    fun refresh(targets: List<McpServerConfig>) {
+        if (probing != null || targets.isEmpty()) return
+        probing = 0 to targets.size
+        scope.launch {
+            for (server in targets) {
+                // 一台一台来：同时起三个 STDIO server 没有收益，而失败原因会挤在一起。
+                McpRepository.probe(context, server)
+                servers = McpRepository.load(context)
+                probing = (probing?.first?.plus(1) ?: 0) to targets.size
+            }
+            probing = null
+        }
+    }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -77,6 +96,7 @@ internal fun McpScreen(
                     )
                     Text(
                         text = when {
+                            probing != null -> "连接中 ${probing!!.first}/${probing!!.second}…"
                             servers.isEmpty() -> "还没添加"
                             else -> "${servers.size} 台 · $enabled 台启用"
                         },
@@ -84,6 +104,13 @@ internal fun McpScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+
+            // 进这一页时，把"启用但从没连过"的探一次（通常就是刚从编辑页加完回来那一台）。
+            // 只探这一种：连过的服务器不重连——列表是随手翻的地方，每次进来都全探一遍
+            // 就成了"打开设置要等五秒"。想强制刷新用下面那一行「重新检测全部」。
+            LaunchedEffect(Unit) {
+                refresh(servers.filter { it.enabled && it.lastOk == null })
             }
 
             Column(
@@ -116,6 +143,34 @@ internal fun McpScreen(
                         enabled = true,
                         onClick = { onOpen(null) },
                     )
+                }
+
+                if (servers.any { it.enabled }) {
+                    // 次动作走文字，不再摆第二颗填色按钮：一屏一个主按钮。
+                    // 现成的清单是"上一次 probe 的结果"，服务器后来加了工具，只有重探才知道。
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp)
+                            .clickable(enabled = probing == null) {
+                                refresh(servers.filter { it.enabled })
+                            }
+                            .padding(vertical = 10.dp),
+                    ) {
+                        Text(
+                            text = if (probing == null) {
+                                "重新检测全部（${servers.count { it.enabled }} 台）"
+                            } else {
+                                "正在检测…"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (probing == null) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -209,7 +264,13 @@ internal fun McpEditScreen(
     var argText by remember { mutableStateOf(existing?.args.orEmpty().joinToString("\n")) }
     var cwd by remember { mutableStateOf(existing?.cwd.orEmpty()) }
     var envText by remember { mutableStateOf(formatEnvLines(existing?.env.orEmpty())) }
-    var shell by remember { mutableStateOf(existing?.shell ?: McpShellKind.System) }
+    // 新加一台时的默认档：装过隔离环境就用容器。Android 宿主上没有 node / python，
+    // 系统 shell 那一档只能跑 PATH 里真有的程序——默认落在它上面等于第一把就失败。
+    var shell by remember {
+        mutableStateOf(
+            existing?.shell ?: if (containerReady) McpShellKind.Container else McpShellKind.System,
+        )
+    }
     var workspaceId by remember { mutableStateOf(existing?.workspaceId.orEmpty()) }
     var enabled by remember { mutableStateOf(existing?.enabled ?: true) }
     var tools by remember { mutableStateOf(existing?.tools.orEmpty()) }
@@ -250,8 +311,11 @@ internal fun McpEditScreen(
             return "标识 `${server.id}` 已经有一台在用了"
         }
         return when (server.transport) {
-            McpTransportKind.Stdio ->
-                if (server.command.isEmpty()) "STDIO 这一档要填命令" else null
+            McpTransportKind.Stdio -> when {
+                server.command.isEmpty() -> "STDIO 这一档要填命令"
+                // 两档的 cwd 不是同一个坐标系，判据抽在 `mcpCwdProblem` 里（可单测）。
+                else -> mcpCwdProblem(server.shell, server.cwd)
+            }
             else ->
                 if (server.url.isEmpty()) "${server.transport.label} 这一档要填地址" else null
         }
@@ -330,11 +394,18 @@ internal fun McpEditScreen(
                     }
                     if (transport == McpTransportKind.Stdio) {
                         RowDivider(leading = 14.dp)
-                        McpFieldRow("命令") {
+                        McpFieldRow(
+                            "命令",
+                            note = if (shell == McpShellKind.Container) {
+                                "容器里的程序（node / python / npx 在这一档）"
+                            } else {
+                                "只认 PATH 或绝对路径：宿主上没有 node"
+                            },
+                        ) {
                             SettingField(
                                 value = command,
                                 onChange = { command = it },
-                                placeholder = "npx",
+                                placeholder = if (shell == McpShellKind.Container) "npx" else "/system/bin/sh",
                             )
                         }
                         RowDivider(leading = 14.dp)
