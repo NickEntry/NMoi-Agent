@@ -1721,15 +1721,17 @@ impl Storage {
 
     /// 会话搜索（D510）：在**当前版本的正文**里找，返回命中那一条的上下文一段。
     ///
-    /// 三件事故意这么定：
+    /// 四件事故意这么定：
     ///
-    /// 1. **只搜 `messages.content`**，不搜版本历史、不搜思考、不搜工具参数。
-    ///    用户搜的是"我记得我说过那句话"——那说的是屏幕上那一份（铁律①）。
-    ///    搜历史版本会让同一条消息出现好几次，而界面上只有一条。
-    /// 2. **空查询返回空**，不是"全部"：搜索框里一个字都没输时给一屏结果，
-    ///    与"列表"没有区别，用户会以为搜索没生效。
-    /// 3. **`LIKE` + 转义**，与 `search_archive` 同一套：中文没有大小写问题，
-    ///    英文只有 ASCII 部分大小写不敏感（SQLite 的 `LIKE` 就是这样）。
+    /// 1. **只搜 `message_parts` 里 `kind='text'` 的那些**（v15 起正文不在 `messages` 上了）。
+    ///    思考、工具参数、归档原文都不搜：用户搜的是"我记得我说过那句话"，
+    ///    那说的是屏幕上那一份（铁律①）。
+    /// 2. **一条消息只出一条命中**。一条消息可能有多个 text 块（工具往返之后又写了一段），
+    ///    逐个上报会让同一行在结果里出现好几次，点进去还都是同一处。
+    /// 3. **空查询返回空**，不是"全部"：搜索框里一个字都没输时给一屏结果，
+    ///    与列表没有区别，用户会以为搜索没生效。
+    /// 4. **`LIKE` + 转义**，与 `search_archive` 同一套：中文没有大小写问题，
+    ///    英文只有 ASCII 部分不敏感（SQLite 的 `LIKE` 就是这样）。
     ///    上 FTS5 是另一件事，等"搜得慢"真的发生再说。
     pub fn search_messages(
         &self,
@@ -1742,13 +1744,18 @@ impl Storage {
         }
         let pattern = format!("%{}%", escape_like(needle));
         let mut stmt = self.conn.prepare(
-            "SELECT m.conv_id, c.title, m.id, m.seq, m.role, m.content, m.created_at
-             FROM messages m JOIN conversations c ON c.id = m.conv_id
-             WHERE m.content LIKE ?1 ESCAPE '\\'
+            "SELECT m.conv_id, c.title, m.id, m.seq, m.role,
+                    json_extract(p.body, '$.text'), m.created_at
+             FROM message_parts p
+             JOIN messages m ON m.id = p.message_id
+             JOIN conversations c ON c.id = m.conv_id
+             WHERE p.kind = 'text'
+               AND json_valid(p.body)
+               AND json_extract(p.body, '$.text') LIKE ?1 ESCAPE '\\'
              ORDER BY m.created_at DESC, m.seq DESC
              LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![pattern, limit as i64], |row| {
+        let rows = stmt.query_map(params![pattern, (limit * 4) as i64], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -1759,15 +1766,21 @@ impl Storage {
                 row.get::<_, i64>(6)?,
             ))
         })?;
-        let mut out = Vec::new();
+        let mut out: Vec<MessageHit> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
         for row in rows {
             let (session, title, id, seq, role, content, at) = row?;
+            // 同一条消息的第二个 text 块：已经在结果里了，跳过。
+            if seen.iter().any(|known| known == &id) {
+                continue;
+            }
             let session = session.parse::<SessionId>().map_err(|error| {
                 StorageError::Inconsistent(format!("会话 id 不合法（{session}）：{error}"))
             })?;
             let message = id.parse::<MessageId>().map_err(|error| {
                 StorageError::Inconsistent(format!("消息 id 不合法（{id}）：{error}"))
             })?;
+            seen.push(id);
             out.push(MessageHit {
                 session,
                 title,
@@ -1782,6 +1795,9 @@ impl Storage {
                 ),
                 at,
             });
+            if out.len() >= limit {
+                break;
+            }
         }
         Ok(out)
     }
