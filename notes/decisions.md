@@ -8387,3 +8387,25 @@ Android 宿主上没有 `node` / `python`，STDIO 走系统 shell 只能跑 PATH
 - CI 结论见 `notes/build.md` §6 那一轮的 run。
 - **未实测**：真机上"进列表页自动探活"的等待感、"重新检测全部"三台并排时的进度、
   新加一台默认容器之后第一把就成功。都并进 V233。
+
+## D508 STDIO 的 stderr 不再丢掉（2026-12-05）
+
+原来 `Command::stderr(Stdio::null())`。代价在 D506 之后变得很具体：界面已经能一键 probe 了，
+而一个起不来的 server（`node: cannot find module 'x'`）在那时候只会得到一句
+「server 关掉了 stdout」——那句话我编的，对面想说的那句被我扔了。
+
+### 改法
+
+- `Link::Stdio` 带 `err: Option<ChildStderr>`；`stderr(Stdio::piped())`。
+- **只在失败时读**（`with_stdio_stderr`）：先 `kill` + `wait`，管道随之关闭，这时读到结尾是安全的。
+  正常路径一个字都不读——边读边写的人迟早会在"对面一直往 stderr 打日志、把管道写满"时卡死。
+- 读到的内容**原样带上**，截 4096 字节：`cannot find module 'x'` 比我能编的任何解释都准。
+- 拼成 `Server` 那一档（`…（对面 stderr：…）`），不是 `Offline`：这是对面说的话，不是"没接上"。
+
+### 验证
+
+- 新单测 `a_crashed_stdio_server_shows_its_stderr`：`sh -c 'echo "cannot find module ..." >&2; exit 1'`
+  → 错误里必须**有那句话**。
+- `verify` **47503815080** 绿：core **1012**（+1）、ffi 94、storage 90；clippy 1.75 / stable 全过。
+  中途红过一次：`Read::take` 消耗自持，`pipe` 不用 `mut`（clippy `unused_mut`）。
+- **未实测**：真机上 STDIO server 崩掉时界面那一行是不是把那句话显示全了（并进 V233 第 7 条）。
