@@ -393,9 +393,20 @@ impl<'a> McpClient<'a> {
         let Some(pipe) = err.take() else {
             return error;
         };
-        let mut text = String::new();
-        let _ = pipe.take(4096).read_to_string(&mut text);
-        let text = text.trim();
+        // 读 stderr 也必须带上限：被 kill 的是 shell 本身，它派生的孙进程还握着管道的写端
+        // ——`sh -c 'sleep 5'` 就是这样，直接读到 EOF 会陪着孙进程一起等满 5 秒。
+        // 所以交给一条线程读、这边只等 500 ms：拿得到就带上，拿不到就不带（诊断信息
+        // 不该比故障本身更贵）。
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = pipe.take(4096).read_to_string(&mut text);
+            let _ = tx.send(text);
+        });
+        let Ok(raw) = rx.recv_timeout(Duration::from_millis(500)) else {
+            return error;
+        };
+        let text = raw.trim();
         if text.is_empty() {
             return error;
         }
