@@ -29,6 +29,7 @@
 //!   "shell": "system" | "container",
 //!   "envir": { …五个路径… },              // container 必填
 //!   "workspace": "/data/…/workspace",     // container 必填（绑到 /workspace）
+//!   "timeout_ms": 120000,                 // 可选：等对面回话的上限（0 = 默认 120 s）
 //!   "tool": "read", "arguments": { }      // 只有 call 用
 //! }
 //! ```
@@ -272,6 +273,10 @@ pub(crate) fn parse_server(root: &Value) -> Result<McpServer, FfiError> {
         ));
     }
 
+    // 等对面回话的上限（D509）：没给就用默认；短于下限的抬到下限（见 `timeout_of_ms`）。
+    let timeout =
+        nmoi_core::mcp::timeout_of_ms(root.get("timeout_ms").and_then(Value::as_u64).unwrap_or(0));
+
     Ok(McpServer {
         id,
         transport,
@@ -284,6 +289,7 @@ pub(crate) fn parse_server(root: &Value) -> Result<McpServer, FfiError> {
         shell,
         argv_prefix,
         env_remove,
+        timeout,
     })
 }
 
@@ -614,6 +620,22 @@ mod tests {
                 .contains("arguments"),
             "{value}"
         );
+    }
+
+    /// `timeout_ms` 要到得了 core；不给就是默认（D509）。
+    #[test]
+    fn timeout_ms_reaches_the_server() {
+        let given = parse(json!({
+            "id": "fs", "transport": "http", "url": "https://host/mcp", "timeout_ms": 5000
+        }))
+        .expect("认得");
+        assert_eq!(given.timeout, std::time::Duration::from_millis(5000));
+
+        let fallback = parse(json!({
+            "id": "fs", "transport": "http", "url": "https://host/mcp"
+        }))
+        .expect("认得");
+        assert_eq!(fallback.timeout, nmoi_core::mcp::DEFAULT_TIMEOUT);
     }
 
     /// 一轮请求里那一份：服务器 + 工具清单（D506）。

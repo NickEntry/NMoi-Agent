@@ -24,7 +24,8 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -37,7 +38,22 @@ use crate::transport::{HttpRequest, ResponseBody, Transport};
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
 
 /// 单次请求的读超时。`tools/call` 可能是慢操作（读目录、跑命令）。
-const READ_TIMEOUT: Duration = Duration::from_secs(120);
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// 允许的最短超时。比这更短的话，正常的一次往返都会被判成超时（HTTP 那一档尤其）。
+pub const MIN_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// `timeout_ms` → 真正用的超时。`0` = 用默认；比 [`MIN_TIMEOUT`] 短的抬到下限。
+///
+/// 下限存在的理由：一次正常的 HTTP 往返在慢网下也要几百毫秒，给 10 ms 的话
+/// 每一次 probe 都会"超时"，而用户只会以为服务器坏了。
+pub fn timeout_of_ms(ms: u64) -> Duration {
+    if ms == 0 {
+        DEFAULT_TIMEOUT
+    } else {
+        Duration::from_millis(ms).max(MIN_TIMEOUT)
+    }
+}
 
 /// 三条传输。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +127,10 @@ pub struct McpServer {
     pub argv_prefix: Vec<String>,
     /// 继承环境里要摘掉的变量名（系统 shell 要摘 `LD_PRELOAD` 那几个，见 D502）。
     pub env_remove: Vec<String>,
+    /// 等对面回话的上限（D509）。`tools/call` 可能是慢操作，所以默认给 120 s；
+    /// 但**必须有个上限**：一个卡住的 server 会让整轮对话停在那儿，而界面上
+    /// 看起来只是"没反应"。
+    pub timeout: Duration,
 }
 
 /// 一个工具（`tools/list` 的一条）。只留用得到的三个字段。
@@ -143,7 +163,10 @@ enum Link<'a> {
     },
     Stdio {
         child: Child,
-        out: BufReader<ChildStdout>,
+        /// 一行一条的通道，由一条读线程喂（D509）。**为什么不是直接读 `Stdout`**：
+        /// `read_line` 没有超时，一个卡住的 server 会把整轮对话挂在那儿；
+        /// 换个线程读、这边 `recv_timeout`，超时才收得住。
+        rx: Receiver<Result<String, String>>,
         /// 子进程的 stderr。**只在出错时读**：正常路径不碰它——一边读一边写的人
         /// 迟早会在"对面往 stderr 打日志、把管道写满"的时候卡死。
         err: Option<ChildStderr>,
@@ -309,9 +332,10 @@ impl<'a> McpClient<'a> {
             }
             McpTransport::Stdio => {
                 // 借用先结束（`self.link` 只借一次），失败再回头读 stderr。
+                let timeout = self.server.timeout;
                 let round = match &mut self.link {
-                    Link::Stdio { child, out, .. } => {
-                        write_line(child, &message).and_then(|_| read_stdio_until(out, id))
+                    Link::Stdio { child, rx, .. } => {
+                        write_line(child, &message).and_then(|_| read_stdio_until(rx, id, timeout))
                     }
                     _ => return Err(McpError::Offline("STDIO 的子进程没了".into())),
                 };
@@ -404,7 +428,7 @@ impl<'a> McpClient<'a> {
         message: &Value,
     ) -> Result<crate::transport::HttpResponse, McpError> {
         let mut request =
-            HttpRequest::post_json(url, message.to_string()).with_read_timeout(READ_TIMEOUT);
+            HttpRequest::post_json(url, message.to_string()).with_read_timeout(self.server.timeout);
         request.headers.push((
             "accept".into(),
             "application/json, text/event-stream".into(),
@@ -450,16 +474,38 @@ impl<'a> McpClient<'a> {
             .take()
             .ok_or_else(|| McpError::Offline("拿不到 stdout".into()))?;
         let err = child.stderr.take();
-        Ok(Link::Stdio {
-            child,
-            out: BufReader::new(out),
-            err,
-        })
+        // 读线程：把 stdout 的每一行送过来，本线程只管"等多久"（D509）。
+        // 它随 stdout 关闭而退出（`cat` 被 kill、server 退出都是这条路），
+        // 也随接收端被丢掉而退出（`send` 失败就 break），所以不需要别的方式收尾。
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name(format!("mcp-stdio-{}", server.id))
+            .spawn(move || {
+                let mut reader = BufReader::new(out);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            if tx.send(Ok(line.clone())).is_err() {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            let _ = tx.send(Err(error.to_string()));
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|error| McpError::Connect(format!("起不了读线程：{error}")))?;
+        Ok(Link::Stdio { child, rx, err })
     }
 
     fn open_sse(server: &'a McpServer, transport: &'a dyn Transport) -> Result<Link<'a>, McpError> {
         let mut request = HttpRequest::new(crate::transport::Method::Get, server.url.clone())
-            .with_read_timeout(READ_TIMEOUT);
+            .with_read_timeout(server.timeout);
         request
             .headers
             .push(("accept".into(), "text/event-stream".into()));
@@ -501,16 +547,25 @@ fn write_line(child: &mut Child, message: &Value) -> Result<(), McpError> {
         .map_err(|error| McpError::Offline(format!("写给 server 失败：{error}")))
 }
 
-fn read_stdio_until(out: &mut BufReader<ChildStdout>, id: u64) -> Result<Value, McpError> {
-    let mut line = String::new();
+fn read_stdio_until(
+    rx: &Receiver<Result<String, String>>,
+    id: u64,
+    timeout: Duration,
+) -> Result<Value, McpError> {
     loop {
-        line.clear();
-        let read = out
-            .read_line(&mut line)
-            .map_err(|error| McpError::Offline(format!("读 server 失败：{error}")))?;
-        if read == 0 {
-            return Err(McpError::Offline("server 关掉了 stdout".into()));
-        }
+        let line = match rx.recv_timeout(timeout) {
+            Ok(Ok(line)) => line,
+            Ok(Err(error)) => return Err(McpError::Offline(format!("读 server 失败：{error}"))),
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(McpError::Offline(format!(
+                    "等对面回话超时（{} ms）",
+                    timeout.as_millis()
+                )))
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(McpError::Offline("server 关掉了 stdout".into()))
+            }
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -793,6 +848,7 @@ mod tests {
             shell: McpShell::System,
             argv_prefix: Vec::new(),
             env_remove: Vec::new(),
+            timeout: DEFAULT_TIMEOUT,
         }
     }
 
@@ -927,6 +983,34 @@ mod tests {
             error.to_string().contains("protocolVersion"),
             "要报在协议那一层：{error}"
         );
+    }
+
+    /// 一个一直不回话的 server：必须在超时那一刻收住，不能把整轮对话挂住。
+    ///
+    /// 判据两条：错误里写着"超时"，而且**真的没等满 5 秒**——只断言前者的话，
+    /// 一个"从不等超时、只是恰好进程退出了"的实现也能过。
+    #[test]
+    fn a_silent_stdio_server_times_out_instead_of_hanging() {
+        let mut config = server(McpTransport::Stdio);
+        config.command = "sh".into();
+        config.args = vec!["-c".into(), "sleep 5".into()];
+        config.timeout = Duration::from_millis(300);
+        let fake = Scripted::new(Vec::new());
+        let started = std::time::Instant::now();
+        let error = McpClient::connect(&config, &fake).expect_err("要超时");
+        assert!(error.to_string().contains("超时"), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "真的等满了：{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn timeout_ms_zero_means_default_and_tiny_values_are_raised() {
+        assert_eq!(timeout_of_ms(0), DEFAULT_TIMEOUT);
+        assert_eq!(timeout_of_ms(5), MIN_TIMEOUT);
+        assert_eq!(timeout_of_ms(5000), Duration::from_millis(5000));
     }
 
     /// 起不来的 server：它 stderr 上那句才是真正的原因。
