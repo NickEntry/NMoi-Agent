@@ -265,6 +265,26 @@ ACTION_SEND / ACTION_CREATE_DOCUMENT）+ manifest 里那个 provider + `res/xml/
 搜索已经接了，这句话只在说助手头像。改注释会触发一轮 android-check（`.kt` 变动），
 所以留到下一批动这一行时一起改，别为一句注释打一次包。
 
+## 2.16 这一轮做完的（D512，2026-12-05）
+
+**创建分支**（第三个"待接"变真）：storage 的 `branch_conversation`（复制前缀、切点按单元）、
+FFI/JNI 一条（JNI 100 → 101）、菜单项接上（成功后压一层新页面，返回回到原会话）。
+
+验证：`verify` 47554869948（storage 98 / core 1019 / ffi 95，clippy 1.75 阻塞绿）、
+`android-check` 47554869895、`ci` 47554869855（APK 22,253,978 / `ea9928da`）。
+**未实测**：真机上分叉之后两边互不影响（V236）。
+
+### 顺手清了
+
+`ui/ConversationDrawer.kt` 那句"点搜索这类还没接的地方"的注释（搜索上一轮已经接了）。
+
+### 下一件
+
+**提示词编辑**（`PromptsScreen` 现在是只读）：写 `settings(assistant, …)` + 占位符校验，
+纯客户端、能靠单测验。
+
+---
+
 ## 3. 真机判据（这一轮攒下来的，按优先级）
 
 全部在 `notes/verification-sheet.md`，编号都在。**这些没走，就等于没验过。**
