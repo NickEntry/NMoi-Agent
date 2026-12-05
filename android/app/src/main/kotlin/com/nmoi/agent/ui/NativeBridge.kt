@@ -290,6 +290,14 @@ internal object NativeBridge {
     external fun setConversationWorkspaceJson(handle: Long, session: String, workspace: String): String
 
     /**
+     * 从某条消息分叉（D512）：`{"session":"…","message":"…","title":"可选"}` →
+     * `{session:"<新会话 id>",title:"…",copied:N}`。
+     *
+     * 切点按**单元**算（一个单元是一轮）：从中间切开会让那一轮的工具结果与正文分家。
+     */
+    external fun branchConversationJson(handle: Long, spec: String): String
+
+    /**
      * 会话搜索（D510）：`{"query":"…","limit":50}` → `{query,count,hits:[{session,title,message,seq,role,snippet,at}]}`。
      *
      * 空 `query` 回 `count=0`，不是"全部"。

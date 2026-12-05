@@ -152,6 +152,14 @@ char *nmoi_storage_move_conversation_json(uint64_t handle,
 
 /* 某个助手底下有几个会话（D174）：删助手之前那道闸靠它。返回 {"assistant","count"}。 */
 /**
+ * 从某条消息分叉（D512）：把这条消息（含）之前的单元复制到一条新会话。
+ *
+ * 入参 `{"session":"…","message":"<消息 id>","title":"可选"}`；出参
+ * `{"session":"<新会话 id>","title":"…","copied":N}`。切点按单元算（一个单元是一轮）。
+ */
+char *nmoi_storage_branch_json(uint64_t handle, const char *spec);
+
+/**
  * 会话搜索（D510）：在当前版本的正文里找。
  *
  * 入参 `{"query":"…","limit":50}`（缺省 50，最多 200）；出参

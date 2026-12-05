@@ -736,6 +736,9 @@ class MainActivity : ComponentActivity() {
                             // 两条都只压一层，返回一次回聊天页。
                             onOpenMcp = { backStack = backStack + Route.Mcp },
                             onOpenMcpEdit = { id -> backStack = backStack + Route.McpEdit(id) },
+                            // 分叉（D512）：**压一层**，不替换栈底。返回一次回到原来那条会话，
+                            // 两个走向可以对着看——那正是"分支"的用处。
+                            onOpenBranch = { id, title -> backStack = backStack + Route.Chat(title, id) },
                             // 技能（D444）：与设置 → 应用设置 → 技能是同一屏，
                             // 所以只压一层，返回直接回聊天页。
                             onOpenSkills = { backStack = backStack + Route.Skills },

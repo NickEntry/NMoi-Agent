@@ -193,6 +193,8 @@ internal fun ChatScreen(
     onOpenMcp: () -> Unit = {},
     /** 从工具菜单里点一台 MCP 服务器：直接进它的编辑页（`id == null` = 新建）。 */
     onOpenMcpEdit: (String?) -> Unit = {},
+    /** 分叉出来的会话（D512）：`(会话 id, 标题)`，压一层新页面过去。 */
+    onOpenBranch: (String, String) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     // 草稿按会话存（0.15b）：切走再切回来，那半句还在。空白会话也有自己的桶。
@@ -2897,6 +2899,32 @@ internal fun ChatScreen(
                     },
                     onDeleteAll = { confirmDelete = sheetMessage },
                     onTranslate = { translateMessage(sheetMessage) },
+                    // 从这条消息分叉（D512）：复制"这条（含）之前"的单元到一条新会话，
+                    // 然后**压一层新页面**过去——返回一次回到原来那条，方便对照两个走向。
+                    branchItem = if (sessionId == null) {
+                        null
+                    } else {
+                        SheetItem(
+                            label = "创建分支",
+                            icon = ActionIcons.GitBranch,
+                            onClick = {
+                                moreForId = null
+                                scope.launch {
+                                    ConversationRepository.branch(
+                                        databasePath = databasePath,
+                                        sessionId = sessionId,
+                                        messageId = sheetMessage.id,
+                                    ).fold(
+                                        onSuccess = { branch ->
+                                            notice = "已分叉：带过来 ${branch.copied} 轮"
+                                            onOpenBranch(branch.sessionId, branch.title)
+                                        },
+                                        onFailure = { notice = "没建成分支：${it.message}" },
+                                    )
+                                }
+                            },
+                        )
+                    },
                     // 「插入上下文分界线」（D445）：在这条消息之后画一条线，
                     // 线上的不再进请求。不调模型、不删原文，所以它比压缩快得多也不花钱。
                     insertDividerItem = if (sessionId == null) {
@@ -6667,8 +6695,10 @@ private fun SendStopButton(
  * 「更多」面板的内容。
  *
  * 顺序照用户 2026-10-24 给的：编辑 / 增强编辑 / 分享 / 选择消息 / 创建分支 / 删除此版本 /
- * 删除所有版本（**只有真的还有其他版本时才出现**）。没接的项不隐藏、也不做成一按就死的行，
- * 而是点了给一句"待接什么"——这是这个项目里"不给假开关"的一贯做法。
+ * 删除所有版本（**只有真的还有其他版本时才出现**）。
+ *
+ * 创建分支（D512）已经接了：它要现开库复制，所以由调用方拼好一条 `branchItem` 传进来
+ * （与「插入上下文分界线」同一种做法）——这一层是纯函数，不开库。
  */
 private fun messageSheetItems(
     message: ChatMessage,
@@ -6688,6 +6718,10 @@ private fun messageSheetItems(
      * （会话还没落库时没有 seq 可插）。
      */
     insertDividerItem: SheetItem? = null,
+    /**
+     * 从这条消息分叉（D512）。`null` = 不给这一项（会话还没落库时没有消息 id 可切）。
+     */
+    branchItem: SheetItem? = null,
 ): List<SheetItem> {
     val items = mutableListOf(
         // 翻译（D306）：旁路跑一次，结果只在弹层里看，不落库（D158 的理由）。
@@ -6730,11 +6764,7 @@ private fun messageSheetItems(
             icon = ActionIcons.Check,
             onClick = onSelectOnly,
         ),
-        SheetItem(
-            label = "创建分支",
-            icon = ActionIcons.GitBranch,
-            hint = "创建分支待接：要先把「从某条消息开始的新会话」建模",
-        ),
+        *listOfNotNull(branchItem).toTypedArray(),
         *listOfNotNull(insertDividerItem).toTypedArray(),
     )
     // 多版：两个都给。只有一版：只给"删除所有版本"——它是**清空版本记录**

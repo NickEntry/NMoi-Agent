@@ -248,6 +248,18 @@ fn preview_of(text: Option<String>) -> (Option<String>, bool) {
     }
 }
 
+/// 分叉的结果（D512）：新会话 id、它的标题、复制过去的单元数。
+///
+/// 标题一起交回来是因为界面**马上要拿它开一页**（`Route.Chat(title, id)`）；
+/// 让界面自己拼一遍默认标题，两处的写法迟早分叉。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchOutcome {
+    pub session: SessionId,
+    pub title: String,
+    /// 复制过去的单元数（"这一支有多少轮"）。界面拿它说一句"带过来 N 条"。
+    pub units: usize,
+}
+
 impl Storage {
     /// 新建会话。`device` 写进 `device_origin`，同步时用来判断来源设备；
     /// `assistant` 写进 `assistant_id`（D174）——列表按它过滤，所以不能省。
@@ -378,6 +390,34 @@ impl Storage {
         session: SessionId,
         title: Option<&str>,
     ) -> Result<SessionId, StorageError> {
+        self.copy_conversation_upto(session, None, title, "副本")
+            .map(|outcome| outcome.session)
+    }
+
+    /// 从某条消息**分叉**（D512）：把这条消息（含）之前的单元整份复制到一条新会话。
+    ///
+    /// 为什么是"复制"而不是"引用"：分支之后两边会各自往下长，引用的话改一边另一边跟着变
+    /// ——那不是分支，是同一个会话的两个视图。`copy_conversation` 早就是这么做的（D207），
+    /// 这里只多一个"到哪条为止"。
+    ///
+    /// 切点按**单元**算，不按消息：一个单元是"一轮"，从中间切开会让那一轮的工具结果
+    /// 与正文分家（`unit_closed` 也会对不上）。用户点的那条消息属于哪个单元，就切到那个单元。
+    pub fn branch_conversation(
+        &mut self,
+        session: SessionId,
+        upto: MessageId,
+        title: Option<&str>,
+    ) -> Result<BranchOutcome, StorageError> {
+        self.copy_conversation_upto(session, Some(upto), title, "分支")
+    }
+
+    fn copy_conversation_upto(
+        &mut self,
+        session: SessionId,
+        upto: Option<MessageId>,
+        title: Option<&str>,
+        suffix: &str,
+    ) -> Result<BranchOutcome, StorageError> {
         let found: Option<(String, String, String, Option<String>)> = self
             .conn
             .query_row(
@@ -389,10 +429,35 @@ impl Storage {
         let (source_title, device, assistant, model) =
             found.ok_or_else(|| StorageError::Inconsistent(format!("会话 {session} 不存在")))?;
 
-        let units = self.load_units(session)?;
+        let mut units = self.load_units(session)?;
+        if let Some(upto) = upto {
+            if upto.session() != session {
+                return Err(StorageError::Inconsistent(format!(
+                    "消息 {upto} 不属于会话 {session}"
+                )));
+            }
+            // 切点：这条消息所在单元的 seq。找不到就是库不一致——不猜一个位置切下去。
+            let cutoff: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT seq FROM messages WHERE id = ?1",
+                    [upto.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let cutoff = cutoff.ok_or_else(|| {
+                StorageError::Inconsistent(format!("消息 {upto} 不存在：分不清切在哪儿"))
+            })?;
+            units.retain(|unit| unit.id.seq() as i64 <= cutoff);
+            if units.is_empty() {
+                return Err(StorageError::Inconsistent(format!(
+                    "消息 {upto} 之前没有任何单元：分不出一个分支"
+                )));
+            }
+        }
         let copy_title = match title.map(str::trim) {
             Some(given) if !given.is_empty() => given.to_string(),
-            _ => format!("{source_title} 副本"),
+            _ => format!("{source_title} {suffix}"),
         };
         let target = self.create_conversation(&copy_title, &device, &assistant)?;
         for unit in &units {
@@ -432,7 +497,11 @@ impl Storage {
         if let Some(model) = model {
             self.set_conversation_model(target, &model)?;
         }
-        Ok(target)
+        Ok(BranchOutcome {
+            session: target,
+            title: copy_title,
+            units: units.len(),
+        })
     }
 
     /// 存一张图片（D208 / D216）。返回附件 id。
@@ -3349,5 +3418,93 @@ mod search_tests {
         assert_eq!(hits.len(), 2);
         let sessions: Vec<SessionId> = hits.iter().map(|hit| hit.session).collect();
         assert!(sessions.contains(&first) && sessions.contains(&second));
+    }
+}
+
+#[cfg(test)]
+mod branch_tests {
+    use super::*;
+    use nmoi_core::clock::LogicalClock;
+    use nmoi_core::source::SourceTag;
+
+    fn seed(storage: &mut Storage, title: &str, lines: &[&str]) -> (SessionId, Vec<MessageId>) {
+        let session = storage
+            .create_conversation(title, "dev", "default")
+            .expect("建会话");
+        let mut ids = Vec::new();
+        for (index, text) in lines.iter().enumerate() {
+            let seq = index as u64 + 1;
+            let id = MessageId::new(session, seq);
+            let message = Message::text(
+                id.clone(),
+                Role::User,
+                SourceTag::History,
+                (*text).to_string(),
+                3,
+                1_700_000_000_000 + seq as i64,
+                LogicalClock::new(seq),
+            );
+            storage
+                .append_unit(session, &AtomicUnit::turn(message).unwrap())
+                .expect("写单元");
+            ids.push(id);
+        }
+        (session, ids)
+    }
+
+    /// 分叉到第二条：新会话里是前两条，原会话一条不少。
+    #[test]
+    fn a_branch_keeps_the_prefix_and_leaves_the_original_alone() {
+        let mut storage = Storage::open_in_memory().expect("内存库");
+        let (session, ids) = seed(&mut storage, "原会话", &["一", "二", "三"]);
+
+        let outcome = storage
+            .branch_conversation(session, ids[1].clone(), None)
+            .expect("分叉");
+        let branch = outcome.session;
+        assert_ne!(branch, session);
+        assert_eq!(outcome.units, 2, "切在第二条：带过来两个单元");
+        assert_eq!(outcome.title, "原会话 分支");
+
+        let units = storage.load_units(branch).expect("读分支");
+        assert_eq!(units.len(), 2, "切在第二条：只带前两条");
+        let texts: Vec<String> = units
+            .iter()
+            .flat_map(|unit| unit.messages.iter().map(|message| message.content()))
+            .collect();
+        assert_eq!(texts, vec!["一".to_string(), "二".to_string()]);
+
+        // 分支里的消息属于**新会话**（id 重新分配），原会话不受影响。
+        for unit in &units {
+            assert_eq!(unit.id.session(), branch);
+            for message in &unit.messages {
+                assert_eq!(message.id.session(), branch);
+            }
+        }
+        assert_eq!(storage.load_units(session).expect("读原会话").len(), 3);
+    }
+
+    /// 给标题就用给的：用户从菜单里改过名，不该被默认后缀盖掉。
+    #[test]
+    fn an_explicit_title_wins() {
+        let mut storage = Storage::open_in_memory().expect("内存库");
+        let (session, ids) = seed(&mut storage, "原会话", &["一", "二"]);
+        let outcome = storage
+            .branch_conversation(session, ids[0].clone(), Some("  另一个走向  "))
+            .expect("分叉");
+        assert_eq!(outcome.title, "另一个走向");
+        assert_eq!(outcome.units, 1);
+    }
+
+    /// 消息不属于这条会话：报错，不猜一个位置切下去。
+    #[test]
+    fn a_message_from_another_conversation_is_refused() {
+        let mut storage = Storage::open_in_memory().expect("内存库");
+        let (session, _) = seed(&mut storage, "甲", &["一"]);
+        let (other, other_ids) = seed(&mut storage, "乙", &["一"]);
+        assert_ne!(session, other);
+        assert!(storage
+            .branch_conversation(session, other_ids[0].clone(), None)
+            .is_err());
     }
 }

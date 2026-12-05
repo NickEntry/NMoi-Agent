@@ -273,6 +273,15 @@ internal object NmoiFfi {
      * 空查询由 storage 直接回空——**不是"全部"**：搜索框里一个字都没输时给一屏结果，
      * 与列表没有区别，用户会以为搜索没生效。
      */
+    /**
+     * 从某条消息分叉（D512）。返回 `{session,title,copied}`。
+     *
+     * 复制的是"这条消息（含）之前的单元"——一个单元是一轮，从中间切会让那一轮的工具结果
+     * 与正文分家。
+     */
+    suspend fun branchConversation(handle: Long, spec: JSONObject): Result<JSONObject> =
+        call("branch_conversation") { NativeBridge.branchConversationJson(handle, spec.toString()) }
+
     suspend fun storageSearch(handle: Long, spec: JSONObject): Result<JSONObject> =
         call("storage_search") { NativeBridge.storageSearchJson(handle, spec.toString()) }
 

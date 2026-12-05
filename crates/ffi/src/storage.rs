@@ -410,6 +410,42 @@ pub extern "C" fn nmoi_storage_interrupts_json(handle: u64, session: *const c_ch
     })
 }
 
+/// 从某条消息分叉（D512）：把这条消息（含）之前的单元复制到一条新会话。
+///
+/// 入参 `{"session":"…","message":"<消息 id>","title":"可选"}`；
+/// 出参 `{"session":"<新会话 id>","title":"…","copied":N}`。
+///
+/// 切点按**单元**算（一个单元是一轮），从中间切开会让那一轮的工具结果与正文分家。
+#[no_mangle]
+pub extern "C" fn nmoi_storage_branch_json(handle: u64, spec: *const c_char) -> *mut c_char {
+    run_json(|| {
+        let text = read_str(spec, "spec")?;
+        let root: Value = serde_json::from_str(text)
+            .map_err(|error| FfiError::new("bad_argument", format!("spec 不是 JSON：{error}")))?;
+        let session = parse_session(
+            root.get("session")
+                .and_then(Value::as_str)
+                .ok_or_else(|| FfiError::new("bad_argument", "缺 `session`：从哪条会话分叉"))?,
+        )?;
+        let message = parse_message(
+            root.get("message")
+                .and_then(Value::as_str)
+                .ok_or_else(|| FfiError::new("bad_argument", "缺 `message`：切在哪一条消息上"))?,
+        )?;
+        let title = root.get("title").and_then(Value::as_str);
+        let outcome = with_storage(handle, |storage| {
+            storage
+                .branch_conversation(session, message, title)
+                .map_err(storage_error)
+        })?;
+        Ok(json!({
+            "session": outcome.session.to_string(),
+            "title": outcome.title,
+            "copied": outcome.units,
+        }))
+    })
+}
+
 /// 列表里默认给几条。搜索结果是"翻一翻"的东西，50 条足够；
 /// 真要多，界面那一层自己加"再搜 200 条"。
 const DEFAULT_SEARCH_LIMIT: usize = 50;

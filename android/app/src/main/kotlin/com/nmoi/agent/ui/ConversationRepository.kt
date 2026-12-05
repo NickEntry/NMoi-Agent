@@ -6,6 +6,13 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+/** 分叉出来的那一条（D512）：新会话 id、标题、复制过去的单元数。 */
+internal data class ConversationBranch(
+    val sessionId: String,
+    val title: String,
+    val copied: Int,
+)
+
 /** 一条搜索命中（D510）。`snippet` 已经在 storage 那一边切好、折过空白，这里原样显示。 */
 internal data class SearchHit(
     val session: String,
@@ -172,6 +179,32 @@ internal object ConversationRepository {
      *
      * 移动之后两个列表都要重读（源里消失、目标里出现），调用方负责刷新。
      */
+    /**
+     * 从某条消息分叉（D512）：把这条消息（含）之前的单元复制到一条新会话。
+     *
+     * 返回新会话 id、它的标题（界面马上要拿它开一页）与复制过去的单元数。
+     * 切点按**单元**算——一个单元是一轮，从中间切会让那一轮的工具结果与正文分家。
+     */
+    suspend fun branch(
+        databasePath: String,
+        sessionId: String,
+        messageId: String,
+        title: String? = null,
+    ): Result<ConversationBranch> =
+        withStorageHandle(databasePath) { handle ->
+            val spec = JSONObject().put("session", sessionId).put("message", messageId)
+            if (!title.isNullOrBlank()) spec.put("title", title.trim())
+            NmoiFfi.branchConversation(handle, spec).mapCatching { envelope ->
+                val id = envelope.optString("session", "")
+                if (id.isEmpty()) error("原生层没给新会话 id")
+                ConversationBranch(
+                    sessionId = id,
+                    title = envelope.optString("title", ""),
+                    copied = envelope.optInt("copied", 0),
+                )
+            }
+        }
+
     /**
      * 会话搜索（D510）：在**当前版本的正文**里找，返回带上下文的一段。
      *

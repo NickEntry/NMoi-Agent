@@ -724,7 +724,7 @@ private fun DrawerPanel(
             }
         }
 
-        // —— 提示行（点搜索/助手头像这类"还没接"的地方，原因写在这里）——
+        // —— 提示行（助手头像这类"还没接"的地方，原因写在这里）——
         val currentHint = hint ?: notice
         if (currentHint != null) {
             Text(
