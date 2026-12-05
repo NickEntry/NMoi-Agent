@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -471,11 +472,45 @@ private fun DrawerPanel(
     notice: String? = null,
 ) {
     var searchAll by remember { mutableStateOf(false) }
+    // 一次搜多少条。**这是上限不是目标**：再多就不该在一屏里翻，而该收窄关键词。
+    // 与 FFI 那边（最多 200）对齐，取 50 是因为抽屉一屏最多也就看十几条。
+    val searchLimit = 50
+    // 会话搜索（D510）：输入 → 防抖 → 问 storage → 结果。`searched` 是"这一轮搜过了"，
+    // 没有它的话"0 条"会在输入的一瞬间就闪出来（那时还没搜）。
+    var query by remember { mutableStateOf("") }
+    var hits by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    var searched by remember { mutableStateOf(false) }
+    val assistantScope = remember(rows) { rows.map { it.id }.toSet() }
     // 长按某一行弹出的"移动到其他助手"（D174）。存这一行本身，不存索引——
     // 沙盒页面刷新之后索引会指到别的会话上去。
     var moveTarget by remember { mutableStateOf<ConversationRow?>(null) }
     /** 长按弹出的动作菜单（0.15d）：重命名 / 置顶 / 移动 / 删除。 */
     var actionTarget by remember { mutableStateOf<ConversationRow?>(null) }
+
+    // 搜索（D510）：每次改词都取消上一轮、等 250 ms 再问库。
+    // 每敲一个字就开一次库（`quick_check` + 读盘）在输入法快的时候会排队。
+    LaunchedEffect(query, searchAll) {
+        val needle = query.trim()
+        if (needle.isEmpty()) {
+            hits = emptyList()
+            searched = false
+            searching = false
+            return@LaunchedEffect
+        }
+        searching = true
+        kotlinx.coroutines.delay(250)
+        hits = ConversationRepository.search(databasePath, needle, searchLimit).getOrElse { failure ->
+            onHint("搜索失败：${failure.message}")
+            emptyList()
+        }
+        searched = true
+        searching = false
+    }
+    // 当前助手那一档只留这个助手名下的会话：命中是**全库**回来的，
+    // 两态的区别就在这里，而不是再查一次库。
+    val scopedHits = if (searchAll) hits else hits.filter { it.session in assistantScope }
+    val outsideCount = hits.size - scopedHits.size
     var renameTarget by remember { mutableStateOf<ConversationRow?>(null) }
     var deleteTarget by remember { mutableStateOf<ConversationRow?>(null) }
 
@@ -562,104 +597,127 @@ private fun DrawerPanel(
                 }
             }
 
-            // —— 搜索：两态，在框上向右滑切换 ——
+            // —— 搜索：真搜（D510）。两态还在：当前助手 / 全部会话（框上向右滑切换）。
             SearchPill(
+                query = query,
+                onQuery = { query = it },
                 searchAll = searchAll,
-                onSwitchToAll = { searchAll = true },
-                onHint = { onHint("搜索待接：storage 还没有 search 动词（P4 / P10）") },
+                onSwitchToAll = { searchAll = !searchAll },
             )
         }
 
-        // —— 会话列表（新对话在最上面）——
-        LazyColumn(modifier = Modifier.weight(1f)) {
-            if (rows.isEmpty()) {
-                item {
-                    Text(
-                        text = "还没有会话",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
-            }
-
-            items(ordered) { row ->
-                // 当前行按 **id** 高亮，不按标题：两个会话重名是常事。
-                val current = currentId != null && row.id == currentId
-                Surface(
-                    color = if (current) {
-                        MaterialTheme.colorScheme.secondaryContainer
+        // —— 搜索结果（有词时）或者会话列表 ——
+        if (query.trim().isNotEmpty()) {
+            SearchHitList(
+                // 权重要在这一层给：`weight` 只在 Column/Row 的作用域里有效，
+                // 而 `SearchHitList` 自己不是那个作用域。
+                modifier = Modifier.weight(1f),
+                hits = scopedHits,
+                total = hits.size,
+                outsideCount = outsideCount,
+                searching = searching,
+                searched = searched,
+                query = query.trim(),
+                onOpen = { hit ->
+                    val row = rows.firstOrNull { it.id == hit.session }
+                    if (row != null) {
+                        onOpenConversation(row)
                     } else {
-                        Color.Transparent
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 1.dp)
-                        // 点 = 打开；长按 = 这一条会话的更多动作。
-                        // 多选时点 = 勾选，长按不再弹菜单（同一条手势不能有两种意思）。
-                        .combinedClickable(
-                            onClick = {
-                                if (selecting) {
-                                    selectedIds = ConversationSelection.toggle(selectedIds, row.id)
-                                } else {
-                                    onOpenConversation(row)
-                                }
-                            },
-                            onLongClick = { if (!selecting) actionTarget = row },
-                        ),
-                ) {
-                    Row(
+                        onHint("这条在别的助手里：把搜索框向右滑，切到「搜索全部会话」")
+                    }
+                },
+            )
+        } else {
+            LazyColumn(modifier = Modifier.weight(1f)) {
+                if (rows.isEmpty()) {
+                    item {
+                        Text(
+                            text = "还没有会话",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+
+                items(ordered) { row ->
+                    // 当前行按 **id** 高亮，不按标题：两个会话重名是常事。
+                    val current = currentId != null && row.id == currentId
+                    Surface(
+                        color = if (current) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            Color.Transparent
+                        },
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(horizontal = 10.dp, vertical = 1.dp)
+                            // 点 = 打开；长按 = 这一条会话的更多动作。
+                            // 多选时点 = 勾选，长按不再弹菜单（同一条手势不能有两种意思）。
+                            .combinedClickable(
+                                onClick = {
+                                    if (selecting) {
+                                        selectedIds = ConversationSelection.toggle(selectedIds, row.id)
+                                    } else {
+                                        onOpenConversation(row)
+                                    }
+                                },
+                                onLongClick = { if (!selecting) actionTarget = row },
+                            ),
                     ) {
-                        if (selecting) {
-                            SelectBox(checked = row.id in selectedIds)
-                            Spacer(Modifier.width(10.dp))
-                        }
-                        // 置顶的那几条用主色 + 加粗（用户 2026-11-09）：光靠"排在最前面"
-                        // 分不出"置顶"和"刚更新过"，而这两个原因都会把它顶到上面。
-                        val isPinnedRow = row.id in pinnedIds
-                        Text(
-                            text = row.title,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = if (isPinnedRow) FontWeight.Bold else null,
-                            color = when {
-                                current -> MaterialTheme.colorScheme.onSecondaryContainer
-                                isPinnedRow -> MaterialTheme.colorScheme.primary
-                                else -> MaterialTheme.colorScheme.onSurface
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        // 正在跑：先于「草稿」显示——它是"这一行此刻在动"，比"有半句话"更该先看见。
-                        if (row.id in runningIds) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (selecting) {
+                                SelectBox(checked = row.id in selectedIds)
+                                Spacer(Modifier.width(10.dp))
+                            }
+                            // 置顶的那几条用主色 + 加粗（用户 2026-11-09）：光靠"排在最前面"
+                            // 分不出"置顶"和"刚更新过"，而这两个原因都会把它顶到上面。
+                            val isPinnedRow = row.id in pinnedIds
                             Text(
-                                text = "生成中",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (current) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.tertiary
+                                text = row.title,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (isPinnedRow) FontWeight.Bold else null,
+                                color = when {
+                                    current -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    isPinnedRow -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurface
                                 },
-                                modifier = Modifier.padding(start = 8.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
-                        }
-                        // 草稿标记（0.15b）：这一行里还留着没发出去的字。
-                        if (drafts[row.id]?.isNotBlank() == true) {
-                            Text(
-                                text = "草稿",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (current) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                                modifier = Modifier.padding(start = 8.dp),
-                            )
+                            // 正在跑：先于「草稿」显示——它是"这一行此刻在动"，比"有半句话"更该先看见。
+                            if (row.id in runningIds) {
+                                Text(
+                                    text = "生成中",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (current) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.tertiary
+                                    },
+                                    modifier = Modifier.padding(start = 8.dp),
+                                )
+                            }
+                            // 草稿标记（0.15b）：这一行里还留着没发出去的字。
+                            if (drafts[row.id]?.isNotBlank() == true) {
+                                Text(
+                                    text = "草稿",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (current) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    modifier = Modifier.padding(start = 8.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -944,14 +1002,19 @@ private fun DrawerPanel(
 
 
 /**
- * 搜索框：两态（搜索当前助手 / 搜索全部会话）。
+ * 搜索框（D510）：真的能输入。
  *
- * - 左图标跟着状态换：当前助手 = 细长尾巴的搜索（`SearchAssistant`），全部会话 = 数据库（`Database`），
- *   两个都是自绘的（D139）。
- * - 在框上**向右滑**切到"全部会话"；左滑切回来。点框本身给出"搜索还没接"的原因。
+ * 两态还在（搜索当前助手 / 搜索全部会话）：左图标跟着状态换、**在框上向右滑**切换。
+ * 以前这一颗只给一句"搜索还没接"——那时候 storage 真没有 search 动词（P4/P10 的尾巴），
+ * 现在有了，就该让它能打字。
  */
 @Composable
-private fun SearchPill(searchAll: Boolean, onSwitchToAll: () -> Unit, onHint: () -> Unit) {
+private fun SearchPill(
+    query: String,
+    onQuery: (String) -> Unit,
+    searchAll: Boolean,
+    onSwitchToAll: () -> Unit,
+) {
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -973,8 +1036,7 @@ private fun SearchPill(searchAll: Boolean, onSwitchToAll: () -> Unit, onHint: ()
                         }
                     },
                 )
-            }
-            .clickable { onHint() },
+            },
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -986,13 +1048,108 @@ private fun SearchPill(searchAll: Boolean, onSwitchToAll: () -> Unit, onHint: ()
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
             )
+            Box(modifier = Modifier.padding(start = 10.dp).weight(1f)) {
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQuery,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 14.sp,
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (query.isEmpty()) {
+                    Text(
+                        text = if (searchAll) "搜索全部会话" else "搜索当前助手",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (query.isNotEmpty()) {
+                Icon(
+                    imageVector = ActionIcons.Close,
+                    contentDescription = "清空搜索",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp).clickable { onQuery("") },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 搜索结果（D510）：一行一条命中，正文里那一段带上下文。
+ *
+ * 四种样子都要有话说：正在搜 / 没有命中 / 只有别的助手命中 / 有结果。空白一片是最糟的那种
+ * ——用户不知道是"没有"还是"还没搜"。
+ */
+@Composable
+private fun SearchHitList(
+    modifier: Modifier = Modifier,
+    hits: List<SearchHit>,
+    total: Int,
+    outsideCount: Int,
+    searching: Boolean,
+    searched: Boolean,
+    query: String,
+    onOpen: (SearchHit) -> Unit,
+) {
+    LazyColumn(modifier = modifier) {
+        item {
             Text(
-                text = if (searchAll) "搜索全部会话" else "搜索当前助手",
-                style = MaterialTheme.typography.bodyMedium,
+                text = when {
+                    searching -> "搜索中…"
+                    !searched -> ""
+                    hits.isEmpty() && outsideCount > 0 -> "这个助手里没有命中（另有 $outsideCount 条在别的助手）"
+                    hits.isEmpty() -> "没有匹配的消息"
+                    else -> "$query · ${hits.size} 条"
+                },
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 10.dp).weight(1f),
-                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
+        }
+        items(hits) { hit ->
+            Surface(
+                color = Color.Transparent,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 1.dp)
+                    .clickable { onOpen(hit) },
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)) {
+                    Text(
+                        text = hit.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = hit.snippet,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+            }
+        }
+        if (total > hits.size) {
+            item {
+                Text(
+                    text = "还有 ${total - hits.size} 条不显示：收窄一下关键词更快",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+            }
         }
     }
 }

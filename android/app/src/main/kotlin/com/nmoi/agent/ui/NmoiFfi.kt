@@ -267,6 +267,15 @@ internal object NmoiFfi {
      * **在 IO 线程上**：HTTP/SSE 是一次真实往返，STDIO 要起一个进程（可能要几秒）。
      * 界面点「测试连接」时就按“正在连”显示，不要在主线程等。
      */
+    /**
+     * 会话搜索（D510）：`spec = {"query":"…","limit":50}`。
+     *
+     * 空查询由 storage 直接回空——**不是"全部"**：搜索框里一个字都没输时给一屏结果，
+     * 与列表没有区别，用户会以为搜索没生效。
+     */
+    suspend fun storageSearch(handle: Long, spec: JSONObject): Result<JSONObject> =
+        call("storage_search") { NativeBridge.storageSearchJson(handle, spec.toString()) }
+
     suspend fun mcpProbe(spec: JSONObject): Result<JSONObject> =
         call("mcp_probe") { NativeBridge.mcpProbeJson(spec.toString()) }
 

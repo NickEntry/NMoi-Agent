@@ -6,6 +6,44 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+/** 一条搜索命中（D510）。`snippet` 已经在 storage 那一边切好、折过空白，这里原样显示。 */
+internal data class SearchHit(
+    val session: String,
+    val title: String,
+    val message: String,
+    val seq: Long,
+    val role: String,
+    val snippet: String,
+    val at: Long,
+)
+
+/**
+ * 解析 `hits` 数组。缺字段的行跳过、不猜——一条搜不到的会话 id 落到界面上，
+ * 点下去只会打开一屏空白。
+ */
+internal fun parseSearchHits(array: JSONArray?): List<SearchHit> {
+    if (array == null) return emptyList()
+    val out = mutableListOf<SearchHit>()
+    for (index in 0 until array.length()) {
+        val row = array.optJSONObject(index) ?: continue
+        val session = row.optString("session", "")
+        val message = row.optString("message", "")
+        if (session.isEmpty() || message.isEmpty()) continue
+        out.add(
+            SearchHit(
+                session = session,
+                title = row.optString("title", ""),
+                message = message,
+                seq = row.optLong("seq", 0L),
+                role = row.optString("role", ""),
+                snippet = row.optString("snippet", ""),
+                at = row.optLong("at", 0L),
+            ),
+        )
+    }
+    return out
+}
+
 /** 这一屏的数据到底是从哪来的——界面上要直说，不能让人以为"有数据 = 通了"。 */
 internal enum class RowSource { Native, Placeholder }
 
@@ -134,6 +172,24 @@ internal object ConversationRepository {
      *
      * 移动之后两个列表都要重读（源里消失、目标里出现），调用方负责刷新。
      */
+    /**
+     * 会话搜索（D510）：在**当前版本的正文**里找，返回带上下文的一段。
+     *
+     * `limit` 是上限不是目标（FFI 那边最多 200）。空查询回空表——不是"全部"。
+     */
+    suspend fun search(
+        databasePath: String,
+        query: String,
+        limit: Int = 50,
+    ): Result<List<SearchHit>> {
+        val needle = query.trim()
+        if (needle.isEmpty()) return Result.success(emptyList())
+        return withStorageHandle(databasePath) { handle ->
+            NmoiFfi.storageSearch(handle, JSONObject().put("query", needle).put("limit", limit))
+                .mapCatching { envelope -> parseSearchHits(envelope.optJSONArray("hits")) }
+        }
+    }
+
     /** 改会话标题（0.15d）。 */
     suspend fun rename(databasePath: String, sessionId: String, title: String): Result<Unit> =
         withStorageHandle(databasePath) { handle ->

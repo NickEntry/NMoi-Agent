@@ -410,6 +410,60 @@ pub extern "C" fn nmoi_storage_interrupts_json(handle: u64, session: *const c_ch
     })
 }
 
+/// 列表里默认给几条。搜索结果是"翻一翻"的东西，50 条足够；
+/// 真要多，界面那一层自己加"再搜 200 条"。
+const DEFAULT_SEARCH_LIMIT: usize = 50;
+/// 一次最多给几条。**这是上限不是目标**：再多就不该在一屏里翻，而该收窄关键词。
+const MAX_SEARCH_LIMIT: usize = 200;
+
+/// 会话搜索（D510）。
+///
+/// 入参 `{"query":"…","limit":50}`；`limit` 缺省 50、超过 200 按 200 算。
+/// 出参 `{"query","count","hits":[{session,title,message,seq,role,snippet,at}]}`。
+///
+/// 空 `query` 返回 `count=0`（不是全部）：搜索框里一个字都没输时给一屏结果，
+/// 与列表没有区别，用户会以为搜索没生效。
+#[no_mangle]
+pub extern "C" fn nmoi_storage_search_json(handle: u64, spec: *const c_char) -> *mut c_char {
+    run_json(|| {
+        let text = read_str(spec, "spec")?;
+        let root: Value = serde_json::from_str(text)
+            .map_err(|error| FfiError::new("bad_argument", format!("spec 不是 JSON：{error}")))?;
+        let query = root
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let limit = root
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_SEARCH_LIMIT as u64)
+            .clamp(1, MAX_SEARCH_LIMIT as u64) as usize;
+        let hits = with_storage(handle, |storage| {
+            storage
+                .search_messages(&query, limit)
+                .map_err(storage_error)
+        })?;
+        Ok(json!({
+            "query": query,
+            "count": hits.len(),
+            "hits": hits
+                .iter()
+                .map(|hit| json!({
+                    "session": hit.session.to_string(),
+                    "title": hit.title,
+                    "message": hit.message.to_string(),
+                    "seq": hit.seq,
+                    "role": hit.role,
+                    "snippet": hit.snippet,
+                    "at": hit.at,
+                }))
+                .collect::<Vec<_>>(),
+        }))
+    })
+}
+
 /// 删一个会话（0.15d）。出参：`{deleted: bool}`。
 ///
 /// `deleted=false` 不算失败：两个入口（长按菜单、多选删除）同时点到同一条是真会发生的。

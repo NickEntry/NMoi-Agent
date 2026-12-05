@@ -290,6 +290,13 @@ internal object NativeBridge {
     external fun setConversationWorkspaceJson(handle: Long, session: String, workspace: String): String
 
     /**
+     * 会话搜索（D510）：`{"query":"…","limit":50}` → `{query,count,hits:[{session,title,message,seq,role,snippet,at}]}`。
+     *
+     * 空 `query` 回 `count=0`，不是"全部"。
+     */
+    external fun storageSearchJson(handle: Long, spec: String): String
+
+    /**
      * 这个会话欠着什么（D323）：`{"summaries":N,"incomplete":["<消息 id>",…]}`。
      *
      * 两样都**不进上下文**——界面拿它画标记，模型一个字看不到。

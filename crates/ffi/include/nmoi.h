@@ -151,6 +151,15 @@ char *nmoi_storage_move_conversation_json(uint64_t handle,
                                           const char *assistant);
 
 /* 某个助手底下有几个会话（D174）：删助手之前那道闸靠它。返回 {"assistant","count"}。 */
+/**
+ * 会话搜索（D510）：在当前版本的正文里找。
+ *
+ * 入参 `{"query":"…","limit":50}`（缺省 50，最多 200）；出参
+ * `{"query","count","hits":[{"session","title","message","seq","role","snippet","at"}]}`。
+ * 空 `query` 回 `count=0`——不是"全部"。
+ */
+char *nmoi_storage_search_json(uint64_t handle, const char *spec);
+
 char *nmoi_storage_count_conversations_of_json(uint64_t handle, const char *assistant);
 
 /*

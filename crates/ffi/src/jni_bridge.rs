@@ -162,6 +162,31 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_closeStorageJson<'loc
     to_jstring(&mut env, text)
 }
 
+/// `NativeBridge.storageSearchJson(handle, spec)`：会话搜索（D510）。
+///
+/// `spec` 是 `{"query":"…","limit":50}`；返回值与 C ABI 那条同一份形状
+/// （`{query,count,hits:[…]}`）。这一层只做转发。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_storageSearchJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match c_string(spec, "spec") {
+            Ok(c_spec) => take_json(crate::storage::nmoi_storage_search_json(
+                handle as u64,
+                c_spec.as_ptr(),
+            )),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
 /// `Native.listConversationsJson(handle, limit, offset, assistant)`：UI 第一屏的数据源（P6.2 / D61）。
 ///
 /// `assistant`（D174）**必填**：列表永远属于某一个助手。C 那一层留了"传 NULL = 不过滤"
