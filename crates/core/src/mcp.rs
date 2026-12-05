@@ -23,8 +23,8 @@
 //! - `notifications/initialized` 发出去就不管结果：有的实现根本不处理它。
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -144,6 +144,9 @@ enum Link<'a> {
     Stdio {
         child: Child,
         out: BufReader<ChildStdout>,
+        /// 子进程的 stderr。**只在出错时读**：正常路径不碰它——一边读一边写的人
+        /// 迟早会在"对面往 stderr 打日志、把管道写满"的时候卡死。
+        err: Option<ChildStderr>,
     },
 }
 
@@ -305,12 +308,17 @@ impl<'a> McpClient<'a> {
                 }
             }
             McpTransport::Stdio => {
-                let (child, out) = match &mut self.link {
-                    Link::Stdio { child, out } => (child, out),
+                // 借用先结束（`self.link` 只借一次），失败再回头读 stderr。
+                let round = match &mut self.link {
+                    Link::Stdio { child, out, .. } => {
+                        write_line(child, &message).and_then(|_| read_stdio_until(out, id))
+                    }
                     _ => return Err(McpError::Offline("STDIO 的子进程没了".into())),
                 };
-                write_line(child, &message)?;
-                read_stdio_until(out, id)?
+                match round {
+                    Ok(value) => value,
+                    Err(error) => return Err(self.with_stdio_stderr(error)),
+                }
             }
         };
         if let Some(error) = response.get("error") {
@@ -343,6 +351,31 @@ impl<'a> McpClient<'a> {
                 _ => Err(McpError::Offline("STDIO 的子进程没了".into())),
             },
         }
+    }
+
+    /// 子进程这一趟失败时，把它 stderr 上那几行接进错误里。
+    ///
+    /// 为什么是"失败时才读"：正常跑着的 server 会一直往 stderr 写日志，边读边写的人
+    /// 迟早会在管道写满时卡死。失败之后先杀掉子进程，管道随之关闭，这时候读到结尾是安全的。
+    ///
+    /// 读到的内容**原样带上**（只截长度）：`cannot find module 'x'` 这种话，
+    /// 比我这边能编的任何解释都准。
+    fn with_stdio_stderr(&mut self, error: McpError) -> McpError {
+        let Link::Stdio { child, err, .. } = &mut self.link else {
+            return error;
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        let Some(mut pipe) = err.take() else {
+            return error;
+        };
+        let mut text = String::new();
+        let _ = pipe.take(4096).read_to_string(&mut text);
+        let text = text.trim();
+        if text.is_empty() {
+            return error;
+        }
+        McpError::Server(format!("{error}（对面 stderr：{text}）"))
     }
 
     fn http_round(&mut self, message: &Value, id: u64) -> Result<Value, McpError> {
@@ -397,7 +430,9 @@ impl<'a> McpClient<'a> {
         cmd.args(&program[1..]);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            // stderr 不丢：server 起不来时（`cannot find module` 这类）那句话**就在这儿**，
+            // 丢掉的后果是界面只能说"server 关掉了 stdout"——一句什么也说明不了的话。
+            .stderr(Stdio::piped());
         if let Some(cwd) = server.cwd.as_deref().filter(|text| !text.is_empty()) {
             cmd.current_dir(cwd);
         }
@@ -414,9 +449,11 @@ impl<'a> McpClient<'a> {
             .stdout
             .take()
             .ok_or_else(|| McpError::Offline("拿不到 stdout".into()))?;
+        let err = child.stderr.take();
         Ok(Link::Stdio {
             child,
             out: BufReader::new(out),
+            err,
         })
     }
 
@@ -889,6 +926,26 @@ mod tests {
         assert!(
             error.to_string().contains("protocolVersion"),
             "要报在协议那一层：{error}"
+        );
+    }
+
+    /// 起不来的 server：它 stderr 上那句才是真正的原因。
+    ///
+    /// 判据不是"报错了"，而是**那句话在**——丢掉 stderr 的版本只会说
+    /// "server 关掉了 stdout"，用户拿那句话猜不出任何东西。
+    #[test]
+    fn a_crashed_stdio_server_shows_its_stderr() {
+        let mut config = server(McpTransport::Stdio);
+        config.command = "sh".into();
+        config.args = vec![
+            "-c".into(),
+            "echo \"cannot find module 'x'\" >&2; exit 1".into(),
+        ];
+        let fake = Scripted::new(Vec::new());
+        let error = McpClient::connect(&config, &fake).expect_err("要报错");
+        assert!(
+            error.to_string().contains("cannot find module"),
+            "要把 stderr 带出来：{error}"
         );
     }
 
