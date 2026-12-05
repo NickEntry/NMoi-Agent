@@ -248,6 +248,23 @@ FFI/JNI 一条（JNI 99 → 100）、抽屉里的搜索框变成真的能打字�
 
 ---
 
+## 2.15 这一轮做完的（D511，2026-12-05）
+
+**文件预览的三颗按钮**（第二个"待接"变真）：`FileIntents`（FileProvider + ACTION_VIEW /
+ACTION_SEND / ACTION_CREATE_DOCUMENT）+ manifest 里那个 provider + `res/xml/file_paths.xml`。
+导出走 SAF，不要存储权限。
+
+验证：`android-check` 47545482833、`ci` 47545482832（APK 22,247,526 / `abd20e49`，JNI 100）。
+**未实测**：真机上三条动作各自能不能成（V235）——FileProvider 配错的表现是"空文件"，很安静。
+
+---
+
+### 顺手记一笔（下一轮清）
+
+`ui/ConversationDrawer.kt` 第 727 行那句注释还写着"点搜索/助手头像这类'还没接'的地方"——
+搜索已经接了，这句话只在说助手头像。改注释会触发一轮 android-check（`.kt` 变动），
+所以留到下一批动这一行时一起改，别为一句注释打一次包。
+
 ## 3. 真机判据（这一轮攒下来的，按优先级）
 
 全部在 `notes/verification-sheet.md`，编号都在。**这些没走，就等于没验过。**

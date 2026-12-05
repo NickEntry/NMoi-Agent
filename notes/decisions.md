@@ -8492,3 +8492,38 @@ D508 把 stderr 接上了，但还留着一条更坏的：**STDIO 的读没有�
   `.so` 里 JNI **100** 个。
 - 中途红过一次：正文不在 `messages` 表上（见上）。
 - **未实测**：真机上搜中文 / 搜英文 / 输入法连打时的防抖手感 / 点一条命中跳进那个会话（V234）。
+
+## D511 文件预览的三颗按钮接上 Intent（2026-12-05）
+
+`FilePreviewParts` 里那三颗（打开方式 / 分享 / 导出）从 D392 起就摆着，点了只回一句
+"「$label」还没接：要等 Android 的 Intent 那一层（下一批）"。这一批把那一层接上了。
+
+### 落点
+
+- `ui/Files/FileIntents.kt`：`uriOf` / `open` / `share` / `exportIntent` / `copyTo` / `mimeOf`。
+  三条动作各写一遍的话，"打不开"与"分享失败"的提示会分叉，用户看到三种说法。
+- `AndroidManifest.xml` + `res/xml/file_paths.xml`：`FileProvider`，authority
+  `${applicationId}.files`（与 `FileIntents.authority` 是同一串），
+  `files-path` / `cache-path` 都给到 `.`。
+- `BinaryPage` 多收一个 `file: File`（`row.path` 是相对工作区的），
+  三颗改成真的；导出走 `ActivityResultContracts.StartActivityForResult` +
+  `ACTION_CREATE_DOCUMENT`。
+
+### 三处判断
+
+1. **`content://` 而不是 `file://`**：Android 7 起后者直接抛 `FileUriExposedException`；
+   而且必须显式 `FLAG_GRANT_READ_URI_PERMISSION`，不然对面打开是**空文件**——那最像"文件坏了"。
+2. **导出走 SAF，不往 `/sdcard` 写**：直接写要 `MANAGE_EXTERNAL_STORAGE`，而那一项是给
+   "文件权限"用的，不该为了导出一个文件去要它。SAF 不要任何权限。
+3. **`file_paths.xml` 给到 `files-path path="."`**：这些路径全在 App 私有目录里，
+   分享是用户自己按的；收窄成几段的话，下一处新目录（比如以后新增的附件目录）会在分享时报
+   `Failed to find configured root`，而那句话看不出是配置问题。
+
+### 验证
+
+- `android-check` **47545482833** 绿（Kotlin 编译 + 单测；`verify` 这一轮没触发——没动 Rust）；
+- `ci` **47545482832** 绿，APK **22,247,526** 字节 / `abd20e492a7bf14148f96b206790a39a`（前 32），
+  六样齐、词表未变、`.so` 里 JNI **100**；新增的 `res/xml/file_paths.xml` 与 provider 在这个包里。
+- **未实测**：真机上点"打开方式"弹出系统选择器、分享到某个 App 能打开、
+  导出到下载目录之后文件字节一致（V235）。FileProvider 配错的表现很安静（空文件），
+  这一条必须真机走。
