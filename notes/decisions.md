@@ -8292,3 +8292,58 @@ JNI 97 → **99**（`mcpProbeJson` / `mcpCallJson`）；C ABI 同名两条进 `n
 - 工具级开关（进编辑页的「工具」页签）；
 - `OAuth` 那一路（现在只有自定义请求头，`Bearer` 手填）；
 - Linux 端 STDIO 的 shell 那一格（配置本来就是平台无关的，缺的是界面上多一档）。
+
+## D506 MCP 第三步：工具进对话（2026-12-04 晚）
+
+D505 留下的那一半。做完之后界面上的两颗开关都真的有效果了——
+服务器那一颗决定"这一台带不带"，工具那一颗落在 `tools_off` 里决定"这一条声明不声明"。
+
+### 链路
+
+```
+McpRepository.turnJson()  →  turn_run 的 `mcp` 数组（服务器 spec + tools[]）
+  → cu.ffi registry_with_mcp(root)  →  ToolRegistry::register_mcp
+  → ToolRegistry::specs_for / specs_excluding  →  请求里的 tools 字段
+  → 模型调 mcp__<id>__<tool>  →  McpToolAdapter::invoke  →  McpClient
+```
+
+### 五处取舍
+
+1. **接进注册表，而不是在一轮开始时连接**。清单来自界面 probe 回来的那一份，
+   `turn_run` 只接不连。这样"声明出去了、其实连不上"根本不可能发生（它连没连上，
+   界面 probe 那一刻就已经知道了）；代价是清单是上一次的，服务器后来加的工具要再探一次。
+2. **适配器每次 `invoke` 起一次会话，用完 `close()`**。`Tool` 是 `Send + Sync`、
+   活在一轮的注册表里，不该抱着 reader 与子进程——那是 `pty` 踩过的坑。
+3. **`specs_excluding` 对 MCP 工具跳过能力位过滤**。门在服务器那一级（`gate::plan_tools`
+   的设计就是这样写的）。再拿 `Capability::Network` 拦一道的话，HTTP 那条会因为
+   "网络开关"整体消失——而那个开关管的是 `System-Shell` 这类本机能力，用户不会想到它管 MCP。
+   能力位仍然给（`Network` / `NativeShell`），但只作标注：界面能说清"这一条要联网"。
+4. **`regenerate` 也走同一份注册**。两处各拼一遍的话，"重试那一轮少了 MCP 工具"
+   这种差异会一直藏着。抽成 `registry_with_mcp(root)`。
+5. **`turn_run` 把配置只解一次**（`root`），流式、MCP、词表三处共用。
+   以前为了一个布尔解一遍、为词表再解一遍。
+
+### 界面
+
+- 聊天页「工具」面板 MCP 那一组：每台一行 + **开关**（`McpRepository.setEnabled`）；
+- 编辑页「工具」那一段：每条一个**开关**（`ToolingRepository.setToolOff("mcp__<id>__<工具>")`），
+  标题写「关掉的不声明给模型」；
+- `McpToolRow` 多存一份 `schema`（对面报的 `inputSchema` 原文）——只给名字与描述，
+  模型只能瞎猜参数名。
+
+### 验证（commit `4165574`）
+
+- `verify` **47417295938** 绿：core **1011**（+3）、ffi **94**（+2）、storage 90；
+  clippy 1.75（阻塞）/ stable / rustfmt / leak / msrv 全过；
+- `android-check` **47417295964** 绿；
+- `ci` **47417295994** 绿，APK **22,193,102** 字节 / `e131e537d0c34d720f8a98394c0fc249`（前 32），
+  六样齐、词表未变、`.so` 里 99 个 JNI 符号。
+- 中途红过两次：`parse_registrations` 没人用（clippy `dead_code`）；`turnJson` 在
+  `getOrElse` 的内联 lambda 里 `continue`（K1 的实验特性）。
+- **未实测**：真机上"模型真的调用一个 MCP 工具"这一条整链路（V232）。
+
+### 还没做
+
+- `OAuth` 那一路（现在只有自定义请求头，`Bearer` 手填）；
+- Linux 端 STDIO 的 shell 那一格（配置本来就平台无关，缺的是界面上多一档）；
+- 探到新工具要用户自己再点一次「测试连接」（没有后台定时探活）。

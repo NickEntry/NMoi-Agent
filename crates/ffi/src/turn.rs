@@ -1401,9 +1401,11 @@ fn turn_json(turn: &SessionTurn, presets: &Value) -> Value {
 
 /// 这一轮的工具表：内置那些 + 请求里带的 MCP（D506）。
 ///
-/// 抽成函数是因为 `turn_run` 与 `regenerate` 都要用，而"先内置、再 MCP"这个顺序
-/// 有含义：`register_mcp` 会覆盖同名条目，MCP 在前的话，一个名字叫 `read_file` 的
-/// 远端工具会悄悄顶掉本地的那个读文件工具。
+/// 抽成函数是因为 `turn_run` 与 `regenerate` 都要用：两处各拼一遍的话，
+/// "重试那一轮少了 MCP 工具"这种差异会一直藏着，直到有人发现重试和首发不一样。
+///
+/// MCP 的名字都带 `mcp__` 前缀，撞不上任何本地工具；会互相顶掉的只有"同一个 id 的两台
+/// 服务器"，那由界面保证唯一（标识那一格会挡）。
 fn registry_with_mcp(root: &Value) -> Result<ToolRegistry, FfiError> {
     let mut registry = ToolRegistry::workspace_defaults();
     registry.register_mcp(&crate::mcp::registrations_of(root)?);
