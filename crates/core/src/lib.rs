@@ -52,6 +52,7 @@ pub mod roles;
 pub mod router;
 pub mod runtime;
 pub mod scanner;
+pub mod search;
 pub mod session;
 pub mod settings;
 pub mod settle;

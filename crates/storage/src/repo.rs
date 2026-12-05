@@ -18,6 +18,7 @@ use nmoi_core::edit::EditOutcome;
 use nmoi_core::edit::{apply_edit, BlockSelector, EditRequest};
 use nmoi_core::ids::{ArchiveRef, MessageId, SessionId, UnitId};
 use nmoi_core::message::{AtomicUnit, ContentForm, Message, Role, UnitError, UnitKind};
+use nmoi_core::search::MessageHit;
 use nmoi_core::source::SourceTag;
 
 use crate::Storage;
@@ -1718,6 +1719,73 @@ impl Storage {
         Ok(out)
     }
 
+    /// 会话搜索（D510）：在**当前版本的正文**里找，返回命中那一条的上下文一段。
+    ///
+    /// 三件事故意这么定：
+    ///
+    /// 1. **只搜 `messages.content`**，不搜版本历史、不搜思考、不搜工具参数。
+    ///    用户搜的是"我记得我说过那句话"——那说的是屏幕上那一份（铁律①）。
+    ///    搜历史版本会让同一条消息出现好几次，而界面上只有一条。
+    /// 2. **空查询返回空**，不是"全部"：搜索框里一个字都没输时给一屏结果，
+    ///    与"列表"没有区别，用户会以为搜索没生效。
+    /// 3. **`LIKE` + 转义**，与 `search_archive` 同一套：中文没有大小写问题，
+    ///    英文只有 ASCII 部分大小写不敏感（SQLite 的 `LIKE` 就是这样）。
+    ///    上 FTS5 是另一件事，等"搜得慢"真的发生再说。
+    pub fn search_messages(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<MessageHit>, StorageError> {
+        let needle = query.trim();
+        if needle.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let pattern = format!("%{}%", escape_like(needle));
+        let mut stmt = self.conn.prepare(
+            "SELECT m.conv_id, c.title, m.id, m.seq, m.role, m.content, m.created_at
+             FROM messages m JOIN conversations c ON c.id = m.conv_id
+             WHERE m.content LIKE ?1 ESCAPE '\\'
+             ORDER BY m.created_at DESC, m.seq DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![pattern, limit as i64], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, i64>(6)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (session, title, id, seq, role, content, at) = row?;
+            let session = session.parse::<SessionId>().map_err(|error| {
+                StorageError::Inconsistent(format!("会话 id 不合法（{session}）：{error}"))
+            })?;
+            let message = id.parse::<MessageId>().map_err(|error| {
+                StorageError::Inconsistent(format!("消息 id 不合法（{id}）：{error}"))
+            })?;
+            out.push(MessageHit {
+                session,
+                title,
+                message,
+                seq,
+                role,
+                snippet: nmoi_core::search::snippet_around(
+                    &content,
+                    needle,
+                    nmoi_core::search::SNIPPET_BEFORE,
+                    nmoi_core::search::SNIPPET_AFTER,
+                ),
+                at,
+            });
+        }
+        Ok(out)
+    }
+
     pub fn archive_stat(&self) -> Result<ArchiveStat, StorageError> {
         let (entries, total): (i64, i64) = self.conn.query_row(
             "SELECT COUNT(*), COALESCE(SUM(tokens), 0) FROM archive",
@@ -3172,5 +3240,98 @@ mod preview_tests {
             seqs.windows(2).all(|pair| pair[0] < pair[1]),
             "必须是严格递增：跳转靠它定位，相等或倒序会让两行指到同一个地方"
         );
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+    use nmoi_core::clock::LogicalClock;
+    use nmoi_core::source::SourceTag;
+
+    fn seed(storage: &mut Storage, title: &str, lines: &[&str]) -> SessionId {
+        let session = storage
+            .create_conversation(title, "dev", "default")
+            .expect("建会话");
+        for (index, text) in lines.iter().enumerate() {
+            let seq = index as u64 + 1;
+            let message = Message::text(
+                MessageId::new(session, seq),
+                Role::User,
+                SourceTag::History,
+                (*text).to_string(),
+                3,
+                1_700_000_000_000 + seq as i64,
+                LogicalClock::new(seq),
+            );
+            storage
+                .append_unit(session, &AtomicUnit::turn(message).unwrap())
+                .expect("写单元");
+        }
+        session
+    }
+
+    #[test]
+    fn finds_the_message_and_carries_its_conversation() {
+        let mut storage = Storage::open_in_memory().expect("内存库");
+        let session = seed(
+            &mut storage,
+            "聊天记录",
+            &["前面都是铺垫", "我想要的是会话搜索这个功能", "后面还有一句"],
+        );
+
+        let hits = storage.search_messages("会话搜索", 20).expect("搜");
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].session, session);
+        assert_eq!(hits[0].title, "聊天记录");
+        assert_eq!(hits[0].seq, 2);
+        assert!(
+            hits[0].snippet.contains("会话搜索"),
+            "{:?}",
+            hits[0].snippet
+        );
+    }
+
+    /// 空查询是空，不是"全部"：搜索框里一个字都没输时给一屏结果，与列表没有区别。
+    #[test]
+    fn an_empty_query_returns_nothing() {
+        let mut storage = Storage::open_in_memory().expect("内存库");
+        seed(&mut storage, "t", &["有一句话"]);
+        assert!(storage.search_messages("", 20).expect("搜").is_empty());
+        assert!(storage.search_messages("   ", 20).expect("搜").is_empty());
+    }
+
+    /// `%` 与 `_` 是 SQL 的通配符：用户输进搜索框的是**字面量**，不能变成"匹配一切"。
+    #[test]
+    fn wildcards_are_literal() {
+        let mut storage = Storage::open_in_memory().expect("内存库");
+        seed(&mut storage, "t", &["百分之百不是通配符", "a_b 也不是"]);
+        assert!(storage.search_messages("%", 20).expect("搜").is_empty());
+        // `_` 在 SQL 里是"任意一个字符"：不转义的话这一句会命中**每一条**消息。
+        // 转义之后它只命中真的写了 `_` 的那一条（`a_b`）。
+        let hits = storage.search_messages("_", 20).expect("搜");
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(storage.search_messages("a_b", 20).expect("搜").len(), 1);
+    }
+
+    #[test]
+    fn limit_is_respected_and_newest_first() {
+        let mut storage = Storage::open_in_memory().expect("内存库");
+        seed(&mut storage, "t", &["关键词 一", "关键词 二", "关键词 三"]);
+        let hits = storage.search_messages("关键词", 2).expect("搜");
+        assert_eq!(hits.len(), 2);
+        assert!(hits[0].at >= hits[1].at, "按时间倒序：新的在上面");
+    }
+
+    /// 两条会话里都有同一句话：结果要能分开说清各自是哪一条会话。
+    #[test]
+    fn hits_carry_their_own_conversation() {
+        let mut storage = Storage::open_in_memory().expect("内存库");
+        let first = seed(&mut storage, "第一个", &["同一句话在这里"]);
+        let second = seed(&mut storage, "第二个", &["同一句话也在这里"]);
+        let hits = storage.search_messages("同一句话", 20).expect("搜");
+        assert_eq!(hits.len(), 2);
+        let sessions: Vec<SessionId> = hits.iter().map(|hit| hit.session).collect();
+        assert!(sessions.contains(&first) && sessions.contains(&second));
     }
 }
