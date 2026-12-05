@@ -47,6 +47,20 @@
              主 Activity 自己不带 LAUNCHER，否则桌面上会出现两个图标（D114）。
              exported 必须是 true：alias 是导出的，它指向的 Activity 若不导出，
              部分系统会直接抛 SecurityException——表现就是"点开就退"。 -->
+        <!-- 分享 / 打开方式 / 导出的 URI 通道（D511）。
+             用 FileProvider 而不是 `file://`：Android 7 起后者直接抛
+             `FileUriExposedException`。authority 与 `FileIntents.authority` 是同一串，
+             改一边就要改另一边（差一个字母的表现是"打开时是空文件"）。 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- 终端前台服务（D400）：有命令在跑时把进程钉住，通知栏那颗就是它的凭据。 -->
         <service
             android:name=".ui.Terminal.TerminalService"

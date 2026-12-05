@@ -20,11 +20,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -33,6 +40,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nmoi.agent.ui.MarkdownBody
+import java.io.File
+import kotlinx.coroutines.launch
 
 /**
  * 源码页（D392）：**行号一列、文本一列**，两栏分开。
@@ -178,10 +187,33 @@ internal fun MarkdownPage(text: FileText, modifier: Modifier = Modifier) {
 @Composable
 internal fun BinaryPage(
     row: FileRow,
+    /** 绝对路径那一份（`row.path` 是相对工作区的）。三颗按钮都要它。 */
+    file: File,
     stat: FileStat?,
     onHint: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // 导出走 SAF：用户选完落点，系统把那份文档的 URI 交回来，这里再往里写。
+    var pendingExport by remember { mutableStateOf<File?>(null) }
+    val exporter = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val target = result.data?.data
+        val source = pendingExport
+        pendingExport = null
+        if (!FileIntents.picked(result.resultCode) || target == null || source == null) {
+            onHint("没有导出（你取消了）")
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            FileIntents.copyTo(context, source, target).fold(
+                onSuccess = { bytes -> onHint("已导出 ${source.name}（$bytes 字节）") },
+                onFailure = { onHint("导出失败：${it.message}") },
+            )
+        }
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -230,22 +262,37 @@ internal fun BinaryPage(
         )
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (label in listOf("打开方式", "分享", "导出")) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .androidxClickable { onHint("「$label」还没接：要等 Android 的 Intent 那一层（下一批）") }
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            FileActionChip("打开方式") {
+                FileIntents.open(context, file).onFailure { onHint(it.message ?: "打不开这个文件") }
+            }
+            FileActionChip("分享") {
+                FileIntents.share(context, file).onFailure { onHint(it.message ?: "分享失败") }
+            }
+            FileActionChip("导出") {
+                pendingExport = file
+                exporter.launch(FileIntents.exportIntent(file))
             }
         }
+    }
+}
+
+/**
+ * 文件动作那一排的胶囊（D511）。三颗同一形状：它们都是"拿出去用"，没有主次。
+ */
+@Composable
+private fun FileActionChip(label: String, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier
+            .androidxClickable(onClick)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

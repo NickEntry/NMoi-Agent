@@ -163,7 +163,12 @@ internal fun FilePreviewScreen(
                     loading -> LoadingPage()
                     kind == FileKind.Image -> ImagePage(file = File(root, row.path))
                     kind == FileKind.Binary ->
-                        BinaryPage(row = row, stat = stat, onHint = { hint = it })
+                        BinaryPage(
+                            row = row,
+                            file = File(root, row.path),
+                            stat = stat,
+                            onHint = { hint = it },
+                        )
                     page == null -> UnreadablePage(reason = reason ?: "读不出来")
                     kind == FileKind.Html && tab == FileTab.Render ->
                         HtmlPage(file = File(root, row.path))
