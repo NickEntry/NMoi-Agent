@@ -8409,3 +8409,38 @@ Android 宿主上没有 `node` / `python`，STDIO 走系统 shell 只能跑 PATH
 - `verify` **47503815080** 绿：core **1012**（+1）、ffi 94、storage 90；clippy 1.75 / stable 全过。
   中途红过一次：`Read::take` 消耗自持，`pipe` 不用 `mut`（clippy `unused_mut`）。
 - **未实测**：真机上 STDIO server 崩掉时界面那一行是不是把那句话显示全了（并进 V233 第 7 条）。
+
+## D509 STDIO 读超时：一个卡住的 server 不该挂住整轮（2026-12-05）
+
+D508 把 stderr 接上了，但还留着一条更坏的：**STDIO 的读没有上限**。
+`BufReader::read_line` 一直等，server 不回话就等到天荒地老——在工具循环里表现为
+"这一轮没反应"，而界面上什么都不显示（连"失败"都没有）。
+
+### 改法
+
+- **换一条线程读 stdout**，每读到一行就经 `mpsc` 送过来；本线程只管 `recv_timeout`。
+  线程随 stdout 关闭退出，也随接收端被丢掉退出（`send` 失败就 break），不需要额外收尾。
+- `McpServer.timeout`（默认 [`DEFAULT_TIMEOUT`] = 120 s，`tools/call` 可能是慢操作）。
+  FFI 收可选的 `timeout_ms`；`0` = 默认，短于 [`MIN_TIMEOUT`]（100 ms）抬到下限——
+  一次正常的 HTTP 往返在慢网下也要几百毫秒，给 10 ms 的话每次 probe 都会"超时"。
+- 超时归到 `Offline` 那一档（`等对面回话超时（N ms）`）：它不是"对面说这次调用失败"，
+  而是"没等到对面说话"，两者的处理不一样。
+- **超时之后仍会带 stderr**（D508 那条路径）：卡住的 server 往往在 stderr 上留着原因。
+
+### 一个坑（这一轮真踩到）
+
+`with_stdio_stderr` 里直接读到 EOF **会等满**：被 `kill` 的是 shell 本身，
+它派生的孙进程（`sh -c 'sleep 5'` 里的 `sleep`）还握着管道的写端。
+所以那一步也封顶 500 ms——拿得到就带上，拿不到就不带：诊断信息不该比故障本身更贵。
+第一版没封顶，CI 上那条测试 **真的等满 5 秒**（`真的等满了：5.004342482s`）才失败。
+
+### 验证
+
+- 新单测两条：`a_silent_stdio_server_times_out_instead_of_hanging`（300 ms 超时 +
+  `sh -c 'sleep 5'`，判据是"错误里写着超时"**且**"真的没等满 5 秒"）、
+  `timeout_ms_zero_means_default_and_tiny_values_are_raised`；
+- FFI `timeout_ms_reaches_the_server`（给了 5000 → 5 s；没给 → 默认）；
+- `verify` **47506352869** 绿：core **1014**（+2）、ffi **95**（+1）、storage 90；
+  clippy 1.75 / stable / rustfmt / leak / msrv 全过；
+- `ci` **47506352842** 绿，APK **22,216,898** 字节 / `0e0b8d938db85f8c62b7e4e584259327`（前 32）。
+- **未实测**：真机上把一个 STDIO server 弄成"起来但永不回话"，看界面那一行多久变成超时（V233 第 8 条）。

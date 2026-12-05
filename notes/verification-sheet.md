@@ -812,4 +812,6 @@
      6. `cwd` 填错档：系统 shell 填 `mcp/` → 按「测试连接」直接说"要写绝对路径"，
         不是一句 spawn 失败；容器填 `/workspace` → 说"要写相对 /workspace 的路径"；
      7. STDIO 填一个会崩的命令（`sh` + `-c` + `echo "boom" >&2; exit 1`）→ 测试连接那一行
-        **带着 `boom`**（对面 stderr 原话），不是只有"server 关掉了 stdout"。
+        **带着 `boom`**（对面 stderr 原话），不是只有"server 关掉了 stdout"；
+     8. STDIO 填一个"起来但不回话"的命令（`sh` + `-c` + `sleep 300`）→ 测试连接大约两分钟内
+        变成「等对面回话超时（120000 ms）」，**不是永远转圈**；那一行变红、按钮回到可点。
