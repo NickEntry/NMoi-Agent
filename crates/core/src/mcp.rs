@@ -366,7 +366,7 @@ impl<'a> McpClient<'a> {
         };
         let _ = child.kill();
         let _ = child.wait();
-        let Some(mut pipe) = err.take() else {
+        let Some(pipe) = err.take() else {
             return error;
         };
         let mut text = String::new();
