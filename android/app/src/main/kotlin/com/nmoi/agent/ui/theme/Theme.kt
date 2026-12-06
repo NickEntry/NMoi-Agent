@@ -114,7 +114,7 @@ internal fun schemeFor(dark: Boolean, accent: Accent): ColorScheme {
  * 而那一项现在是真的能选了——两者叠在一起，用户选的颜色会不生效。
  */
 @Composable
-fun NMoiTheme(
+internal fun NMoiTheme(
     dark: Boolean = true,
     accent: Accent = Accent.Default,
     content: @Composable () -> Unit,
