@@ -76,6 +76,11 @@ internal object CompressRunner {
         composed?.let { text ->
             config.put("system", PromptVars.fill(text, PromptVars.values(context, ModelRole.Compress)))
         }
+        // 提示词覆盖（D514）：界面上改过「压缩脚手架」就带上；没改过不发这个字段，
+        // core 那边回落到登记表里的默认正文（空白覆盖在 core 里也会被挡掉）。
+        PromptStore.savedBody(databasePath, PromptStore.COMPRESS_DRAFT)?.let { body ->
+            config.put("scaffold", body)
+        }
         NmoiFfi.compressRun(config)
     }
 }

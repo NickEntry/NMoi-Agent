@@ -39,6 +39,13 @@ internal enum class SettingsScope(val wire: String) {
     Preset("preset"),
 
     /**
+     * 提示词覆盖（D514）：key = 提示词 id（例如 `compress.draft`），值是 `{"body":"…"}`。
+     *
+     * 放库里而不是 prefs：改过的那段决定摘要怎么写，跟着库导出/恢复才说得通。
+     */
+    Prompt("prompt"),
+
+    /**
      * 模型收藏（0.15x）：key = `<供应商 id>/<模型 id>`，值是 `{}`。
      * "收藏"只有在或不在，时间由 `settings` 行自己记着——不为它多存一份没人读的字段。
      */
@@ -279,6 +286,13 @@ internal object NmoiFfi {
      * 复制的是"这条消息（含）之前的单元"——一个单元是一轮，从中间切会让那一轮的工具结果
      * 与正文分家。
      */
+    /**
+     * 提示词清单（D514）：真的存在的那几条 + 还只是计划的那几条。
+     *
+     * 不需要 storage 句柄（它读的是编译进包里的登记表）。
+     */
+    suspend fun prompts(): Result<JSONObject> = call("prompts") { NativeBridge.promptsJson() }
+
     suspend fun branchConversation(handle: Long, spec: JSONObject): Result<JSONObject> =
         call("branch_conversation") { NativeBridge.branchConversationJson(handle, spec.toString()) }
 

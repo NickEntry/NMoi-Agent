@@ -290,6 +290,13 @@ internal object NativeBridge {
     external fun setConversationWorkspaceJson(handle: Long, session: String, workspace: String): String
 
     /**
+     * 提示词清单（D514）：`{slots:[{id,label,body,variables}],planned:[id…]}`。
+     *
+     * 编辑页的默认正文也从这儿取——那段字只能有一份（core 那份）。
+     */
+    external fun promptsJson(): String
+
+    /**
      * 从某条消息分叉（D512）：`{"session":"…","message":"…","title":"可选"}` →
      * `{session:"<新会话 id>",title:"…",copied:N}`。
      *

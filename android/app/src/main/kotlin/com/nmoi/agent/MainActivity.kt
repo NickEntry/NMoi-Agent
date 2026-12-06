@@ -199,6 +199,9 @@ private sealed interface Route {
     /** 单个助手的编辑页（D176）：名字 / 子 AGENT / 删除。**整页**，不是弹窗。 */
     data class AssistantEdit(val id: String) : Route
 
+    /** 一条提示词的编辑页（D514）：按 id 打开（`compress.draft` 这一类）。 */
+    data class PromptEdit(val id: String) : Route
+
     /** 一条消息的手动块编辑器（D177）：正文 / 思考 / 工具参数。 */
     data class MessageEdit(val sessionId: String, val messageId: String) : Route
 
@@ -800,8 +803,16 @@ class MainActivity : ComponentActivity() {
                             onBack = { backStack = backStack.dropLast(1) },
                         )
 
-                        Route.Prompts -> PromptsScreen(
+                        is Route.PromptEdit -> PromptEditScreen(
+                            promptId = route.id,
+                            databasePath = databasePath,
                             onBack = { backStack = backStack.dropLast(1) },
+                        )
+
+                        Route.Prompts -> PromptsScreen(
+                            databasePath = databasePath,
+                            onBack = { backStack = backStack.dropLast(1) },
+                            onOpen = { id -> backStack = backStack + Route.PromptEdit(id) },
                         )
 
                         Route.Preset -> PresetScreen(

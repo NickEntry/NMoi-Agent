@@ -152,6 +152,15 @@ char *nmoi_storage_move_conversation_json(uint64_t handle,
 
 /* 某个助手底下有几个会话（D174）：删助手之前那道闸靠它。返回 {"assistant","count"}。 */
 /**
+ * 提示词清单（D514）。
+ *
+ * 出参 `{"slots":[{"id","label","body","variables":[…]}],"planned":[…]}`
+ * —— `slots` 是真的存在、改了会生效的那些；`planned` 是界面上列着但代码里还没有的。
+ * 编辑页的默认正文也从这儿取：那段字只能有一份。
+ */
+char *nmoi_prompts_json(void);
+
+/**
  * 从某条消息分叉（D512）：把这条消息（含）之前的单元复制到一条新会话。
  *
  * 入参 `{"session":"…","message":"<消息 id>","title":"可选"}`；出参

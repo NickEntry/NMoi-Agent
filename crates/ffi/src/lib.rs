@@ -40,6 +40,8 @@ mod json;
 /// MCP 的两条入口（D505）：连上列工具 / 调一个工具。C ABI 与 JNI 共用同一份实现。
 pub mod mcp;
 pub mod preset;
+/// 提示词登记表（D514）：界面上的编辑页从这儿取默认正文。
+pub mod prompts;
 mod proxy;
 /// 持久 PTY（D477）：终端那一页的底座。**只在 unix 上有**（见 `nmoi_core::pty`）。
 #[cfg(unix)]

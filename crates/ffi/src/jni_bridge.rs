@@ -162,6 +162,16 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_closeStorageJson<'loc
     to_jstring(&mut env, text)
 }
 
+/// `NativeBridge.promptsJson()`：提示词清单（D514）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_promptsJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+) -> jstring {
+    let text = guarded(|| take_json(crate::prompts::nmoi_prompts_json()));
+    to_jstring(&mut env, text)
+}
+
 /// `NativeBridge.branchConversationJson(handle, spec)`：从某条消息分叉（D512）。
 ///
 /// `spec` 是 `{"session":"…","message":"…","title":"可选"}`；返回值与 C ABI 那条同一份形状
