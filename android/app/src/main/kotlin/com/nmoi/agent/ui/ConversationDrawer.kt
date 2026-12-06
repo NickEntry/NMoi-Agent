@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
@@ -422,9 +423,6 @@ internal fun ConversationDrawer(
     }
 }
 
-/** 用户名字：装饰性字段，编辑是下一层的事。 */
-private const val USER_NAME = "我"
-
 /** 问候语按系统时间选，**文案一字不改**（用户 2026-10-24 指定）。 */
 private fun greeting(): String = when (LocalTime.now().hour) {
     in 5..10 -> "早上好🤡"
@@ -513,6 +511,8 @@ private fun DrawerPanel(
     val outsideCount = hits.size - scopedHits.size
     var renameTarget by remember { mutableStateOf<ConversationRow?>(null) }
     var deleteTarget by remember { mutableStateOf<ConversationRow?>(null) }
+    /** 「我」那一层（D515）：改名字、换头像。 */
+    var profileOpen by remember { mutableStateOf(false) }
 
     /**
      * 多选（0.15d）：从长按菜单进来，勾中的 id 自己存。
@@ -579,14 +579,18 @@ private fun DrawerPanel(
                 modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                DrawerAvatar(label = "我", size = 40.dp, mine = true)
+                // 「我」那一层（D515）：点圆标或点名字都进。从前这里只弹一句"待接"，
+                // 而那颗圆标一直是首字占位——现在两样都是真的。
+                Box(modifier = Modifier.clickable { profileOpen = true }) {
+                    UserAvatar(size = 40.dp)
+                }
                 Column(modifier = Modifier.padding(start = 12.dp).weight(1f)) {
                     Text(
-                        text = USER_NAME,
+                        text = UserProfile.name(LocalContext.current),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
-                        modifier = Modifier.clickable { onHint("编辑用户名字/头像待接：要头像存储与编辑对话框（D140）") },
+                        modifier = Modifier.clickable { profileOpen = true },
                     )
                     Text(
                         text = greeting(),
@@ -780,8 +784,8 @@ private fun DrawerPanel(
                             // 删除都在那儿，与列表里那颗铅笔打开的是同一屏。
                             modifier = Modifier.clickable { onEditAssistant(activeAssistant) },
                         ) {
-                            DrawerAvatar(
-                                label = activeAssistant.name.take(1).ifBlank { "助" },
+                            InitialDisc(
+                                letter = activeAssistant.name.take(1).ifBlank { "助" },
                                 size = 30.dp,
                                 mine = false,
                             )
@@ -905,6 +909,18 @@ private fun DrawerPanel(
                 onConfirm = { title ->
                     renameTarget = null
                     onRename(target, title)
+                },
+            )
+        }
+
+        // 「我」那一层（D515）：名字 + 头像。保存之后回一句"换成了什么"，
+        // 而不是静默关掉——用户要判断的是"这一下到底动没动"。
+        if (profileOpen) {
+            UserProfileSheet(
+                onDismiss = { profileOpen = false },
+                onSaved = { message ->
+                    profileOpen = false
+                    onHint(message)
                 },
             )
         }
@@ -1154,37 +1170,6 @@ private fun SearchHitList(
     }
 }
 
-/**
- * 头像占位：首字母/首字圆标。
- *
- * 真头像要等 D140 那套存储（内容哈希去重 + 引用计数）落地；现在用圆标是**诚实的占位**，
- * 它明确地不是一张脸，也不会假装自己是谁。
- */
-@Composable
-private fun DrawerAvatar(label: String, size: Dp, mine: Boolean) {
-    Surface(
-        shape = CircleShape,
-        color = if (mine) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        },
-        modifier = Modifier.size(size),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (mine) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-            )
-        }
-    }
-}
 /** 改名那一层：一个输入框，空标题不许提交。 */
 @Composable
 private fun RenameConversationSheet(
@@ -1278,7 +1263,7 @@ private fun ConfirmSheet(
 
 /** 居中的小卡片（抽屉里这几层共用）。 */
 @Composable
-private fun OverlayCardBox(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+internal fun OverlayCardBox(onDismiss: () -> Unit, content: @Composable () -> Unit) {
     // 与 `SheetFrame` 同一个理由（D413 / D416）：就地铺一层的话宽度跟着父布局走，
     // 从侧边栏里长出来的确认卡会被卡在侧边栏那么宽。`Dialog` 以窗口为基准。
     // 遮罩同样交给窗口的 dim（D420）：自己再画一层会跟系统的叠起来，
@@ -1296,7 +1281,7 @@ private fun OverlayCardBox(onDismiss: () -> Unit, content: @Composable () -> Uni
 
 /** 小卡片里的胶囊按钮（与供应商页那颗同一形制）。 */
 @Composable
-private fun DialogPill(
+internal fun DialogPill(
     label: String,
     primary: Boolean = false,
     danger: Boolean = false,

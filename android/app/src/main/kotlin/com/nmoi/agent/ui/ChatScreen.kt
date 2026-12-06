@@ -1208,6 +1208,7 @@ internal fun ChatScreen(
                 includeThinkingTools = includeThinkingTools,
                 includeDetails = includeDetails,
                 stampOf = { millis -> stampOf(context, millis) ?: "—" },
+                userName = UserProfile.name(context),
             )
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = "text/markdown"
@@ -3085,6 +3086,7 @@ private fun buildShareMarkdown(
     includeThinkingTools: Boolean,
     includeDetails: Boolean,
     stampOf: (Long) -> String,
+    userName: String,
 ): String {
     val byId = picked.associateBy { it.id }
     val unitOf = mutableMapOf<String, ChatUnit>()
@@ -3093,7 +3095,7 @@ private fun buildShareMarkdown(
     return buildString {
         picked.forEach { message ->
             append("### ")
-            append(if (message.isUser) USER_NAME else ASSISTANT_NAME)
+            append(if (message.isUser) userName else ASSISTANT_NAME)
             append(" · ")
             append(stampOf(message.createdAt))
             append("\n\n")
@@ -4346,8 +4348,6 @@ private data class PendingSend(
     val fileCount: Int = 0,
 )
 
-private const val USER_NAME = "我"
-
 /** 单张图片的上限（D208）：与存储层 `MAX_ATTACHMENT_BYTES` 同一个数，界面先挡一次。 */
 private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
@@ -4394,39 +4394,6 @@ internal fun stampOf(context: Context, epochMillis: Long): String? =
 private fun putClipboard(context: Context, label: String, text: String) {
     val manager = context.getSystemService(ClipboardManager::class.java) ?: return
     manager.setPrimaryClip(ClipData.newPlainText(label, text))
-}
-
-/**
- * 首字母圆标。
- *
- * 先不引图片：`Assistant` 已经有实体（D174，助手页能改名），但还没有头像字节——
- * 头像存储那一条（D140）没接。所以这里用首字母圆标，它是"诚实的占位"：
- * 明确地不是一张脸，也不会假装自己是谁。
- */
-@Composable
-private fun InitialAvatar(letter: String, size: Dp, mine: Boolean) {
-    Surface(
-        shape = CircleShape,
-        color = if (mine) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        },
-        modifier = Modifier.size(size),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = letter,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (mine) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-            )
-        }
-    }
 }
 
 /** 用户那一条：右对齐的头像/名字/时间 + 气泡 + 动作行。 */
@@ -4725,7 +4692,7 @@ private fun UserMessage(
         ) {
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = USER_NAME,
+                    text = UserProfile.name(context),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -4741,7 +4708,7 @@ private fun UserMessage(
                 }
             }
             Spacer(Modifier.width(8.dp))
-            InitialAvatar(letter = USER_NAME, size = 32.dp, mine = true)
+            UserAvatar(size = 32.dp)
         }
 
         Row(
@@ -4974,7 +4941,7 @@ private fun AssistantHeader(createdAt: Long) {
     val context = LocalContext.current
     val stamp = stampOf(context, createdAt)
     Row(verticalAlignment = Alignment.Top) {
-        InitialAvatar(letter = "助", size = 32.dp, mine = false)
+        InitialDisc(letter = "助", size = 32.dp, mine = false)
         Spacer(Modifier.width(10.dp))
         Column {
             Text(
