@@ -8757,6 +8757,12 @@ PNG 可能有透明，转 JPEG 会变黑底，圆标里立刻多出一圈黑边�
 - 本机：`AccentTest` 14 条——六档 × 深浅两套的主色 / 容器色对比度都 ≥ 4.5、
   默认那四个字面值没变、深色档比浅色档亮、换明度不漂色相、混色与对比度的端点、
   认不出的 id 回默认。六个源码对账脚本全绿。
-- **Kotlin 只在 CI 编**：编译与单测看 `android-check` 的 `kotlin` job。
+- **Kotlin 只在 CI 编**（D498）：第一轮红了一次——`NMoiTheme` 还是 `public`，
+  而它新收了一个 `internal` 的 `Accent` 参数（`Function 'public' exposes its 'internal'
+  parameter type`）。改成 `internal` 之后 `android-check` **47671187659** 绿
+  （编译 + 14 条单测），`ci` **47671187933** 绿，APK **22,319,350** 字节 /
+  sha256 前 32 `3926ac7bc14fcf956d01b6cdaceee0f8`（commit `194a33d`）。
+  这也顺带证明 `ColorScheme.copy(...)` 在 material3 1.3.0 上编得过、不会遇到
+  "新旧两个重载谁都要"的歧义。
 - **未实测**（`verification-sheet.md` V240）：真机上换色、深浅两套各看一眼、
   重启后还在、默认档看起来和从前一模一样。
