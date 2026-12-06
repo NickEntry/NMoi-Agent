@@ -35,7 +35,7 @@ package com.nmoi.agent.ui
 internal enum class SettingsGroup(val title: String, val keywords: String) {
     Defaults("默认模型&提示词", "默认 模型 提示词 压缩 上下文 窗口 水位线 档位 预设 视觉"),
     Providers("供应商", "供应商 密钥 端点 模型 中转 拉模型"),
-    Appearance("外观", "外观 图标 主题 深色 浅色"),
+    Appearance("外观", "外观 图标 主题 主题色 主色 强调色 配色 深色 浅色"),
     App("应用设置", "应用设置 生成 上下文 图片 界面 刷新 档位 阈值"),
     Assistants("助手", "助手 子AGENT 模型 提示词 默认"),
     Lorebook("世界书", "世界书 册 条目 关键词 注入 导入 导出 常驻"),

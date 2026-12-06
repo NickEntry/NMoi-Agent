@@ -313,6 +313,9 @@ class MainActivity : ComponentActivity() {
             }
             // 主题必须在第一帧之前定：跟随系统时要读当下的系统配置（用户切系统主题会触发重组）。
             var themeMode by remember { mutableStateOf(ThemeStore.load(context)) }
+            // 主题色（D516）：与模式同一层。换一次要整棵树重新取色，所以它是组合状态，
+            // 不是"哪一页自己去读偏好"——各页自己读的话，换完只有当前那一页变色。
+            var accent by remember { mutableStateOf(ThemeStore.accent(context)) }
             val dark = ThemeStore.isDark(themeMode)
             // 主题运行中切换时，系统栏图标要跟着改（浅底配深图标）。
             // 代理配置要在第一次发请求之前推给原生层：重启后不推，请求就是直连的。
@@ -351,7 +354,7 @@ class MainActivity : ComponentActivity() {
                 // 抽屉宽 300dp 上下，屏幕普遍 390dp 宽 → 覆盖过半，按抽屉底色算。
                 drawerCoverage = if (drawerVisible) 1f else 0f,
             )
-            NMoiTheme(dark = dark) {
+            NMoiTheme(dark = dark, accent = accent) {
                 // 库没通过校验那一屏（D452）：整窗盖住，不能点外面关掉。
                 // 摆在最外层，所以不管底下是哪一页、加载到什么程度，它都在最上面。
                 if (StorageGate.phase == StorageGate.Phase.Blocked) {
@@ -1029,6 +1032,13 @@ class MainActivity : ComponentActivity() {
                                 choice = iconChoice,
                                 warning = iconWarning,
                                 themeMode = themeMode,
+                                darkTheme = dark,
+                                accent = accent,
+                                onAccentPick = { picked ->
+                                    ThemeStore.saveAccent(context, picked)
+                                    accent = picked
+                                    NLog.i("Appearance", "主题色改成 ${picked.label}")
+                                },
                                 onThemePick = { mode ->
                                     ThemeStore.save(context, mode)
                                     themeMode = mode

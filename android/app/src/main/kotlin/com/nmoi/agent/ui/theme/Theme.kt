@@ -1,5 +1,6 @@
 package com.nmoi.agent.ui.theme
 
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -72,12 +73,51 @@ private val LightColors = lightColorScheme(
 )
 
 /**
- * 主题入口。[dark] 由 `ThemeStore.resolve` 算出（跟随系统 / 强制深 / 强制浅）。
+ * 真的在用的那套色：[dark] 决定底色，[accent] 决定主色。
  *
- * 还没有 `dynamicColor`：动态取色（Material You）会让"自定义主题"那一行彻底没意义，
- * 等自定义主题真做了再谈要不要叠一层。
+ * # 默认那一档必须一个字都不变
+ *
+ * `Accent.Default` 直接返回上面那两套原样——不是"用同样的值重算一遍"。
+ * 重算一遍的话，`secondary` / `tertiary` 这些没在自定义里列出来的角色会从
+ * Material 的默认色阶掉到主色上，而界面里 `secondaryContainer`（当前会话那一行）、
+ * `tertiary`（"生成中"那几个字）都在用它们：默认主题会**悄悄变色**，没人要求过。
+ *
+ * # 自定义那一档：主色、容器色、以及跟着主色走的强调色
+ *
+ * 换主色而把 `secondary` 留在原来的紫上，反而更像没换干净——所以自定义档把
+ * 次要/第三色一起指过去。中性色（背景、卡片、气泡、正文）一律不动，理由见 [Accent]。
+ */
+internal fun schemeFor(dark: Boolean, accent: Accent): ColorScheme {
+    val base = if (dark) DarkColors else LightColors
+    if (accent == Accent.Default) return base
+    val roles = accent.roles(dark)
+    return base.copy(
+        primary = Color(roles.primary),
+        onPrimary = Color(roles.onPrimary),
+        primaryContainer = Color(roles.container),
+        onPrimaryContainer = Color(roles.onContainer),
+        inversePrimary = Color(roles.primary),
+        secondary = Color(roles.primary),
+        onSecondary = Color(roles.onPrimary),
+        secondaryContainer = Color(roles.container),
+        onSecondaryContainer = Color(roles.onContainer),
+        tertiary = Color(roles.primary),
+        onTertiary = Color(roles.onPrimary),
+    )
+}
+
+/**
+ * 主题入口。[dark] 由 `ThemeStore.isDark` 算出（跟随系统 / 强制深 / 强制浅），
+ * [accent] 是外观页选的那一档。
+ *
+ * 还没有 `dynamicColor`：动态取色（Material You）会把"主题色"这一项整个盖掉，
+ * 而那一项现在是真的能选了——两者叠在一起，用户选的颜色会不生效。
  */
 @Composable
-fun NMoiTheme(dark: Boolean = true, content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (dark) DarkColors else LightColors, content = content)
+fun NMoiTheme(
+    dark: Boolean = true,
+    accent: Accent = Accent.Default,
+    content: @Composable () -> Unit,
+) {
+    MaterialTheme(colorScheme = schemeFor(dark, accent), content = content)
 }

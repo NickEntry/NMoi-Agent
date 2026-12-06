@@ -26,6 +26,7 @@ internal enum class ThemeMode(val id: String, val label: String) {
 internal object ThemeStore {
     private const val PREFS = "app_theme"
     private const val KEY_MODE = "mode"
+    private const val KEY_ACCENT = "accent"
 
     fun load(context: Context): ThemeMode {
         val id = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -36,6 +37,19 @@ internal object ThemeStore {
     fun save(context: Context, mode: ThemeMode) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString(KEY_MODE, mode.id).apply()
+    }
+
+    /**
+     * 主题色（D516）。默认档 = 现在这一套，认不出的 id 也当默认——
+     * 一份老版本的偏好文件不该让整个界面退回 Material 的紫。
+     */
+    fun accent(context: Context): Accent = Accent.of(
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ACCENT, null),
+    )
+
+    fun saveAccent(context: Context, accent: Accent) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_ACCENT, accent.id).apply()
     }
 
     /**

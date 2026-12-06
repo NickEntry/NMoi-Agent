@@ -12,9 +12,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -26,6 +29,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import com.nmoi.agent.ui.theme.Accent
 import com.nmoi.agent.ui.theme.ThemeMode
 
 /**
@@ -40,8 +44,12 @@ internal fun AppearanceScreen(
     choice: IconChoice,
     warning: String?,
     themeMode: ThemeMode,
+    /** 当前是不是深色：主题色块按**同一套明度**画，否则预览是一档、用上是另一档。 */
+    darkTheme: Boolean,
+    accent: Accent,
     onPick: (IconChoice) -> Unit,
     onThemePick: (ThemeMode) -> Unit,
+    onAccentPick: (Accent) -> Unit,
     onBack: () -> Unit,
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -52,7 +60,7 @@ internal fun AppearanceScreen(
             ) {
                 BackButton(onBack = onBack)
                 Text(
-                    text = "外观 · 启动器图标",
+                    text = "外观",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.weight(1f).padding(start = 4.dp),
@@ -71,6 +79,34 @@ internal fun AppearanceScreen(
                             label = mode.label,
                             selected = themeMode == mode,
                             onClick = { onThemePick(mode) },
+                        )
+                    }
+                }
+
+                // ---- 主题色（D516）：只换主色，中性色不动 ----
+                SectionLabel("主题色")
+                Text(
+                    text = "只换主色：背景、卡片、气泡、正文那些中性色不动。" +
+                        "深浅两套各自推一档，主色上的字按对比度自动配黑或白。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
+                )
+                // 六档 × 44dp 在 360dp 宽的屏上刚好放得下，再窄一点就会挤掉最后一档：
+                // 所以这一行可以横着滑，而不是换行——换行会让"一排选一个"变成两排。
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 24.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Accent.entries.forEach { item ->
+                        AccentChip(
+                            accent = item,
+                            selected = item == accent,
+                            dark = darkTheme,
+                            onClick = { onAccentPick(item) },
                         )
                     }
                 }
@@ -137,23 +173,6 @@ internal fun AppearanceScreen(
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
                     modifier = Modifier.padding(horizontal = 24.dp),
                 )
-                // ---- 自定义主题：只留位（D121）----
-                SectionLabel("自定义主题")
-                Row(
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    // 三个色块只是"将来能改成什么样"的示意，不是当前配色；
-                    // 现在点不动，也不写"待接"以外的承诺。
-                    listOf(Color(0xFF101014), Color(0xFF1E1E26), Color(0xFF8AB4F8)).forEach { color ->
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(color),
-                        )
-                    }
-                }
             }
         }
     }
@@ -167,6 +186,61 @@ private fun SectionLabel(text: String) {
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 6.dp),
     )
+}
+
+/**
+ * 一档主题色：一个圆点 + 名字。
+ *
+ * 选中不能只靠"外面套一圈同色的环"——圆点本身已经是那个色了，环同色等于没有。
+ * 所以环用中性色（`onSurface`），里面再压一个对号：色弱、强光下都分得出来。
+ */
+@Composable
+private fun AccentChip(accent: Accent, selected: Boolean, dark: Boolean, onClick: () -> Unit) {
+    val roles = accent.roles(dark)
+    val shape = CircleShape
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .then(
+                    if (selected) {
+                        Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, shape)
+                    } else {
+                        Modifier
+                    },
+                )
+                .clip(shape)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(shape)
+                    .background(Color(roles.primary)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = ActionIcons.Check,
+                        contentDescription = "当前主题色",
+                        tint = Color(roles.onPrimary),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+        Text(
+            text = accent.label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(top = 2.dp),
+        )
+    }
 }
 
 @Composable
