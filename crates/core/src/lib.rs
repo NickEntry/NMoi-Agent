@@ -37,6 +37,7 @@ pub mod overflow;
 pub mod policy;
 pub mod preset;
 pub mod progress;
+pub mod prompts;
 pub mod provider;
 pub mod proxy;
 pub mod proxy_server;

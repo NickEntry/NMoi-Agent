@@ -37,6 +37,10 @@ pub struct LoopConfig {
     /// 而压缩这条路是核心自己拼请求的——不从这里带进去，那份提示词一个字也到不了模型面前，
     /// 症状是"写了没反应"，没有报错。
     pub system: Option<String>,
+    /// 覆盖内置脚手架（D514）。`None` / 空串 = 用 [`crate::prompts::COMPRESS_DRAFT`]。
+    ///
+    /// 空串**不算覆盖**：一片空白的脚手架会让模型自由发挥，比默认那份更糟。
+    pub scaffold: Option<String>,
 }
 
 impl Default for LoopConfig {
@@ -46,6 +50,7 @@ impl Default for LoopConfig {
             // 摘要不需要长输出，但思考型模型的思考也算在里面，别卡太死
             max_tokens: Some(16_384),
             system: None,
+            scaffold: None,
         }
     }
 }
@@ -68,22 +73,10 @@ pub struct LoopReport {
 }
 
 /// 压缩脚手架：告诉模型它在干什么、要留什么、写在哪。
-pub const SCAFFOLD: &str = "\
-你是上下文压缩器。下面这段历史对话即将被移出上下文窗口，窗口里只留下你写的摘要。
-
-规则：
-1. 用 compress_draft_append 分段写入草稿。草稿不进对话上下文，写长没关系，但必须准确。
-2. 写错了用 compress_draft_edit 改（只接受唯一匹配）；拿不准先用 compress_draft_read 读回来。
-3. 必须留住：任务目标、做过的决定和理由、改过的文件路径与命令、失败的尝试及原因、还没做完的事。\
-用户明确要求记住的内容照抄，不要改写。
-3.1 **地址和端口是一件事的两半**：`127.0.0.1:8790` 与 `0.0.0.0:8790` 不是同一个东西，\
-一个只听本机、一个对外。两半一起抄，别只留端口；`localhost`、`::1`、具体网段同理。
-3.2 **话题换了，环境事实不跟着走**：服务在哪个地址、库在哪个路径、端口是多少，\
-这些是「接下来要用的」，不是「刚才聊的」。下一步那件事要真做起来需不需要这个字——需要就留着。
-4. 不要写「用户问……我回答……」的流水账，写成「改了什么、为什么、结果如何」。
-5. **通篇用第一人称写**：写「我记得 / 我说过 / 我做过 / 我还没做完」，不写「用户与助手」的第三方报告。
-   这份摘要之后会被当成你自己的记忆（D147：第三人称摘要的高置信率 22%，第一人称 62%）。
-6. 写完调用 compress_draft_done。执行器会核对关键项，缺了会退回来让你补——补在原文里，别重写整篇。";
+///
+/// 正文在 [`crate::prompts`] 里（D514）：界面上的提示词页拿的是同一份，
+/// 覆盖值也从那儿对 id。这里留一个别名，是因为测试与文档一直用这个名字。
+pub const SCAFFOLD: &str = crate::prompts::COMPRESS_DRAFT;
 
 /// 把线上内容渲染成给压缩模型看的材料。
 pub fn material(job: &CompressionJob) -> String {
@@ -129,7 +122,7 @@ pub fn material(job: &CompressionJob) -> String {
 ///
 /// `count` 是这一轮的数 token 口径（D500）：这两条的 `tokens` 字段只用于组请求，
 /// 但它们与摘要共用同一套尺子，免得同一份请求里出现两种口径的数。
-pub fn scaffold(job: &CompressionJob, count: Count) -> Vec<Message> {
+pub fn scaffold(job: &CompressionJob, count: Count, body: &str) -> Vec<Message> {
     let session = SessionId::new();
     let created_at = 0;
     vec![
@@ -137,7 +130,7 @@ pub fn scaffold(job: &CompressionJob, count: Count) -> Vec<Message> {
             MessageId::new(session, 1),
             Role::System,
             SourceTag::InstructionInjection,
-            SCAFFOLD,
+            body,
             count.of(SCAFFOLD),
             created_at,
             LogicalClock::new(1),
@@ -167,7 +160,10 @@ pub fn drive<T: Transport, S: ArchiveStore>(
     now: i64,
 ) -> Result<LoopReport, CompressError> {
     let count = job.count();
-    let mut messages = scaffold(job, count);
+    // 脚手架可以被覆盖（D514）：空串不算覆盖，见 `prompts::usable_override`。
+    let body = crate::prompts::usable_override(config.scaffold.as_deref())
+        .unwrap_or(crate::prompts::COMPRESS_DRAFT);
+    let mut messages = scaffold(job, count, body);
     // 角色那段排在内置脚手架之后（D318）：脚手架说"你在干什么"，角色那段说"这个模型要怎么写"，
     // 后者更具体，所以它靠后。空串等于没有——空 system 有的上游会当成"清空系统提示"。
     if let Some(extra) = config.system.as_deref().map(str::trim) {
@@ -529,6 +525,46 @@ mod tests {
         assert!(
             !body.contains("\"role\":\"system\",\"content\":\"\""),
             "{body}"
+        );
+    }
+
+    /// 覆盖的脚手架要真的进请求（D514）：判据只看 wire 上那一份，
+    /// 而且默认那份**不能**同时出现——两段一起发，模型会按两套规则写。
+    #[test]
+    fn an_overridden_scaffold_replaces_the_builtin_one_on_the_wire() {
+        let mut job = job();
+        let transport = Scripted::new(vec![calls_body(&[("c1", "compress_draft_done", "{}")])]);
+        let client = ChatClient::new(transport.clone());
+        let mut archive = MemoryArchive::new();
+        let config = LoopConfig {
+            scaffold: Some("你是我的记忆整理员。只写要点。".to_string()),
+            ..LoopConfig::default()
+        };
+        let _ = drive(&client, &base_request(), &mut job, &mut archive, &config, 0);
+        let body = &transport.requests()[0];
+        assert!(body.contains("记忆整理员"), "覆盖的脚手架没进请求：{body}");
+        assert!(
+            !body.contains("你是上下文压缩器"),
+            "默认那份不该同时出现：{body}"
+        );
+    }
+
+    /// 空串 / 空白不算覆盖：一片空白的脚手架会让模型自由发挥，比默认更糟。
+    #[test]
+    fn a_blank_scaffold_falls_back_to_the_builtin_one() {
+        let mut job = job();
+        let transport = Scripted::new(vec![calls_body(&[("c1", "compress_draft_done", "{}")])]);
+        let client = ChatClient::new(transport.clone());
+        let mut archive = MemoryArchive::new();
+        let config = LoopConfig {
+            scaffold: Some("   \n ".to_string()),
+            ..LoopConfig::default()
+        };
+        let _ = drive(&client, &base_request(), &mut job, &mut archive, &config, 0);
+        let body = &transport.requests()[0];
+        assert!(
+            body.contains("你是上下文压缩器"),
+            "空白覆盖应退回默认：{body}"
         );
     }
 

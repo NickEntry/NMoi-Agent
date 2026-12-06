@@ -65,6 +65,12 @@ pub enum Scope {
     /// [`Scope::Provider`] 里那份模型表。两边分家，删掉一个供应商就会留下指向空气的收藏键；
     /// 放在一起则跟着库一起导出、一起恢复。
     ModelFavorites,
+    /// 提示词覆盖（D514）：key = 提示词 id（例如 `compress.draft`），
+    /// 值是 `{"body":"…"}`。
+    ///
+    /// 为什么放库里而不是 `AppSettings` 那种"这台手机的偏好"：改过的那段提示词
+    /// 决定了摘要怎么写，跟着库一起导出/恢复才说得通；换台设备导入之后行为一致。
+    Prompt,
 }
 
 impl Scope {
@@ -79,6 +85,7 @@ impl Scope {
             Scope::Calibration => "calibration",
             Scope::Undo => "undo",
             Scope::ModelFavorites => "model_favorites",
+            Scope::Prompt => "prompt",
         }
     }
 
@@ -93,6 +100,7 @@ impl Scope {
             "calibration" => Some(Scope::Calibration),
             "undo" => Some(Scope::Undo),
             "model_favorites" => Some(Scope::ModelFavorites),
+            "prompt" => Some(Scope::Prompt),
             _ => None,
         }
     }

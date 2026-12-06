@@ -189,6 +189,12 @@ pub extern "C" fn nmoi_compress_run_json(config: *const c_char) -> *mut c_char {
                 .unwrap_or(LoopConfig::default().max_exchanges as u64)
                 as u32,
             system: system_of(&root),
+            // 脚手架覆盖（D514）：界面上那句"压缩提示词"改过就从这儿进来。
+            // 空串不算覆盖——`usable_override` 在 core 里判，这里原样递过去。
+            scaffold: root
+                .get("scaffold")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             ..LoopConfig::default()
         };
         let started = now_ms();
