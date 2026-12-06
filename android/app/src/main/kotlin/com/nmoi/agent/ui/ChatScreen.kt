@@ -109,6 +109,7 @@ import org.json.JSONObject
 import android.util.Base64
 import kotlinx.coroutines.CancellationException
 import com.nmoi.agent.ui.Files.ArchivedMarker
+import com.nmoi.agent.ui.Files.FileIntents
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1197,19 +1198,26 @@ internal fun ChatScreen(
         }
     }
 
-    // 分享的正文在这里成形：Markdown 而不是纯文本——分享出去多半是要粘进文档或笔记。
+    // 分享的两个出口（D517）同源于一份结构（`ShareDoc`）：开关一开一关，两边带上的东西一样。
+    // 各写一遍的话，迟早出现"MD 里带着思考、图片里没有"——而用户点的是同一组开关。
+    val shareSections: () -> List<ShareSection> = {
+        ShareDoc.sections(
+            picked = selectedMessages,
+            includeThinkingTools = includeThinkingTools,
+            includeDetails = includeDetails,
+            stampOf = { millis -> stampOf(context, millis) ?: "—" },
+            userName = UserProfile.name(context),
+            assistantName = ASSISTANT_NAME,
+        )
+    }
+    // 主题色要在这里读一次（`MaterialTheme.colorScheme` 只能在组合里读）：
+    // 图里的色必须与用户眼睛看到的那一套一致，自己猜一套的话深色主题会导出浅色的图。
+    val cardColors = MaterialTheme.colorScheme
     val shareAsMarkdown: () -> Unit = {
         if (selectedMessages.isEmpty()) {
             notice = "先选一条消息"
         } else {
-            val body = buildShareMarkdown(
-                picked = selectedMessages,
-                units = snapshot?.page?.units.orEmpty(),
-                includeThinkingTools = includeThinkingTools,
-                includeDetails = includeDetails,
-                stampOf = { millis -> stampOf(context, millis) ?: "—" },
-                userName = UserProfile.name(context),
-            )
+            val body = ShareDoc.markdown(shareSections())
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = "text/markdown"
                 putExtra(Intent.EXTRA_SUBJECT, title)
@@ -1220,6 +1228,49 @@ internal fun ChatScreen(
             selecting = false
             selected = emptySet()
             notice = "已打开分享（Markdown，含 ${selectedMessages.size} 条消息）"
+        }
+    }
+    // 图片：按同一份结构重画一张（不是截屏——滚出屏幕的那几条根本不在屏幕上）。
+    val shareAsImage: () -> Unit = {
+        if (selectedMessages.isEmpty()) {
+            notice = "先选一条消息"
+        } else {
+            val sections = shareSections()
+            val colors = ShareCard.Colors(
+                background = cardColors.background.toArgb(),
+                card = cardColors.surfaceContainerHigh.toArgb(),
+                ink = cardColors.onSurface.toArgb(),
+                dim = cardColors.onSurfaceVariant.toArgb(),
+                accent = cardColors.primary.toArgb(),
+            )
+            shareOpen = false
+            notice = "正在生成图片…"
+            scope.launch {
+                val stamp = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
+                    .format(Instant.now().atZone(ZoneId.systemDefault()))
+                val built = withContext(Dispatchers.IO) {
+                    ShareCard.render(
+                        sections = sections,
+                        title = title,
+                        subtitle = "NMoi · $stamp · ${sections.size} 条消息",
+                        colors = colors,
+                    ).mapCatching { bitmap ->
+                        val size = "${bitmap.width}×${bitmap.height}"
+                        val file = ShareCard.save(context, bitmap).getOrThrow()
+                        bitmap.recycle()
+                        file to size
+                    }
+                }
+                built.onSuccess { (file, size) ->
+                    FileIntents.share(context, file)
+                        .onSuccess {
+                            notice = "已生成图片 $size，选一个应用发出去"
+                            selecting = false
+                            selected = emptySet()
+                        }
+                        .onFailure { notice = "图片已经生成（$size），但没有应用能收它：${it.message}" }
+                }.onFailure { notice = "生成图片失败：${it.message}" }
+            }
         }
     }
 
@@ -2649,7 +2700,7 @@ internal fun ChatScreen(
                 onToggleThinkingTools = { includeThinkingTools = !includeThinkingTools },
                 onToggleDetails = { includeDetails = !includeDetails },
                 onMarkdown = shareAsMarkdown,
-                onImage = {},
+                onImage = shareAsImage,
                 onDismiss = { shareOpen = false },
             )
         }
@@ -3028,9 +3079,9 @@ private fun ShareOptionsSheet(
                 ) { Text("MD") }
                 FilledTonalButton(
                     onClick = onImage,
-                    enabled = false,
+                    enabled = count > 0,
                     modifier = Modifier.weight(1f),
-                ) { Text("图片（待接）") }
+                ) { Text("图片") }
             }
         }
     }
@@ -3069,76 +3120,6 @@ private fun SheetToggle(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.padding(start = 6.dp),
             )
-        }
-    }
-}
-
-/**
- * 分享正文：Markdown。
- *
- * `includeThinkingTools` 时，把**同一条消息所属单元**里的思考与工具往返也带上——
- * 用户勾这个开关的意思是"我要连过程一起分享"，不是"只分享我选的那几条正文"。
- * `includeDetails` 时每条后面附一行元数据（id / seq / source / tokens / 是否未完成）。
- */
-private fun buildShareMarkdown(
-    picked: List<ChatMessage>,
-    units: List<ChatUnit>,
-    includeThinkingTools: Boolean,
-    includeDetails: Boolean,
-    stampOf: (Long) -> String,
-    userName: String,
-): String {
-    val byId = picked.associateBy { it.id }
-    val unitOf = mutableMapOf<String, ChatUnit>()
-    units.forEach { unit -> unit.messages.forEach { if (it.id in byId) unitOf[it.id] = unit } }
-
-    return buildString {
-        picked.forEach { message ->
-            append("### ")
-            append(if (message.isUser) userName else ASSISTANT_NAME)
-            append(" · ")
-            append(stampOf(message.createdAt))
-            append("\n\n")
-            append(message.content.ifBlank { "（空消息）" })
-            append("\n")
-
-            if (includeThinkingTools) {
-                // 思考与工具就在这一条消息里（D258）：不再去同单元里找"另一条过程消息"。
-                val extra = buildList {
-                    message.reasoning?.takeIf { it.isNotBlank() }?.let { add("思考" to it) }
-                    message.toolArgs.forEach { call ->
-                        add("工具调用" to "${call.name} ${call.arguments}")
-                        if (call.output.isNotBlank()) add("工具结果" to call.output)
-                    }
-                }
-                if (extra.isNotEmpty()) {
-                    append("\n<details><summary>思考与工具调用（")
-                    append(extra.size)
-                    append(" 段）</summary>\n\n")
-                    extra.forEach { (label, body) ->
-                        append("- **")
-                        append(label)
-                        append("**：")
-                        append(body.replace("\n", "\n  "))
-                        append("\n")
-                    }
-                    append("\n</details>\n")
-                }
-            }
-
-            if (includeDetails) {
-                append("\n> id=")
-                append(message.id)
-                append(" · seq=")
-                append(message.seq)
-                append(" · source=")
-                append(message.source)
-                append(" · tokens=")
-                append(message.tokens)
-                if (message.incomplete) append(" · 未完成")
-                append("\n")
-            }
-            append("\n---\n\n")
         }
     }
 }
