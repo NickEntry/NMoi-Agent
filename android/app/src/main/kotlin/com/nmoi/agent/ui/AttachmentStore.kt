@@ -42,6 +42,38 @@ internal data class StoredAttachment(
     val path: String?,
 )
 
+/** 一张图的上限：与存储层 `MAX_ATTACHMENT_BYTES` 同一个数，界面先挡一次（D208）。 */
+internal const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+/**
+ * 原始字节 → 待发的图片（D208 / D518）。
+ *
+ * 压缩在**拿到字节这一刻**做（D241）：这张图后面还要落库、落盘、base64 编进请求，
+ * 三处都按同一份字节算，压得越早越省。
+ *
+ * 为什么抽成函数：相册选图与**拍照**（D518）走的是同一条路——两条各写一遍的话，
+ * 迟早出现"拍的照片没有压缩"（多花一倍 token），而且两边的错误话术会分叉。
+ */
+internal fun pendingImageOf(raw: ByteArray, mime: String, limits: ImageLimits): PendingImage {
+    if (raw.isEmpty()) error("这张图是空的")
+    val packed = ImageCompress.apply(raw, mime, limits)
+    if (packed.bytes.isEmpty()) error("压缩之后是空的")
+    if (packed.bytes.size > MAX_IMAGE_BYTES) {
+        error("图片 ${packed.bytes.size / 1024 / 1024} MB，超过 ${MAX_IMAGE_BYTES / 1024 / 1024} MB 上限")
+    }
+    if (packed.reencoded) {
+        NLog.i(
+            "Image",
+            "图片已压缩：${raw.size / 1024} KB → ${packed.bytes.size / 1024} KB（${packed.mime}）",
+        )
+    }
+    return PendingImage(
+        mime = packed.mime,
+        data = Base64.encodeToString(packed.bytes, Base64.NO_WRAP),
+        bytes = packed.bytes.size,
+    )
+}
+
 internal object AttachmentStore {
 
     /** 全部附件（存储管理页）。 */

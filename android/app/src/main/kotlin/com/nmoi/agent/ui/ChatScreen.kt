@@ -419,29 +419,7 @@ internal fun ChatScreen(
                         val raw = context.contentResolver.openInputStream(uri)
                             ?.use { it.readBytes() }
                             ?: error("读不到这张图")
-                        if (raw.isEmpty()) error("这张图是空的")
-                        // 压缩在**选图这一刻**做（D241）：这张图后面还要落库、落盘、
-                        // base64 编进请求，三处都按同一份字节算，压得越早越省。
-                        val packed = ImageCompress.apply(raw, mime, ImageLimits.of(context))
-                        when {
-                            packed.bytes.isEmpty() -> error("压缩之后是空的")
-                            packed.bytes.size > MAX_IMAGE_BYTES -> error(
-                                "图片 ${packed.bytes.size / 1024 / 1024} MB，超过 8 MB 上限",
-                            )
-                        }
-                        PendingImage(
-                            mime = packed.mime,
-                            data = Base64.encodeToString(packed.bytes, Base64.NO_WRAP),
-                            bytes = packed.bytes.size,
-                        ).also {
-                            if (packed.reencoded) {
-                                NLog.i(
-                                    "Chat",
-                                    "图片已压缩：${raw.size / 1024} KB → ${packed.bytes.size / 1024} KB" +
-                                        "（${packed.mime}）",
-                                )
-                            }
-                        }
+                        pendingImageOf(raw, mime, ImageLimits.of(context))
                     }.onSuccess { loaded.add(it) }
                         .onFailure { failure = it.message }
                 }
@@ -458,6 +436,39 @@ internal fun ChatScreen(
             }
         }
     }
+    /** 这一次拍照的落点（D518）：相机往这个已存在的空文件里写。 */
+    var shotFile by remember { mutableStateOf<File?>(null) }
+    val takePicture = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val file = shotFile
+        shotFile = null
+        if (file == null) return@rememberLauncherForActivityResult
+        if (result.resultCode != android.app.Activity.RESULT_OK) {
+            // 取消：文件删掉，一句话说清"没有拍"。静默关掉的话用户不知道发没发出去。
+            file.delete()
+            notice = "没有拍照（你取消了）"
+            return@rememberLauncherForActivityResult
+        }
+        if (pendingImages.size >= MAX_PENDING_IMAGES) {
+            file.delete()
+            notice = "一轮最多带 $MAX_PENDING_IMAGES 张图"
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = CameraShot.readAndDrop(file).getOrThrow()
+                    pendingImageOf(raw, "image/jpeg", ImageLimits.of(context))
+                }
+            }
+            loaded.onSuccess {
+                pendingImages = pendingImages + it
+                notice = "已拍一张（这一轮共 ${pendingImages.size} 张）"
+            }.onFailure { notice = "这张照片没读出来：${it.message}" }
+        }
+    }
+
     /**
      * 待发的文件（D304）：只收读得出文本的，读出来的内容会拼进这一条消息的正文。
      * 界面上看到的就是发出去的那段字——不是另存一份、显示时再叠上去。
@@ -2251,6 +2262,27 @@ internal fun ChatScreen(
                             "（仍会发出去；要换模型再说）"
                     }
                     pickImage.launch("image/*")
+                },
+                onTakePhoto = {
+                    plusMenu = false
+                    if (pendingImages.size >= MAX_PENDING_IMAGES) {
+                        notice = "一轮最多带 $MAX_PENDING_IMAGES 张图"
+                    } else {
+                        // 先把文件建出来再启动相机：相机只负责往里写（见 `CameraShot`）。
+                        CameraShot.newFile(context)
+                            .mapCatching { file -> file to CameraShot.uriOf(context, file).getOrThrow() }
+                            .onSuccess { (file, uri) ->
+                                // 启动可能是同步抛的（这台机器上没有相机应用）：
+                                // 抛了就把刚建的空文件删掉，别在缓存里留一串空壳。
+                                runCatching { takePicture.launch(CameraShot.intentFor(uri)) }
+                                    .onSuccess { shotFile = file }
+                                    .onFailure {
+                                        file.delete()
+                                        notice = "这台机器上没有能拍照的应用"
+                                    }
+                            }
+                            .onFailure { notice = "启动相机失败：${it.message}" }
+                    }
                 },
                 onHint = { notice = it },
                 onOpenLorebook = {
@@ -4328,9 +4360,6 @@ private data class PendingSend(
     /** 随这一条一起发出去的文件（同上，只给数量）。 */
     val fileCount: Int = 0,
 )
-
-/** 单张图片的上限（D208）：与存储层 `MAX_ATTACHMENT_BYTES` 同一个数，界面先挡一次。 */
-private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
 /** 一轮最多带几张图（多选之后按总数算，不是按"这一次挑了几张"）。 */
 private const val MAX_PENDING_IMAGES = 4
@@ -8413,6 +8442,8 @@ private fun AddSheet(
     onCompress: () -> Unit,
     onPickFiles: () -> Unit,
     onPickImages: () -> Unit,
+    /** 拍一张（D518）：走系统相机，不需要相机权限。 */
+    onTakePhoto: () -> Unit,
     onHint: (String) -> Unit,
     onOpenLorebook: () -> Unit,
     /** 进「技能」那一页（D444）。与设置 → 应用设置 → 技能是同一屏。 */
@@ -8422,13 +8453,13 @@ private fun AddSheet(
     SheetFrame(title = "添加", onDismiss = onDismiss) {
         Column(modifier = Modifier.padding(bottom = 10.dp)) {
             val tiles = listOf(
-                Triple(ActionIcons.Camera, "拍照") {
-                    onHint("拍照待接：这一版还没有相机与临时文件通道；先用「照片」从相册选")
-                },
+                Triple(ActionIcons.Camera, "拍照") { onTakePhoto() },
                 Triple(ActionIcons.Image, "照片") { onPickImages() },
                 Triple(ActionIcons.Paperclip, "上传文件") { onPickFiles() },
                 Triple(ActionIcons.Video, "视频") { onHint("视频待接：现在只收图片") },
-                Triple(ActionIcons.Mic, "音频") { onHint("音频待接：现在只收图片") },
+                Triple(ActionIcons.Mic, "音频") {
+                    onHint("录音还没接；音频可以从「上传文件」里选，会转写成文字进上下文")
+                },
             )
             tiles.chunked(3).forEach { row ->
                 // 末行不满时，每个格子的**中心**要落在上一排相邻两个格子的中心之间：
