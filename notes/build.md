@@ -72,22 +72,24 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      22,337,666
-sha256   9f266f37f7c55ecb626c195fd3e83297（前 32）
-commit   D518（拍照，`f4b7ace`）
-CI run   47685673248（ci：android 一个 job；android-check 47685673299 编译 + 单测同绿）
+字节      22,349,518
+sha256   63cc9bcac713119938a421998471e01c（前 32）
+commit   D519（录一段，`f53ac03` + mapCatching 那条修正）
+CI run   47691104975（ci：android 一个 job；android-check 47691104955 编译 + 单测同绿）
          构建可复现的证据在 `acb1e2b` 那一轮：同一个 commit 重打一次，产物逐字节相同。
 schema   v22（未变）
 四样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
-          lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致（22,337,666 / 9f266f37）
+          lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致（22,349,518 / 63cc9bca）
 词表      assets/tokenizers/builtin-1017.json 在包里，解压后 **6,367,257 字节**、
           sha256 前 32 = c90dfa01249db1be4245780a052ede75（与仓库里那份逐字节相同），
           进包走 deflate（压缩后 2,220,283）——所以只能 `assets.open()` 读，不能 `openFd`
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里
-JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **102**（D515–D518 都不碰 FFI）
+JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **102**（D515–D519 都不碰 FFI）
+权限      清单里有 RECORD_AUDIO 与 microphone(required=false)，**没有** CAMERA（D518/D519）
           装之前确认目标不是目录；装之后 `cmp` 一次
 
-上一份      22,332,338 / 8252900134271de3054df21c86821c25 / 40bd481（run 47680054800，D517）
+上一份      22,337,666 / 9f266f37f7c55ecb626c195fd3e83297 / f4b7ace（run 47685673248，D518）
+再上一份    22,332,338 / 8252900134271de3054df21c86821c25 / 40bd481（run 47680054800，D517）
 再上一份    22,319,350 / 3926ac7bc14fcf956d01b6cdaceee0f8 / 194a33d（run 47671187933，D516）
 再上一份    22,307,194 / 13ce5abfa75e0a7f628a461da097ca13 / 0bc7720（run 47667065286，D515）
 再上一份    22,286,362 / 2c2a1e1b155c6f9cce80d3ff1ca8f8db / 75ac448（run 47656356390，D514）
