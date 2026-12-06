@@ -399,7 +399,8 @@ key 只进请求头：拼值时不重复 `Bearer`、地址里带 `key=` 会被�
 DeepSeek 与 Grok **地址留空**：这两家官方没有托管的搜索 MCP（一个是 REST Search&Fetch，
 一个是 Responses API 内置工具），地址要用户填自己那台——不编。
 
-验证：`SearchPresetsTest` 10 条 + 六个源码对账脚本 + JNI 仍 102。
+验证：`SearchPresetsTest` 10 条 + 六个源码对账脚本 + JNI 仍 102；`android-check` 47697957602、
+`ci` 47697957528（APK 22,373,222 / `ddc51ce9`；中途红过一次：测试函数名里有 `-`）。
 **未实测**：真机上贴 key 加一台、probe 拿回工具、模型真的调一次搜索、停用后不再被调（V244）。
 
 ---

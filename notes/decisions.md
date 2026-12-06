@@ -9012,5 +9012,9 @@ Responses API 里的一个内置工具。用户说"以上都实测可用"，那�
 - 本机：`SearchPresetsTest` 10 条（八家齐且 id 不重、两家留空、预置地址里没有 key、
   Bearer 不重复拼、x-api-key 那家不剥前缀、key 与地址各自的毛病、key 进 URL 会被点出来、
   第二台挪 id、`baseId` 认得出 `tavily-2`）；六个源码对账脚本 + JNI 符号（仍是 102，这一条不碰 FFI）。
+- CI：第一轮 `android-check` 红在**测试函数名**上——`fun 用x-api-key那家不剥前缀()` 里那个 `-`
+  不是合法的 Kotlin 标识符（`Function '用x' without a body must be abstract`）。
+  改成 `用x_api_key那家不剥前缀` 之后 `android-check` **47697957602**、`ci` **47697957528** 绿，
+  APK **22,373,222** 字节 / sha256 前 32 `ddc51ce922bb2db7e55f838c83428b8e`（commit `40add8f`）。
 - **未实测**（`verification-sheet.md` V244）：真机上贴 key 加一台、probe 拿回工具、
   模型真的调一次搜索、key 换了/停用之后不再被调。
