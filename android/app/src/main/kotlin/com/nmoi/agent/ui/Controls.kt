@@ -173,6 +173,13 @@ internal fun IconActionButton(
     enabled: Boolean = true,
     /** 消息下面那排动作按钮用它：热区 36 / 视觉 18，四五个并排才不显笨重。 */
     compact: Boolean = false,
+    /**
+     * 图标颜色。`null` = 按主题的默认（正文色 / 灰掉时那档）。
+     *
+     * 只给"这颗按钮现在有状态"的地方用（D520：网络搜索配好之后变主色）。
+     * 新参数放在末尾：放在 `onClick` 之前会让尾随 lambda 绑到它身上去。
+     */
+    tint: Color? = null,
 ) {
     var hintVisible by remember { mutableStateOf(false) }
 
@@ -185,7 +192,7 @@ internal fun IconActionButton(
 
     val hit = if (compact) 36.dp else 48.dp
     val visual = if (compact) 18.dp else 22.dp
-    val tint = if (enabled) {
+    val ink = tint ?: if (enabled) {
         MaterialTheme.colorScheme.onSurface
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
@@ -208,7 +215,7 @@ internal fun IconActionButton(
             Icon(
                 imageVector = image,
                 contentDescription = null,
-                tint = tint,
+                tint = ink,
                 modifier = Modifier.size(visual),
             )
         }

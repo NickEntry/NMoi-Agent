@@ -8935,3 +8935,82 @@ base64。抽成函数是因为两条路各写一遍迟早分叉：最典型的�
   `CAMERA` **不在**（D518 那条就是靠这个成立的）。
 - **未实测**（`verification-sheet.md` V243）：真机上第一次点要权限、录完进待发、
   转写进正文、到点自动停、返回键放弃、麦克风被占用时那句话。
+
+## D520 网络搜索：八家预置，走 MCP，key 只进请求头（2026-12-06）
+
+用户 2026-12-06 给了八家：tavily / exa / linkup / firecrawl / tinyfish / deepseek / grok /
+parallel，并明确两件事：**通过 MCP 方式接**；**key 不要放在 URL 里，放请求头**。
+还给了一组实测可用的请求头形状：
+
+```text
+firecrawl            x-firecrawl-api-key: <key>
+tavily / parallel / linkup / tinyfish   Authorization: Bearer <key>
+exa                  x-api-key: <key>
+```
+
+### 一、为什么这一轮只做"预置"，不写搜索工具
+
+MCP 那三层（HTTP/SSE 传输、请求头、工具注册进对话）在 D505–D509 已经做完，`mcp.json` 里
+一台服务器就是 `{url, headers, transport}`。网络搜索缺的从来不是"一个能发 HTTP 的函数"，
+而是**谁来搜**：搜索是别人的服务，有 key、有限额、有自己的结果形状。八家各写一套客户端，
+等于把八份限流与错误处理搬进 core，还要跟着人家改接口。
+
+所以这一层只记"地址 + 用哪个请求头 + 值怎么拼"，剩下的全交给已有管道：
+模型看到的是 `mcp__tavily__tavily_search`，与本地 stdio 服务器没有任何区别——
+包括"工具那一颗开关""这一轮带不带"这些已经做完的东西，全都免费复用。
+
+### 二、八家的地址，六家能预置，两家留空
+
+| 标识 | 地址 | 请求头 |
+|---|---|---|
+| tavily | `https://mcp.tavily.com/mcp/` | `Authorization: Bearer` |
+| exa | `https://mcp.exa.ai/mcp` | `x-api-key` |
+| linkup | `https://mcp.linkup.so/mcp` | `Authorization: Bearer` |
+| firecrawl | `https://mcp.firecrawl.dev/v2/mcp` | `x-firecrawl-api-key`（官方文档也认 Bearer） |
+| tinyfish | `https://agent.tinyfish.ai/mcp` | `Authorization: Bearer` |
+| parallel | `https://mcp.parallel.ai/mcp` | `Authorization: Bearer` |
+| deepseek | **留空** | `Authorization: Bearer` |
+| grok | **留空** | `Authorization: Bearer` |
+
+前六家的地址取自各家官方文档（2026-12-06 那天抓的），所以界面上**可编辑**——这些地址会变，
+预置只是省得手打。
+
+**DeepSeek 与 Grok 留空，不是漏做**：这两家官方**没有**托管的搜索 MCP。DeepSeek 的
+Search & Fetch 是 REST（`POST /v1/tools/search`、`/v1/tools/fetch`）；xAI 的 web_search 是
+Responses API 里的一个内置工具。用户说"以上都实测可用"，那多半是他自己那台（自建或第三方），
+我不知道是哪个地址——**编一个填进去，比留空更坏**：用户会以为那就是官方的，连不上还以为是 key 错。
+所以那两家的 note 直接写着"地址填你实测那台的"，并且地址框可编辑。
+
+### 三、key 只进请求头，落在三个地方
+
+1. **拼值**：`SearchPresets.headerValue` —— 贴进来的 key 常常自带 `Bearer `（从文档里复制整行），
+   直接拼会变成 `Bearer Bearer xxx`，对面回 401，看起来像 key 错了。所以按那一家的前缀剥一次
+   （只有需要前缀的那几家才剥：`x-api-key` 的值里理论上可能真的以 `Bearer ` 开头）。
+2. **拦地址**：`urlProblem` 发现 URL 里带 `apiKey=` / `api_key=` / `key=` / `token=` / `secret=`
+   时**不静默接受**，而是说"把 key 从地址里挪到下面的框里：它只走请求头，不进 URL
+   （URL 会进日志）"。`?tools=…` 这类参数是正常的，不拦。
+3. **落盘**：`McpRepository.upsert` 把请求头交给 `Vault`（D505，与供应商 key 同一把主密钥），
+   `mcp.json` 的明文里一个值都不留。
+
+### 四、加第二台不会覆盖第一台
+
+工具名是 `mcp__<服务器 id>__<工具>`，同一家加第二台时 id 会撞（`tavily`）。
+`SearchPresets.uniqueId` 挪成 `tavily-2`；`baseId` 又能把 `tavily-2` 认回 tavily 这一家——
+"现在搜索用的是谁"那一句话靠它。
+
+### 五、入口在聊天页那颗搜索图标
+
+从前它点了只弹"网络搜索待接：工具层（P7）"。现在是：点开一层，挑一家（八颗 chip）、
+看到那一家的地址（可改）、贴上 key（可切换显示）、「加一台」→ 存配置 → 立刻 probe →
+一句结果（`已连上 Tavily · 3 个工具（412 ms）：tavily_search、tavily_extract…`）。
+配好之后那颗图标变**主色**，长按/读屏念的是"网络搜索：Tavily · 3 个工具"。
+
+同一份配置在设置 → 工具与工作区 → MCP 服务器里照常可见可改可停可删——**不是两套东西**。
+
+### 验证
+
+- 本机：`SearchPresetsTest` 10 条（八家齐且 id 不重、两家留空、预置地址里没有 key、
+  Bearer 不重复拼、x-api-key 那家不剥前缀、key 与地址各自的毛病、key 进 URL 会被点出来、
+  第二台挪 id、`baseId` 认得出 `tavily-2`）；六个源码对账脚本 + JNI 符号（仍是 102，这一条不碰 FFI）。
+- **未实测**（`verification-sheet.md` V244）：真机上贴 key 加一台、probe 拿回工具、
+  模型真的调一次搜索、key 换了/停用之后不再被调。

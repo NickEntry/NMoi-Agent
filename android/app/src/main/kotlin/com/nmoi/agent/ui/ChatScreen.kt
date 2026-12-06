@@ -383,6 +383,16 @@ internal fun ChatScreen(
     var thinkingSheet by remember { mutableStateOf(false) }
     /** 发送队列那一层小窗（长按发送键进）。 */
     var queueSheet by remember { mutableStateOf(false) }
+    /** 「网络搜索」那一层（D520）：挑一家、贴 key、加一台 MCP 服务器。 */
+    var searchOpen by remember { mutableStateOf(false) }
+    /** 已配的 MCP 服务器：只用来回答"现在搜索用的是谁"。打开那一层时现读一次。 */
+    var searchServers by remember { mutableStateOf(listOf<McpServerConfig>()) }
+    LaunchedEffect(searchOpen) {
+        if (searchOpen) {
+            searchServers = withContext(Dispatchers.IO) { McpRepository.load(context) }
+        }
+    }
+
     /** 「＋」面板（D208）：附件入口在这里，不再靠一句"待接"。 */
     var plusMenu by remember { mutableStateOf(false) }
     /** 「＋ → 世界书」那一层：勾哪几册真正生效（2026-11-08）。 */
@@ -1367,12 +1377,13 @@ internal fun ChatScreen(
     val overlayOpen = confirmDelete != null || editingId != null || moreForId != null || shareOpen ||
         selecting || modelSheet || thinkingSheet || queueSheet || plusMenu || regenFailure != null ||
         stopPrompt != null || toolsPanel || filesPanel || filesPreview != null ||
-            archivePreview != null || recording != null
+            archivePreview != null || recording != null || searchOpen
     BackHandler(enabled = overlayOpen) {
         when {
             // 录音（D519）先收：按返回等于"这段不要了"。不拦的话它会退到抽屉/退出应用，
             // 而麦克风还开着——用户看不出来，只觉得"返回之后微信语音录不了"。
             recording != null -> cancelRecording()
+            searchOpen -> searchOpen = false
             // 三选一**必须处理**（D228）：它决定库里留哪一版，返回键在这里什么也不做。
             // 点外面也不关——不是"关掉就回到原样"，关掉等于替用户选了"保留上一版"。
             regenFailure != null -> Unit
@@ -2303,6 +2314,8 @@ internal fun ChatScreen(
                     },
                     onPickFiles = { pickFiles.launch("*/*") },
                     onPlus = { plusMenu = true },
+                    onSearch = { searchOpen = true },
+                    searchName = searchSummary(searchServers),
                     onTools = { toolsPanel = true },
                     onFiles = { filesPanel = true },
                     imageCapability = imageCapability,
@@ -2815,6 +2828,14 @@ internal fun ChatScreen(
                     onBack = { archivePreview = null },
                 )
             }
+        }
+
+        if (searchOpen) {
+            SearchProviderSheet(
+                existing = searchServers,
+                onDismiss = { searchOpen = false },
+                onChanged = { searchServers = it },
+            )
         }
 
         if (shareOpen) {
@@ -6436,6 +6457,10 @@ private fun Composer(
     onFiles: () -> Unit = {},
     /** 「＋」面板：附件入口。 */
     onPlus: () -> Unit,
+    /** 「网络搜索」那一层（D520）。 */
+    onSearch: () -> Unit = {},
+    /** 已经配好的搜索服务商（`null` = 还没配）。只用于把状态说清，不参与开与关。 */
+    searchName: String? = null,
     /** `false` = 这个模型明确不收图（灰掉「图片」那一项并给原因）。 */
     imageCapability: Boolean?,
     /** 这一轮上下文里已经有几张图（D248）：`View-Image` 拉进来的那些。 */
@@ -6594,11 +6619,14 @@ private fun Composer(
                         onClick = onModel,
                         compact = true,
                     )
+                    // 网络搜索（D520）：配过一次就变成"能搜"，没配就打开配的那一层。
                     IconActionButton(
                         image = ActionIcons.SearchInput,
-                        description = "网络搜索",
-                        onClick = { onHint("网络搜索待接：工具层（P7）") },
+                        description = if (searchName == null) "网络搜索（还没配）" else "网络搜索：$searchName",
+                        onClick = onSearch,
                         compact = true,
+                        // 配了就给主色：一眼看出这颗现在是活的。
+                        tint = if (searchName != null) MaterialTheme.colorScheme.primary else null,
                     )
                     // 思考强度（D402）：仪表盘 + 底下的星图 + 英文档位名。
                     // 星图表达速度，名字是档位缩写——两个线索都在这一颗按钮上。
