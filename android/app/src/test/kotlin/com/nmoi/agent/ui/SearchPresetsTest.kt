@@ -58,7 +58,7 @@ class SearchPresetsTest {
     }
 
     @Test
-    fun 用x-api-key那家不剥前缀() {
+    fun 用x_api_key那家不剥前缀() {
         // Exa 的值本身就是 key，`Bearer ` 若真的是 key 的一部分就不能动它；
         // 这条钉住"剥不剥由 headerPrefix 决定"，而不是一视同仁地剥。
         assertEquals("Bearer sk-abc", SearchPresets.headerValue(exa, "Bearer sk-abc"))
