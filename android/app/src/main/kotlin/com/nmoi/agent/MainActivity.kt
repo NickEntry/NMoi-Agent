@@ -57,6 +57,7 @@ import com.nmoi.agent.ui.ProxyContainer
 import com.nmoi.agent.ui.ProxyRepository
 import com.nmoi.agent.ui.ModelRolesScreen
 import com.nmoi.agent.ui.ProxyScreen
+import com.nmoi.agent.ui.PromptEditScreen
 import com.nmoi.agent.ui.PromptsScreen
 import com.nmoi.agent.ui.SettingsGroup
 import com.nmoi.agent.ui.SettingsIndexScreen
