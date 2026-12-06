@@ -3,6 +3,7 @@ package com.nmoi.agent.ui
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -57,6 +58,26 @@ internal object FileAttach {
 
     /** 与 `nmoi_storage::repo::MAX_FILE_BYTES` 同值：超了 native 也会拒，这里先给一句人话。 */
     const val MAX_BYTES = 16 * 1024 * 1024
+
+    /**
+     * 本地文件 → 待发附件（D519）：录音录完就是这条路。
+     *
+     * 与 [read] 同一套上限与话术，只是来源不是 `content://` 而是一个我们自己的文件。
+     */
+    fun readFile(file: File, mime: String): Result<PendingFile> = runCatching {
+        if (!file.isFile) error("「${file.name}」不在了")
+        if (file.length() > MAX_BYTES) {
+            error("「${file.name}」${file.length() / 1024 / 1024} MB，超过 ${MAX_BYTES / 1024 / 1024} MB 上限")
+        }
+        val raw = file.readBytes()
+        if (raw.isEmpty()) error("「${file.name}」是空的")
+        PendingFile(
+            name = file.name,
+            mime = mime.ifBlank { "application/octet-stream" },
+            bytes = raw.size.toLong(),
+            data = android.util.Base64.encodeToString(raw, android.util.Base64.NO_WRAP),
+        )
+    }
 
     /**
      * 读一个文件。任何类型都收——文件的价值在于"模型能自己读"，

@@ -10,6 +10,16 @@
          但少了它 ConnectivityManager 直接抛 SecurityException——容器里就永远解析不出域名。 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- 录音（D519）：这一条是**运行时**权限，按「＋ → 音频」那一刻才要，
+         不是启动时要。没给时录音这一格点了会说"没有麦克风权限"，
+         相机那条路反而**不需要** CAMERA（走系统相机时由它自己拿）。 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- 没有麦克风的设备（少数平板/模拟器）不该被这条权限挡在门外。 -->
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+
     <!-- 终端在后台跑命令时的常驻通知（D400）。Android 13+ 要用户授权；
          没给时命令照跑，只是没有那颗通知（`TerminalNotifications.sync` 里 runCatching 兜住）。 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

@@ -85,6 +85,7 @@ import android.os.SystemClock
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.rotate
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.asImageBitmap
@@ -474,6 +475,79 @@ internal fun ChatScreen(
      * 界面上看到的就是发出去的那段字——不是另存一份、显示时再叠上去。
      */
     var pendingFiles by remember { mutableStateOf(listOf<PendingFile>()) }
+    /**
+     * 录音（D519）：一次只录一段。`null` = 没在录。
+     *
+     * 为什么开麦克风要单独的权限而拍照不用：拍照是**让系统相机去拍**，我们只收字节；
+     * 录音是我们自己开麦克风。所以 `RECORD_AUDIO` 在按下去那一刻才要。
+     */
+    var recording by remember { mutableStateOf<AudioRecorder.Session?>(null) }
+    var recordSeconds by remember { mutableStateOf(0) }
+    var recordStartedAt by remember { mutableStateOf(0L) }
+
+    fun startRecording() {
+        if (recording != null) return
+        if (pendingFiles.size >= FileAttach.MAX_FILES) {
+            notice = "一轮最多带 ${FileAttach.MAX_FILES} 个文件"
+            return
+        }
+        AudioRecorder.start(context)
+            .onSuccess { session ->
+                recording = session
+                recordStartedAt = System.currentTimeMillis()
+                recordSeconds = 0
+                notice = null
+            }
+            .onFailure { notice = "录不了：${it.message}" }
+    }
+
+    fun stopRecording() {
+        val session = recording ?: return
+        recording = null
+        if (pendingFiles.size >= FileAttach.MAX_FILES) {
+            session.cancel()
+            notice = "一轮最多带 ${FileAttach.MAX_FILES} 个文件"
+            return
+        }
+        notice = "正在收尾这段录音…"
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                session.stop().mapCatching { file -> FileAttach.readFile(file, "audio/mp4") }
+            }
+            loaded.onSuccess { pending ->
+                pendingFiles = pendingFiles + pending
+                notice = "已录一段（${pending.sizeLabel}）：配了「听觉」角色时，发出去前会先转写成文字"
+            }.onFailure { notice = "这段录音没用上：${it.message}" }
+        }
+    }
+
+    fun cancelRecording() {
+        recording?.cancel()
+        recording = null
+        notice = "已放弃这段录音"
+    }
+
+    // 到点自动停。闸要看得见：录音条上一直显示秒数，到 2 分钟自己收——
+    // 而不是"录着录着忽然没了"。
+    LaunchedEffect(recording) {
+        if (recording == null) return@LaunchedEffect
+        while (recording != null) {
+            delay(250)
+            val elapsed = ((System.currentTimeMillis() - recordStartedAt) / 1000).toInt()
+            recordSeconds = elapsed
+            if (elapsed >= AudioRecorder.MAX_SECONDS) stopRecording()
+        }
+    }
+
+    val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            // 权限刚给上：把用户按「音频」的意图直接兑现，不让他再点一次。
+            startRecording()
+        } else {
+            notice = "没有麦克风权限：录音要用它。给权限之后再点「＋ → 录一段」"
+        }
+    }
+
     // 新会话草稿（D450）：**只有空白会话**才有这一份，且它比 DraftStore 多存附件。
     //
     // 为什么单独存：切到别的会话再点「新会话」时，输入框里的字与待发附件都该回来。
@@ -1292,10 +1366,13 @@ internal fun ChatScreen(
     val overlayOpen = confirmDelete != null || editingId != null || moreForId != null || shareOpen ||
         selecting || modelSheet || thinkingSheet || queueSheet || plusMenu || regenFailure != null ||
         stopPrompt != null || toolsPanel || filesPanel || filesPreview != null ||
-            archivePreview != null
+            archivePreview != null || recording != null
     BackHandler(enabled = overlayOpen) {
         when {
-            // 三选一**必须处理**（D228）：它决定库里留下哪一版，返回键在这里什么也不做。
+            // 录音（D519）先收：按返回等于"这段不要了"。不拦的话它会退到抽屉/退出应用，
+            // 而麦克风还开着——用户看不出来，只觉得"返回之后微信语音录不了"。
+            recording != null -> cancelRecording()
+            // 三选一**必须处理**（D228）：它决定库里留哪一版，返回键在这里什么也不做。
             // 点外面也不关——不是"关掉就回到原样"，关掉等于替用户选了"保留上一版"。
             regenFailure != null -> Unit
             // 停止之后那一问同理：关掉等于替他选了"留着这一版"。
@@ -2216,6 +2293,9 @@ internal fun ChatScreen(
                         pendingImages = pendingImages.filterIndexed { i, _ -> i != index }
                     },
                     pendingFiles = pendingFiles,
+                    recordSeconds = if (recording != null) recordSeconds else null,
+                    onStopRecording = { stopRecording() },
+                    onCancelRecording = { cancelRecording() },
                     suggestions = suggestions,
                     onRemoveFile = { index ->
                         pendingFiles = pendingFiles.filterIndexed { i, _ -> i != index }
@@ -2282,6 +2362,18 @@ internal fun ChatScreen(
                                     }
                             }
                             .onFailure { notice = "启动相机失败：${it.message}" }
+                    }
+                },
+                onRecord = {
+                    plusMenu = false
+                    val granted = ContextCompat.checkSelfPermission(
+                        context,
+                        android.Manifest.permission.RECORD_AUDIO,
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        startRecording()
+                    } else {
+                        askMic.launch(android.Manifest.permission.RECORD_AUDIO)
                     }
                 },
                 onHint = { notice = it },
@@ -6324,6 +6416,15 @@ private fun Composer(
     onRemovePending: (Int) -> Unit,
     /** 待发的文件（D304）：输入框上方那排文件条。 */
     pendingFiles: List<PendingFile> = emptyList(),
+    /**
+     * 正在录音（D519）：已经录了多少秒；`null` = 没在录。
+     *
+     * 摆成"秒数而不是布尔"是因为这一条要**一直看得见**：用户在对着麦克风说话，
+     * 屏幕上得有一个东西告诉他"在录、录了多久、最多多久"。
+     */
+    recordSeconds: Int? = null,
+    onStopRecording: () -> Unit = {},
+    onCancelRecording: () -> Unit = {},
     /** 聊天建议（D306）：点一下填进输入框，不直接发。 */
     suggestions: List<String> = emptyList(),
     onRemoveFile: (Int) -> Unit = {},
@@ -6390,6 +6491,36 @@ private fun Composer(
                 .padding(start = 16.dp, end = 16.dp),
         ) {
             Column(modifier = Modifier.padding(top = 6.dp, bottom = 6.dp)) {
+                if (recordSeconds != null) {
+                    val recordLabel = AudioRecorder.mmss(recordSeconds)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // 红点 + 秒数：正在录这件事要在屏幕上占一个位置，不是只改一行小字。
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.error),
+                        )
+                        Text(
+                            text = "录音中 $recordLabel",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                        Text(
+                            text = "最长 ${AudioRecorder.MAX_SECONDS / 60} 分钟",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 8.dp).weight(1f),
+                        )
+                        ChipButton("放弃", primary = false) { onCancelRecording() }
+                        Spacer(Modifier.width(8.dp))
+                        ChipButton("停止", primary = true) { onStopRecording() }
+                    }
+                }
                 if (pending.isNotEmpty()) {
                     PendingImageStrip(images = pending, onRemove = onRemovePending)
                 }
@@ -8444,6 +8575,8 @@ private fun AddSheet(
     onPickImages: () -> Unit,
     /** 拍一张（D518）：走系统相机，不需要相机权限。 */
     onTakePhoto: () -> Unit,
+    /** 录一段（D519）：第一次按会先要麦克风权限。 */
+    onRecord: () -> Unit,
     onHint: (String) -> Unit,
     onOpenLorebook: () -> Unit,
     /** 进「技能」那一页（D444）。与设置 → 应用设置 → 技能是同一屏。 */
@@ -8457,9 +8590,7 @@ private fun AddSheet(
                 Triple(ActionIcons.Image, "照片") { onPickImages() },
                 Triple(ActionIcons.Paperclip, "上传文件") { onPickFiles() },
                 Triple(ActionIcons.Video, "视频") { onHint("视频待接：现在只收图片") },
-                Triple(ActionIcons.Mic, "音频") {
-                    onHint("录音还没接；音频可以从「上传文件」里选，会转写成文字进上下文")
-                },
+                Triple(ActionIcons.Mic, "录一段") { onRecord() },
             )
             tiles.chunked(3).forEach { row ->
                 // 末行不满时，每个格子的**中心**要落在上一排相邻两个格子的中心之间：
