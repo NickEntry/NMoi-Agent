@@ -512,7 +512,8 @@ internal fun ChatScreen(
         notice = "正在收尾这段录音…"
         scope.launch {
             val loaded = withContext(Dispatchers.IO) {
-                session.stop().mapCatching { file -> FileAttach.readFile(file, "audio/mp4") }
+                // `mapCatching` 的 lambda 要交出**值**：直接交 `Result` 会套成 Result<Result<…>>。
+                session.stop().mapCatching { file -> FileAttach.readFile(file, "audio/mp4").getOrThrow() }
             }
             loaded.onSuccess { pending ->
                 pendingFiles = pendingFiles + pending
