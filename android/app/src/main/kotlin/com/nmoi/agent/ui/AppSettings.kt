@@ -126,12 +126,10 @@ internal object AppSettings {
      * 关着的时候一次 429 就是一次失败；开着的时候 core 会按出厂那张表等一会儿再发，
      * 最长等 180 秒——那段时间界面上只有"在跑"，所以默认不替用户做这个决定。
      */
-    fun retry(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_RETRY, false)
+    fun retry(context: Context): Boolean = prefs(context).getBoolean(KEY_RETRY, false)
 
     fun setRetry(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_RETRY, enabled).apply()
+        prefs(context).edit().putBoolean(KEY_RETRY, enabled).apply()
         NLog.i("Settings", "失败自动重试：${if (enabled) "开" else "关"}")
     }
 
