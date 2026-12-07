@@ -301,9 +301,26 @@ internal object McpRepository {
      * 连一次，拿工具清单。**成功与失败都落盘**：面板上下一次打开就能说出上次的结果，
      * 而不是又从"还没连过"开始。
      */
-    suspend fun probe(context: Context, server: McpServerConfig): Result<McpProbe> {
+    suspend fun probe(context: Context, server: McpServerConfig): Result<McpProbe> =
+        probe(context, server, save = true)
+
+    /**
+     * 探一次，**不往 `mcp.json` 里写**（D521）。
+     *
+     * 搜索通道那台服务器是拼出来的（id `web`），它不在 MCP 清单里；
+     * 让它走 `probe` 会顺手触发一次按 id 匹配的 `save`——内容虽然不变，
+     * 但 `mcp.json` 会多一次写入，而"谁写了我这份配置"以后会是个问题。
+     */
+    suspend fun probeOnce(context: Context, server: McpServerConfig): Result<McpProbe> =
+        probe(context, server, save = false)
+
+    private suspend fun probe(
+        context: Context,
+        server: McpServerConfig,
+        save: Boolean,
+    ): Result<McpProbe> {
         val row = runCatching { spec(context, server) }.getOrElse {
-            remember(context, server.id, null, it.message.orEmpty(), emptyList(), "", "")
+            if (save) remember(context, server.id, null, it.message.orEmpty(), emptyList(), "", "")
             return Result.failure(it)
         }
         val result = NmoiFfi.mcpProbe(row)
@@ -311,15 +328,17 @@ internal object McpRepository {
             onSuccess = { envelope ->
                 // `input_schema` 原样留成文本：它是给模型看的声明，中间不改一个字节。
                 val tools = readTools(envelope.optJSONArray("tools"), withSchema = true)
-                remember(
-                    context,
-                    server.id,
-                    true,
-                    "",
-                    tools,
-                    envelope.optString("name", ""),
-                    envelope.optString("protocol", ""),
-                )
+                if (save) {
+                    remember(
+                        context,
+                        server.id,
+                        true,
+                        "",
+                        tools,
+                        envelope.optString("name", ""),
+                        envelope.optString("protocol", ""),
+                    )
+                }
                 Result.success(
                     McpProbe(
                         protocol = envelope.optString("protocol", ""),
@@ -330,7 +349,9 @@ internal object McpRepository {
                 )
             },
             onFailure = { failure ->
-                remember(context, server.id, false, failure.message.orEmpty(), emptyList(), "", "")
+                if (save) {
+                    remember(context, server.id, false, failure.message.orEmpty(), emptyList(), "", "")
+                }
                 Result.failure(failure)
             },
         )

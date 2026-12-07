@@ -383,14 +383,13 @@ internal fun ChatScreen(
     var thinkingSheet by remember { mutableStateOf(false) }
     /** 发送队列那一层小窗（长按发送键进）。 */
     var queueSheet by remember { mutableStateOf(false) }
-    /** 「网络搜索」那一层（D520）：挑一家、贴 key、加一台 MCP 服务器。 */
+    /** 「网络搜索」那一层（D521）：配一家、贴 key、测一次。 */
     var searchOpen by remember { mutableStateOf(false) }
-    /** 已配的 MCP 服务器：只用来回答"现在搜索用的是谁"。打开那一层时现读一次。 */
-    var searchServers by remember { mutableStateOf(listOf<McpServerConfig>()) }
+    /** 配齐了没有（地址 + key）。那颗放大镜的颜色与读屏文案靠它。 */
+    var searchReady by remember { mutableStateOf(false) }
     LaunchedEffect(searchOpen) {
-        if (searchOpen) {
-            searchServers = withContext(Dispatchers.IO) { McpRepository.load(context) }
-        }
+        // 开与关都读一次：面板里刚存完、刚清掉，回来时这一格要跟着变。
+        searchReady = withContext(Dispatchers.IO) { SearchRepository.configured(context) }
     }
 
     /** 「＋」面板（D208）：附件入口在这里，不再靠一句"待接"。 */
@@ -2315,7 +2314,7 @@ internal fun ChatScreen(
                     onPickFiles = { pickFiles.launch("*/*") },
                     onPlus = { plusMenu = true },
                     onSearch = { searchOpen = true },
-                    searchName = searchSummary(searchServers),
+                    searchReady = searchReady,
                     onTools = { toolsPanel = true },
                     onFiles = { filesPanel = true },
                     imageCapability = imageCapability,
@@ -2831,10 +2830,11 @@ internal fun ChatScreen(
         }
 
         if (searchOpen) {
-            SearchProviderSheet(
-                existing = searchServers,
+            SearchPanel(
+                // 这个模型能不能自己调工具：`null`（不知道）按"能"处理，与 core 同一套判据。
+                toolsCapable = currentModel?.tools != false,
                 onDismiss = { searchOpen = false },
-                onChanged = { searchServers = it },
+                onChanged = { searchReady = SearchRepository.configured(context) },
             )
         }
 
@@ -6459,8 +6459,8 @@ private fun Composer(
     onPlus: () -> Unit,
     /** 「网络搜索」那一层（D520）。 */
     onSearch: () -> Unit = {},
-    /** 已经配好的搜索服务商（`null` = 还没配）。只用于把状态说清，不参与开与关。 */
-    searchName: String? = null,
+    /** 搜索配齐了没有。只用于把那颗放大镜画对，不参与开与关。 */
+    searchReady: Boolean = false,
     /** `false` = 这个模型明确不收图（灰掉「图片」那一项并给原因）。 */
     imageCapability: Boolean?,
     /** 这一轮上下文里已经有几张图（D248）：`View-Image` 拉进来的那些。 */
@@ -6622,11 +6622,11 @@ private fun Composer(
                     // 网络搜索（D520）：配过一次就变成"能搜"，没配就打开配的那一层。
                     IconActionButton(
                         image = ActionIcons.SearchInput,
-                        description = if (searchName == null) "网络搜索（还没配）" else "网络搜索：$searchName",
+                        description = if (searchReady) "网络搜索（已配）" else "网络搜索（还没配）",
                         onClick = onSearch,
                         compact = true,
                         // 配了就给主色：一眼看出这颗现在是活的。
-                        tint = if (searchName != null) MaterialTheme.colorScheme.primary else null,
+                        tint = if (searchReady) MaterialTheme.colorScheme.primary else null,
                     )
                     // 思考强度（D402）：仪表盘 + 底下的星图 + 英文档位名。
                     // 星图表达速度，名字是档位缩写——两个线索都在这一颗按钮上。

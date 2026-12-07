@@ -419,6 +419,10 @@ internal object TurnRepository {
                     // core 只接、不连——声明时连一次会让"声明出去了、其实连不上"变成常态。
                     .also { row ->
                         val mcp = McpRepository.turnJson(context)
+                        // 网络搜索（D521）：它是**内置通道**，不在 mcp.json 里，
+                        // 但递进 core 的形状与一台 MCP 服务器完全一样（id `web`），
+                        // 所以模型看到的是 `mcp__web__<对面工具>`，落库也走同一条工具块的路。
+                        SearchRepository.turnSpec(context)?.let { mcp.put(it) }
                         if (mcp.length() > 0) row.put("mcp", mcp)
                     }
                     // 语音现状（0.17c）：`Voice-Caps` 只读这一段。没配就不发——
