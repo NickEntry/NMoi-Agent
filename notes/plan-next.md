@@ -388,20 +388,23 @@ FFI/JNI 一条（JNI 100 → 101）、菜单项接上（成功后压一层新页
 
 ---
 
-## 2.24 这一轮做完的（D520，2026-12-06）
+## 2.24 这一轮做完的（D521，2026-12-06 深夜）
 
-**网络搜索**：`SearchPresets`（八家预置：地址 / 请求头名 / 前缀 / 一句实话；纯逻辑、10 条单测）、
-`SearchProviderSheet`（挑一家 → 地址可改 → 贴 key → 加一台 → 立刻 probe）。
-走的是**已有 MCP 管道**（D505–D509），所以工具注册、开关、本轮带不带全都免费复用。
-key 只进请求头：拼值时不重复 `Bearer`、地址里带 `key=` 会被拦、落盘走 `Vault` 密文。
-聊天页那颗放大镜配好之后变主色，读屏念「网络搜索：Tavily · N 个工具」。
+**搜索内置**：`SearchChannel`（八家预置 + 请求头拼法 + `argumentsFor` 按对面 schema 填参数；
+纯逻辑、18 条单测）、`SearchRepository`（`search.json` + `Vault` 存 key + 合成一台 id `web`
+的服务器 + `turnSpec`）、`SearchPanel`（八家 chip / 地址 / key / 条数 / 抓正文 / 测一下）。
+`TurnRepository` 把它并进这一轮的 `mcp` 数组——**落库就是正常的工具块**。
+D520 那版"MCP 页预置"已删除：MCP 页回到"想填什么填什么"。
 
-DeepSeek 与 Grok **地址留空**：这两家官方没有托管的搜索 MCP（一个是 REST Search&Fetch，
-一个是 Responses API 内置工具），地址要用户填自己那台——不编。
+参数（模型自己填）：query / count / include_domains / exclude_domains / freshness / fetch；
+对面没声明的字段不发，并回报"这家不支持"。
 
-验证：`SearchPresetsTest` 10 条 + 六个源码对账脚本 + JNI 仍 102；`android-check` 47697957602、
-`ci` 47697957528（APK 22,373,222 / `ddc51ce9`；中途红过一次：测试函数名里有 `-`）。
-**未实测**：真机上贴 key 加一台、probe 拿回工具、模型真的调一次搜索、停用后不再被调（V244）。
+验证：`SearchChannelTest` 18 条 + 六个源码对账脚本；`android-check` 47758348994、
+`ci` 47758348988（APK 22,392,002 / `c0336c28`，JNI 102）。
+**未实测**：真机上贴 key「测一下」、模型真调一次、工具块真的落库（V244）。
+
+**下一步（D522，未做）**：文本工具协议——不支持工具调用的模型，工具说明进提示词、
+输出里的 `<tool>` 解析回工具块、请求里去掉 `tools` 字段。落点写在 `decisions.md` D522。
 
 ---
 
