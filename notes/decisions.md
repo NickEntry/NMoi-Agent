@@ -9187,3 +9187,64 @@ fetch            要不要让对面把正文带回来（只在对面声明了布
   sha256 前 32 `443db5e0bb48f3dbfa37daea61c18137`，JNI 仍 102）。
 - **未实测**（`verification-sheet.md` V245）：真机上一台不支持工具调用的模型真的照着提示词
   调一次搜索、库里出现工具块、换成支持工具的模型继续聊历史不重排。
+
+## D523 ASR：一套 OpenAI 兼容转写 + 自定义端点，不内建某一家（2026-12-07）
+
+用户 2026-12-07 问：ASR 是挑一家适配，还是"常见常用的适配做好、用户自己下载和管理模型"。
+答案是**前者为主、后者不做**，理由如下（细节和表格在 `modality.md` §8）。
+
+### 为什么是"一套 OpenAI 兼容"
+
+`POST {base_url}/audio/transcriptions`（multipart：`file` / `model` / 可选 `language` / `prompt` /
+`response_format`）已经是事实标准，OpenAI、Groq、DeepInfra、Fireworks、SiliconFlow、LM Studio、
+本机 `faster-whisper-server`、`whisper.cpp` 的 server 示例都照着它实现。
+一套适配 = 覆盖绝大多数，而且与现有"供应商自定义 base_url + key + model"完全同构：
+用户加一条"本机 whisper"或"Groq"，ASR 就配好了。
+
+### 为什么不在 App 里下载/管理语音模型
+
+- 要一条新的 native 构建链（`whisper.cpp` 走 CMake + NDK，而 `.so` 是 `cargo ndk` 出的）；
+- 模型 75 MB（tiny）到 3 GB（large-v3），还要管校验、版本、磁盘、内存峰值（Android 上 large 跑不动）；
+- **而且这件事已经有更好的答案**：本机起一个 OpenAI 兼容的服务（faster-whisper-server /
+  whisper.cpp server），用户得到离线与隐私，我们一行 native 代码都不写。
+  更省事的做法是让 `whisper.cpp` 以 stdio MCP / 本地进程跑——MCP 那条通道（D505）本来就能起进程。
+
+### 与 `ModelRole::Audio` 的关系
+
+现在的"听觉覆盖"是**让多模态模型听音频**（`complete(audio=…)`）：只有少数模型吃、按 token 计费、
+长音频很贵。它是兜底，不是 ASR。ASR 做成独立一档（`files/asr.json` + Vault key），
+`RoleRunner.transcribeAudio` 优先用它，没配就退回"模型自己听"。
+
+### 否掉了什么
+
+- 否掉"内建某一家"：锁死一家等于把换供应商的成本转给用户，而接口本来就是同一个。
+- 否掉"App 内模型下载器"：见上。唯一会翻案的条件是用户明确要"一键离线"，
+  且接受 CI 加一条 CMake 构建链 + 只做 small 以下（`modality.md` §10 写了代价）。
+
+## D524 「查看图片」→「查看媒体」：登记那半已经有了，缺的是发得出去（2026-12-07）
+
+用户 2026-12-07：把「查看图片」改成「查看媒体」，图片 / 视频 / 音频三类都要支持。
+
+读代码之后发现一个**好消息**：核心里已经按四类分好了——`MediaKind { Image, Video, Audio,
+Document }`、`ContextImage.kind`、`View-Image` 认四类扩展名并按 kind 给不同上限。
+缺的是三样：**工具名与描述还写着"图片"**、**`runtime` 只把 image 序列化出去**、
+**`ProviderCapabilities` 没有 audio / video 的位置**。
+
+所以这是"补一半"，不是"从零写"。分五步，每步单独可验，落在 `modality.md` §9.2：
+
+1. 能力位（`audio` / `video` / `document`）+ 按能力**拒绝**并给出路（不做序列化）；
+2. 按 kind 序列化：先 Gemini（四类全收 `inline_data`），再 Responses / Anthropic / OpenAI 兼容；
+   顺带把"媒体字节 → token"接进预算（现在图片都不计，两条压缩线对它是瞎的）；
+3. 音频优先**转写**（配了 ASR 就不发原始音频）；
+4. 视频的两条替代路：**抽帧**（平台解码，不用 ffmpeg）/ **转写音轨**，都失败就说只看到元数据；
+5. 收集端：「＋」面板真的能选视频，芯片按类显示。
+
+### 为什么视频不能"整段默认发"
+
+只有 Gemini 收视频，且 `modality.md` §3 量过：1 分钟 6k–18k token、10 分钟 6–18 万。
+默认发原件等于"换个模型就整条请求失败"，所以默认抽帧，用户坚持才发整段，并写清代价。
+
+### 改名怎么处理旧历史
+
+`View-Image` → `View-Media`：旧消息里的 `View-Image` 调用**不迁移**（它只是记录，不会被执行，
+工具卡照常显示）。这是唯一的兼容面，不需要库迁移。
