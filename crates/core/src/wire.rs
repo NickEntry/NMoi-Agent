@@ -46,14 +46,31 @@ impl WireMessage {
 
 /// 把历史展开成上游要的形状。
 pub fn expand(messages: &[Message]) -> Result<Vec<WireMessage>, ChatError> {
+    expand_for(messages, false)
+}
+
+/// 同上，但可以要求**降级成纯文本**（D522）。
+///
+/// `downgrade = true` 时：`tool_calls` 不再走结构化字段，而是并进正文
+/// （`<tool name="x">{json}</tool>`，与提示词里教的那一种**同一个形状**）；
+/// `role = tool` 的结果也不发成 tool 消息，而是并进上一条 assistant 的正文。
+///
+/// **只有展开这一层变**：库里永远是工具块（用户 2026-12-06 的原话：
+/// "存储的时候依旧按正常的工具块存储，只是在请求的时候把它转换成模型能理解的格式"）。
+/// 所以同一个会话换一个支持工具的模型继续聊，历史照样是工具卡，不重排、不丢。
+pub fn expand_for(messages: &[Message], downgrade: bool) -> Result<Vec<WireMessage>, ChatError> {
     let mut out = Vec::new();
     for message in messages {
-        expand_one(message, &mut out)?;
+        expand_one(message, downgrade, &mut out)?;
     }
     Ok(out)
 }
 
-fn expand_one(message: &Message, out: &mut Vec<WireMessage>) -> Result<(), ChatError> {
+fn expand_one(
+    message: &Message,
+    downgrade: bool,
+    out: &mut Vec<WireMessage>,
+) -> Result<(), ChatError> {
     if message.archived_ref.is_some() {
         return Err(ChatError::Unsupported(format!(
             "消息 {} 的内容在归档里（形态 {}），发请求前需要先取回原文",
@@ -114,6 +131,7 @@ fn expand_one(message: &Message, out: &mut Vec<WireMessage>) -> Result<(), ChatE
                 if !tools.is_empty() {
                     flush(
                         message,
+                        downgrade,
                         &mut text,
                         &mut tools,
                         &mut reasoning,
@@ -144,6 +162,7 @@ fn expand_one(message: &Message, out: &mut Vec<WireMessage>) -> Result<(), ChatE
     if !text.trim().is_empty() || !tools.is_empty() || (!emitted_first && reasoning.is_some()) {
         flush(
             message,
+            downgrade,
             &mut text,
             &mut tools,
             &mut reasoning,
@@ -164,8 +183,10 @@ fn push_text(into: &mut String, value: &str) {
     into.push_str(value);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn flush(
     message: &Message,
+    downgrade: bool,
     text: &mut String,
     tools: &mut Vec<OutgoingToolCall>,
     reasoning: &mut Option<String>,
@@ -174,6 +195,9 @@ fn flush(
 ) -> Result<(), ChatError> {
     if tools.is_empty() && text.trim().is_empty() {
         return Ok(());
+    }
+    if downgrade {
+        return flush_text(message, text, tools, reasoning, emitted_first, out);
     }
     let mut wire = WireMessage::assistant(message.id.clone(), message.source, std::mem::take(text));
     if !*emitted_first {
@@ -201,6 +225,72 @@ fn flush(
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: Some(call.id),
+            source: SourceTag::ToolResult,
+        });
+    }
+    Ok(())
+}
+
+/// 降级展开：调用写成正文里的 `<tool name="x">{json}</tool>`，结果并成一段文字。
+///
+/// 形状与 `toolparse::FORMAT_HINT` 教给模型的**完全一致**——模型照着提示词写过一次，
+/// 历史里就是它认得的那个样子；它照着历史再写，也能被认回来。
+fn flush_text(
+    message: &Message,
+    text: &mut String,
+    tools: &mut Vec<OutgoingToolCall>,
+    reasoning: &mut Option<String>,
+    emitted_first: &mut bool,
+    out: &mut Vec<WireMessage>,
+) -> Result<(), ChatError> {
+    let mut body = std::mem::take(text);
+    let calls = std::mem::take(tools);
+    for call in &calls {
+        if !body.is_empty() {
+            body.push_str("\n\n");
+        }
+        // 参数原样放进去：它是模型给的 JSON 文本，这里不重排（重排会改掉它的写法）。
+        body.push_str(&format!(
+            "<tool name=\"{}\">{}</tool>",
+            call.name, call.arguments
+        ));
+    }
+    if body.trim().is_empty() {
+        return Ok(());
+    }
+    let mut wire = WireMessage::assistant(message.id.clone(), message.source, body);
+    if !*emitted_first {
+        wire.reasoning = reasoning.take();
+        *emitted_first = true;
+    }
+    out.push(wire);
+
+    if calls.is_empty() {
+        return Ok(());
+    }
+    // 结果：一条 assistant 文本，带上每次调用的产出。用 assistant 而不是 user，
+    // 是因为它不是用户说的话；模型看到的是"这些调用的结果"，与 tool 消息同一个语义。
+    let mut results = String::new();
+    for call in &calls {
+        let output = message
+            .tool_calls()
+            .into_iter()
+            .find(|tool| tool.call_id == call.id)
+            .map(|tool| tool.output.clone())
+            .unwrap_or_default();
+        if !results.is_empty() {
+            results.push_str("\n\n");
+        }
+        results.push_str(&format!("〔{} 的结果〕\n{}", call.name, output));
+    }
+    if !results.trim().is_empty() {
+        out.push(WireMessage {
+            id: message.id.clone(),
+            role: Role::Assistant,
+            content: results,
+            reasoning: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
             source: SourceTag::ToolResult,
         });
     }

@@ -308,6 +308,10 @@ pub fn run_turn<T: Transport>(
     // 到上限之后**再给一轮**：这一轮不带工具，让它把话说完（D244）。
     // 直接返回的话，用户看到的是"回答被砍了一半"，而他什么都没做错。
     let mut wrap_up = false;
+    // 这个模型用文本协议（D522）：工具说明进提示词、请求里不发 `tools`。
+    // 判据只有一位：`base.text_tools`（调用方按模型能力设）。不在这里再猜一次——
+    // "名单是空的"既可能是模型不支持工具，也可能是用户把工具全关了，两者不该混。
+    let text_tools = base.text_tools;
     // 这一轮撤回过没有（D336）：一轮最多撤回一条、最多重发一次。
     let mut shrunk = false;
     // 这一轮清单里那些图的字节（D269）：`request` 每轮从 `base` 重建，所以每轮都要重挂，
@@ -328,8 +332,9 @@ pub fn run_turn<T: Transport>(
         // 所以每轮发请求之前并一次——不然要等下一次对话才带得上（用户 2026-11-06 报的）。
         attach_context_images(&mut request, ctx, &mut context_images);
         // 冻结过就按冻结的名单，否则按 policy 现算（D76）。
-        request.tools = if wrap_up {
+        request.tools = if wrap_up || text_tools {
             // 收尾那一轮不给工具：给了它就会继续调，永远收不了尾。
+            // 文本协议下也一样：说明在提示词里，`tools` 字段一个都不发。
             Vec::new()
         } else {
             let specs = match ctx.declared {
@@ -1270,6 +1275,61 @@ mod tests {
         assert!(
             seen[1].contains("data:image/png;base64,"),
             "第 2 轮就该带上它：{}",
+            seen[1]
+        );
+    }
+
+    /// 文本协议（D522）：模型不支持工具调用时，调用写在正文里也能被认回来，
+    /// 并且**落库仍然是工具块**——用户 2026-12-06 那句话的判据。
+    #[test]
+    fn a_model_without_tool_calls_uses_the_text_protocol_and_still_stores_tool_blocks() {
+        let (_dir, workspace, policy) = setup();
+        let ctx = ToolContext::new(&policy, Some(&workspace));
+        let transport = Scripted::new(vec![
+            text_body("我读一下\n<tool name=\"read_file\">{\"path\":\"a.txt\"}</tool>"),
+            text_body("第二行是：第二行"),
+        ]);
+        let client = ChatClient::new(transport.clone());
+        let registry = ToolRegistry::workspace_defaults();
+        let mut base = base_request();
+        base.text_tools = true;
+
+        let report = run_turn(
+            &client,
+            &base,
+            &history(),
+            &registry,
+            &ctx,
+            &TurnConfig::default(),
+            &NeverCancel,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(report.rounds, 2, "{report:?}");
+        assert!(report.finished);
+        assert_eq!(report.tool_calls.len(), 1, "正文里的调用要被执行");
+        assert_eq!(report.tool_calls[0].name, "read_file");
+
+        let seen = transport.requests();
+        assert!(
+            !seen[0].contains("\"tools\""),
+            "文本协议下请求里不该有 tools 字段：{}",
+            seen[0]
+        );
+        assert!(
+            !seen[1].contains("\"tool_calls\""),
+            "历史里的工具块要降级成正文，不是结构化 tool_calls：{}",
+            seen[1]
+        );
+        assert!(
+            seen[1].contains("<tool name=\"read_file\">"),
+            "降级之后应当看到教给模型的那个形状：{}",
+            seen[1]
+        );
+        assert!(
+            seen[1].contains("第二行"),
+            "工具结果要以文字进请求：{}",
             seen[1]
         );
     }

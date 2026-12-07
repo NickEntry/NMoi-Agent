@@ -129,6 +129,12 @@ impl ToolDrop {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolPlan {
     pub declared: Vec<String>,
+    /// 模型不支持工具调用时，**改用文本协议**的那几件（D522）。
+    ///
+    /// 它们不进请求的 `tools` 字段（那个字段根本不发），而是渲染进提示词：
+    /// 名字、用途、参数 schema、调用格式。与 `declared` 不共存——同一个工具
+    /// 不会既声明又写进提示词，否则模型会两种方式各调一次。
+    pub text: Vec<String>,
     pub dropped: Vec<(String, ToolDrop)>,
     /// 启用了但没连上的 MCP 服务器（去重、有序）。UI 上该在设置页提示重连。
     pub mcp_not_connected: Vec<String>,
@@ -137,6 +143,16 @@ pub struct ToolPlan {
 impl ToolPlan {
     pub fn declares(&self, name: &str) -> bool {
         self.declared.iter().any(|item| item == name)
+    }
+
+    /// 这一条走的是文本协议（模型不支持工具调用时的路）。
+    pub fn texts(&self, name: &str) -> bool {
+        self.text.iter().any(|item| item == name)
+    }
+
+    /// 这一轮有没有工具可用——不管走的是声明还是文本协议。
+    pub fn has_any(&self) -> bool {
+        !self.declared.is_empty() || !self.text.is_empty()
     }
 
     pub fn drop_reason(&self, name: &str) -> Option<&ToolDrop> {
@@ -200,11 +216,48 @@ pub fn plan_tools(
     let mut plan = ToolPlan::default();
 
     if !capabilities.tools {
-        // 模型不支持工具：一个都不声明。这里不判别的条件——判了也没用，
-        // 请求里根本不该出现 tools 字段。
+        // 模型不支持工具调用（D522）：请求里**不出现 `tools` 字段**，
+        // 但能用的那几件不丢——它们改走文本协议（工具说明进提示词，
+        // 调用写在正文里，由 `toolparse` 认回来）。
+        //
+        // 门控照旧：不该给的（没绑工作区、本地工具关了、用户单独关掉的、MCP 没连上）
+        // 一条都不进提示词——写进提示词等于把工具递给它，与"声明"是同一件事。
         for name in registry.names() {
-            plan.dropped
-                .push((name.to_string(), ToolDrop::ModelHasNoTools));
+            let Some(capability) = registry.capability_of(name) else {
+                continue;
+            };
+            if is_mcp_tool(name) {
+                match mcp_server_of(name) {
+                    None => plan
+                        .dropped
+                        .push((name.to_string(), ToolDrop::McpNameNotAttributable)),
+                    Some(server) if !connected_mcp.iter().any(|up| up == server) => {
+                        plan.dropped.push((
+                            name.to_string(),
+                            ToolDrop::McpNotConnected {
+                                server: server.to_string(),
+                            },
+                        ));
+                    }
+                    Some(_) => plan.text.push(name.to_string()),
+                }
+                continue;
+            }
+            if switches.disabled.iter().any(|off| off == name) {
+                plan.dropped.push((name.to_string(), ToolDrop::ToolOff));
+                continue;
+            }
+            if axis_of(capability) == ToolAxis::Local && !switches.local {
+                plan.dropped
+                    .push((name.to_string(), ToolDrop::LocalToolsOff));
+                continue;
+            }
+            match policy.check(capability) {
+                Ok(()) => plan.text.push(name.to_string()),
+                Err(reason) => plan
+                    .dropped
+                    .push((name.to_string(), ToolDrop::Policy(reason))),
+            }
         }
         return plan;
     }
@@ -463,8 +516,12 @@ mod tests {
         ));
     }
 
+    /// 不支持工具调用的模型（D522）：**请求里不声明**，但能用的那几件改走文本协议。
+    ///
+    /// 这一条钉的是"不丢工具"：以前这里全丢（`ModelHasNoTools`），于是这种模型
+    /// 连搜索都用不了；现在工具进提示词、调用写在正文里，门控照旧。
     #[test]
-    fn a_model_without_tools_declares_nothing_and_says_why() {
+    fn a_model_without_tools_gets_the_text_protocol_not_silence() {
         let mut caps = ProviderCapabilities::openai_like();
         caps.tools = false;
         let plan = plan_tools(
@@ -477,12 +534,65 @@ mod tests {
             &caps,
             &["fs".to_string()],
         );
+        // 请求里一条都不声明（这个模型的请求根本不该带 tools 字段）。
         assert!(plan.declared.is_empty());
-        assert_eq!(plan.dropped.len(), registry().len());
-        assert!(plan
-            .dropped
-            .iter()
-            .all(|(_, reason)| *reason == ToolDrop::ModelHasNoTools));
+        // 但能用的都在文本协议那一栏里。
+        assert!(plan.texts("read_file"));
+        assert!(plan.texts("mcp__fs__read"));
+        assert!(plan.has_any());
+        // 门控照旧：本地开关关掉的那几件不进提示词。
+        assert_eq!(
+            plan.drop_reason("run_shell"),
+            Some(&ToolDrop::LocalToolsOff)
+        );
+    }
+
+    /// 本地工具全关：文本协议那一栏也不该出现它们——写进提示词等于把工具递给它。
+    #[test]
+    fn text_protocol_respects_the_local_switch() {
+        let mut caps = ProviderCapabilities::openai_like();
+        caps.tools = false;
+        let plan = plan_tools(
+            &registry(),
+            &ToolSwitches {
+                local: false,
+                ..ToolSwitches::default()
+            },
+            &permissive(),
+            &caps,
+            &["fs".to_string()],
+        );
+        assert!(!plan.texts("run_shell"));
+        assert_eq!(
+            plan.drop_reason("run_shell"),
+            Some(&ToolDrop::LocalToolsOff)
+        );
+        // 工作区工具没有独立开关：照样进文本协议。
+        assert!(plan.texts("read_file"));
+    }
+
+    /// MCP 没连上：文本协议那一栏也不该出现（"启用着却一条都不声明"同样适用于提示词）。
+    #[test]
+    fn text_protocol_skips_unconnected_mcp() {
+        let mut caps = ProviderCapabilities::openai_like();
+        caps.tools = false;
+        let plan = plan_tools(
+            &registry(),
+            &ToolSwitches {
+                local: true,
+                ..ToolSwitches::default()
+            },
+            &permissive(),
+            &caps,
+            &[],
+        );
+        assert!(!plan.texts("mcp__fs__read"));
+        assert_eq!(
+            plan.drop_reason("mcp__fs__read"),
+            Some(&ToolDrop::McpNotConnected {
+                server: "fs".to_string()
+            })
+        );
     }
 
     /// 换模型只影响这一份计划，`ToolSwitches` 一个字节都不动（D79）。

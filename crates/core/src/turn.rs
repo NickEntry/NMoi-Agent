@@ -95,6 +95,17 @@ impl TurnPlan {
         &self.tools.declared
     }
 
+    /// 这一轮走**文本协议**的那几件（D522）。模型不支持工具调用时它们不进请求，
+    /// 而是渲染进提示词；`declared_tools` 在这种情况下是空的。
+    pub fn text_tools(&self) -> &[String] {
+        &self.tools.text
+    }
+
+    /// 这个模型用文本协议（工具说明进提示词、请求里不发 `tools`）。
+    pub fn uses_text_protocol(&self) -> bool {
+        self.capabilities.tools == false
+    }
+
     pub fn context_window(&self) -> u64 {
         self.profile.context_window
     }
@@ -109,6 +120,9 @@ impl TurnPlan {
     /// 工具声明要靠 registry 现取（这里只有名字）。
     pub fn apply(&self, request: &mut ChatRequest) {
         request.model = self.model.clone();
+        // 文本协议（D522）：这一位决定"历史里的工具块怎么发"与"要不要发 tools 字段"。
+        // 与 `declared_tools` 同一处冻结，免得两处判断在同一次请求里打架。
+        request.text_tools = self.uses_text_protocol();
         request.thinking = self
             .thinking
             .setting()
@@ -124,6 +138,24 @@ impl TurnPlan {
     /// 某个工具这次为什么没声明（`None` = 声明了或者压根没这个工具）。
     pub fn tool_drop_reason(&self, name: &str) -> Option<&crate::gate::ToolDrop> {
         self.tools.drop_reason(name)
+    }
+
+    /// 把工具说明渲染成**给模型读的一段文字**（D522）。
+    ///
+    /// 只有文本协议那几件（`tools.text`）——`declared` 在那种模型上是空的。
+    /// 返回空串 = 这一轮没有工具可用，调用方不必往提示词里加东西。
+    pub fn tool_instructions(&self, registry: &ToolRegistry) -> String {
+        if self.tools.text.is_empty() {
+            return String::new();
+        }
+        let specs = registry.specs_named(&self.tools.text);
+        let mut out = crate::tooldefs::render_text(&specs);
+        if out.is_empty() {
+            return out;
+        }
+        out.push('\n');
+        out.push_str(crate::toolparse::FORMAT_HINT);
+        out
     }
 
     /// 声明表里有没有 MCP 工具——压缩、标题这些旁路调用要据此决定带不带工具声明。
@@ -269,5 +301,48 @@ mod tests {
         let frozen = plan(None);
         assert!(!frozen.declares_mcp());
         assert!(frozen.mcp_not_connected().is_empty());
+    }
+
+    /// 文本协议（D522）：`tool_instructions` 要把"有哪些工具 + 怎么调"渲染成一段话，
+    /// 并且**没有工具时一个字都不加**（空串 = 提示词里不出现这一段）。
+    #[test]
+    fn tool_instructions_render_the_text_protocol() {
+        use crate::tools::{Tool, ToolContext, ToolOutcome};
+        use serde_json::json;
+
+        struct Fake;
+        impl Tool for Fake {
+            fn name(&self) -> &str {
+                "web_search"
+            }
+            fn description(&self) -> &str {
+                "搜网页"
+            }
+            fn schema(&self) -> serde_json::Value {
+                json!({"type": "object", "properties": {"query": {"type": "string"}}})
+            }
+            fn capability(&self) -> crate::policy::Capability {
+                crate::policy::Capability::Network
+            }
+            fn invoke(&self, _args: &serde_json::Value, _ctx: &ToolContext<'_>) -> ToolOutcome {
+                ToolOutcome::ok("ok")
+            }
+        }
+
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(Fake));
+
+        let mut frozen = plan(None);
+        // 没有文本工具：一个字都不加。
+        assert!(frozen.tool_instructions(&registry).is_empty());
+
+        // 文本协议那一栏由 `plan_tools` 填；这里直接给（冻结之后不再重算）。
+        frozen.tools.text = vec!["web_search".to_string()];
+        let text = frozen.tool_instructions(&registry);
+        assert!(text.contains("web_search"), "{text}");
+        assert!(text.contains("搜网页"), "{text}");
+        assert!(text.contains("\"query\""), "参数 schema 要在里面：{text}");
+        // 格式说明来自 `toolparse`，与解析器同一份。
+        assert!(text.contains(crate::toolparse::FORMAT_HINT), "{text}");
     }
 }

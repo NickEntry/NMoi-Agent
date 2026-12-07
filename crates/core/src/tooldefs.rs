@@ -27,6 +27,35 @@ pub struct ToolOverride {
     pub parameters: Option<Value>,
 }
 
+/// 把工具体渲染成**给模型读的一段说明**（D522：模型不支持工具调用时走这条路）。
+///
+/// 形状与 `toolparse::FORMAT_HINT` 那一段配合使用：这里说"有哪些工具、各要什么参数"，
+/// 那一段说"怎么把它们写出来"。两边都不重复对方的活。
+///
+/// 参数用 JSON 原文（`parameters` 是 schema，已经是 JSON 值）：**不重排、不简化**——
+/// 模型看不懂 `$ref` 的时候，简化过的 schema 只会让它编一个更像样的错参数。
+pub fn render_text(specs: &[ToolSpec]) -> String {
+    if specs.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("可用的工具：\n");
+    for spec in specs {
+        out.push_str("\n- ");
+        out.push_str(&spec.name);
+        if let Some(description) = &spec.description {
+            let line = description.trim().replace('\n', " ");
+            if !line.is_empty() {
+                out.push_str("：");
+                out.push_str(&line);
+            }
+        }
+        out.push_str("\n  参数：");
+        out.push_str(&spec.parameters.to_string());
+        out.push('\n');
+    }
+    out
+}
+
 /// 从一册（已合并的）世界书里取出所有工具覆写。
 ///
 /// 同一个工具写了多条时用**第一条**：它们是并列的条目，后写一条不该悄悄盖掉前一条。

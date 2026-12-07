@@ -128,6 +128,12 @@ pub struct ChatRequest {
     pub top_p: Option<f32>,
     pub stop: Vec<String>,
     pub tools: Vec<ToolSpec>,
+    /// 模型不支持工具调用时**改走文本协议**（D522）。
+    ///
+    /// `true` 时：工具说明已经由调用方渲染进提示词，`tools` 本该是空的；
+    /// 历史里的工具块在这一层降级成正文（`<tool name="x">{json}</tool>` + 结果段），
+    /// 请求里不会出现 `tools` 字段。库里仍然是工具块——变的只有发出去的那一份。
+    pub text_tools: bool,
     /// 每条消息带的图片（D208）。按消息 id 索引，`build_body` 时按 id 取。
     ///
     /// 为什么不塞进 `Message`：那会让 `Message` 多一份"字节存在别处"的字段，
@@ -153,6 +159,7 @@ impl ChatRequest {
             top_p: None,
             stop: Vec::new(),
             tools: Vec::new(),
+            text_tools: false,
             images: Vec::new(),
             reasoning_replay: ReasoningReplay::Auto,
             api_key: None,
@@ -1001,7 +1008,8 @@ pub fn build_body(request: &ChatRequest) -> Result<Value, ChatError> {
         )));
     }
     // 展开只做一次（D258）：库里一条消息可能发成 N 条，四个端口不再各猜一遍。
-    let wire = crate::wire::expand(&request.messages)?;
+    // 文本协议（D522）只改这一层：工具块降级成正文，其余一个字不动。
+    let wire = crate::wire::expand_for(&request.messages, request.text_tools)?;
     let mut body = match request.provider.kind {
         ProviderKind::OpenAiCompatible => openai_body(request, &wire)?,
         ProviderKind::OpenAiResponses => responses_body(request, &wire)?,
@@ -1110,7 +1118,10 @@ fn openai_body(
     if request.stream && request.provider.capabilities.streaming_usage {
         body["stream_options"] = json!({"include_usage": true});
     }
-    if !request.tools.is_empty() {
+    // 文本协议（D522）：工具说明已经在提示词里，请求里**一个 tools 字段都不发**。
+    // 调用方本该把 `tools` 清空；这里再挡一道——发出去的话，模型会看到两份说明，
+    // 而它并不支持结构化调用，那两份只会互相打架。
+    if !request.tools.is_empty() && !request.text_tools {
         let tools: Vec<Value> = request
             .tools
             .iter()
@@ -1291,7 +1302,7 @@ fn responses_body(
     if let Some(instructions) = instructions {
         body["instructions"] = Value::String(instructions);
     }
-    if !request.tools.is_empty() {
+    if !request.tools.is_empty() && !request.text_tools {
         let tools: Vec<Value> = request
             .tools
             .iter()
@@ -1383,7 +1394,7 @@ fn anthropic_body(
     if let Some(system) = system {
         body["system"] = Value::String(system);
     }
-    if !request.tools.is_empty() {
+    if !request.tools.is_empty() && !request.text_tools {
         let tools: Vec<Value> = request
             .tools
             .iter()
@@ -1427,7 +1438,7 @@ fn gemini_body(
             "Gemini 的思考回放要带 thoughtSignature 的 part，还没做".into(),
         ));
     }
-    if !request.tools.is_empty() {
+    if !request.tools.is_empty() && !request.text_tools {
         // 不做"看起来像那么回事"的转换：Gemini 要 OpenAPI 子集（type 大写、
         // 不支持 $ref/oneOf/anyOf），静默改写 schema 会让模型按错的形状出参数。
         return Err(ChatError::Unsupported(
