@@ -55,6 +55,9 @@ pub struct ContextImage {
     /// 走哪种块（`image_url` / `video_url` / `input_audio` / `file`）。
     /// 清单本身对四种一视同仁：都是"这一轮要通过参数发出去的东西"。
     pub kind: crate::message::MediaKind,
+    /// 时长（毫秒）。只有视频用得上：它的代价由**时长**决定，与文件大小无关
+    /// （10 秒 4K 与 10 秒 480p，帧数一样）。`None` = 没量过，按字节折一个保守值。
+    pub duration_ms: Option<u64>,
 }
 
 /// 四类各自的上限（D526）。**已经折好的值**（`0` 与超上限都在 [`MediaLimits::of`] 里处理）。
@@ -254,6 +257,7 @@ mod tests {
             mime: "image/jpeg".into(),
             bytes: 1024,
             kind: crate::message::MediaKind::Image,
+            duration_ms: None,
         }
     }
 
@@ -365,6 +369,7 @@ mod tests {
             mime: mime.into(),
             bytes: 1024,
             kind,
+            duration_ms: None,
         }
     }
 

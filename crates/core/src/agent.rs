@@ -304,6 +304,10 @@ pub fn run_turn<T: Transport>(
         .iter()
         .map(|message| u64::from(estimate_tokens(&message.content())))
         .sum();
+    // 媒体也要算进来（D524）：以前只数文本，两条压缩线对图/音频/视频是瞎的——
+    // 一个塞了 20 张截图的会话，面板上的占用可能连一半都不到，然后某一次请求直接撞上游硬顶。
+    // 这里按**请求上挂着的那一份**算（`base.images`），与真正发出去的东西是同一份。
+    spent = spent.saturating_add(crate::media_tokens::tokens_of_request(&base.images));
 
     // 到上限之后**再给一轮**：这一轮不带工具，让它把话说完（D244）。
     // 直接返回的话，用户看到的是"回答被砍了一半"，而他什么都没做错。
@@ -2014,6 +2018,7 @@ mod image_shrink_tests {
                 mime: "image/jpeg".into(),
                 bytes: 1000,
                 kind: MediaKind::Image,
+                duration_ms: None,
             },
             crate::images::MediaLimits::of(20, 4, 4, 4),
             0,

@@ -994,18 +994,13 @@ pub fn build_body(request: &ChatRequest) -> Result<Value, ChatError> {
             "messages 是空的：至少要有一条消息，否则上游只会回一个看不出原因的 400".into(),
         ));
     }
-    // 媒体块（D208 / 其他模态上下文）：现在只有 OpenAI 兼容端口会发。
-    // 其余三个端口**明确报错**——静默把图丢掉，用户会以为模型没看懂，其实是没发出去。
-    if !request.images.is_empty() && request.provider.kind != ProviderKind::OpenAiCompatible {
-        return Err(ChatError::Unsupported(format!(
-            "{} 端口的媒体发送还没做：这一轮带了 {} 个附件，先换 OpenAI 兼容端口",
-            request.provider.kind.as_str(),
-            request
-                .images
-                .iter()
-                .map(|(_, parts)| parts.len())
-                .sum::<usize>()
-        )));
+    // 媒体块（D208 / D524 第 2 步）：四个端口各一套形状，收不了的那一类**明确报错并点名**。
+    // 静默把一份媒体丢掉，用户会以为模型没看懂，其实是没发出去。
+    //
+    // 这一道是"端口形状"的闸，与"模型能力"那道（`View-Media` 登记前判的）不是同一件事：
+    // OpenAI 兼容端口收不了视频，哪怕某个模型号称收，这条路上也发不出去。
+    if let Some(problem) = media_problem(request) {
+        return Err(ChatError::Unsupported(problem));
     }
     // 展开只做一次（D258）：库里一条消息可能发成 N 条，四个端口不再各猜一遍。
     // 文本协议（D522）只改这一层：工具块降级成正文，其余一个字不动。
@@ -1022,6 +1017,26 @@ pub fn build_body(request: &ChatRequest) -> Result<Value, ChatError> {
     // 他那份优先（`overrides.apply` 在最后）。
     request.speed.apply(&mut body);
     Ok(request.provider.overrides.apply(body))
+}
+
+/// 这一轮的媒体在这个端口上有没有发不出去的。
+///
+/// 先看**端口形状**（`media_wire::block_for` 会不会拒），报错时把"带了什么"一起说清：
+/// 一句"不支持"没法让人判断是换模型、还是先转写。
+fn media_problem(request: &ChatRequest) -> Option<String> {
+    let kind = request.provider.kind;
+    for (_, parts) in &request.images {
+        for part in parts {
+            if let Err(reason) = crate::media_wire::block_for(kind, part) {
+                return Some(format!(
+                    "{} 端口发不出这一轮的附件（{}）：{reason}",
+                    kind.as_str(),
+                    crate::media_wire::tally(parts)
+                ));
+            }
+        }
+    }
+    None
 }
 
 fn apply_sampling(body: &mut Value, request: &ChatRequest) {
@@ -1091,6 +1106,20 @@ fn tool_input(call: &crate::message::OutgoingToolCall) -> Result<Value, ChatErro
     }
 }
 
+/// 这一条消息上挂着的媒体（D524）。四个端口都从这里取，取法只有一份：
+/// 按消息 id 找，找不到就是空——"没挂"与"挂了空列表"是同一件事，不必区分。
+fn media_of<'a>(
+    request: &'a ChatRequest,
+    id: &crate::ids::MessageId,
+) -> &'a [crate::message::ImagePart] {
+    request
+        .images
+        .iter()
+        .find(|(message, _)| message == id)
+        .map(|(_, parts)| parts.as_slice())
+        .unwrap_or(&[])
+}
+
 fn openai_body(
     request: &ChatRequest,
     wire: &[crate::wire::WireMessage],
@@ -1099,12 +1128,7 @@ fn openai_body(
     let mut messages = Vec::new();
     for message in wire {
         ensure_representable(message)?;
-        let images = request
-            .images
-            .iter()
-            .find(|(id, _)| id == &message.id)
-            .map(|(_, parts)| parts.as_slice())
-            .unwrap_or(&[]);
+        let images = media_of(request, &message.id);
         messages.push(openai_message(message, replay, images)?);
     }
 
@@ -1148,51 +1172,6 @@ fn openai_body(
     Ok(body)
 }
 
-/// 一块媒体在 OpenAI 兼容请求体里的形状。
-///
-/// 四种**不一样**，而且都是"参数"，不是正文：`image_url` / `video_url` /
-/// `input_audio` / `file`。这就是"其他模态上下文"这四个字的具体所指——
-/// 它们不进 `content` 的文字，走的是各自的字段。
-fn media_block(media: &crate::message::ImagePart) -> Value {
-    use crate::message::MediaKind;
-    let url = || format!("data:{};base64,{}", media.mime, media.data);
-    match media.kind {
-        MediaKind::Image => json!({
-            "type": "image_url",
-            "image_url": {"url": url()},
-        }),
-        MediaKind::Video => json!({
-            "type": "video_url",
-            "video_url": {"url": url()},
-        }),
-        MediaKind::Audio => json!({
-            // `input_audio` 只认裸 base64 + 格式名，既不要 `data:` 前缀也不要 mime。
-            "type": "input_audio",
-            "input_audio": {"data": media.data, "format": audio_format(&media.mime)},
-        }),
-        MediaKind::Document => json!({
-            "type": "file",
-            "file": {
-                "filename": if media.name.trim().is_empty() { "file" } else { media.name.as_str() },
-                "file_data": url(),
-            },
-        }),
-    }
-}
-
-/// OpenAI 的 `input_audio.format` 是个小枚举（wav / mp3 两档最稳）。
-/// 其余格式按 mime 的常用写法给一个，认不出就写 wav——上游会自己拒，
-/// 比在这里编一个它更不认的名字强。
-fn audio_format(mime: &str) -> &'static str {
-    match mime.trim().to_ascii_lowercase().as_str() {
-        "audio/mp3" | "audio/mpeg" => "mp3",
-        "audio/flac" | "audio/x-flac" => "flac",
-        "audio/ogg" | "audio/webm" | "audio/opus" => "ogg",
-        "audio/mp4" | "audio/m4a" | "audio/x-m4a" | "audio/aac" => "m4a",
-        _ => "wav",
-    }
-}
-
 fn openai_message(
     message: &crate::wire::WireMessage,
     replay: ReasoningReplay,
@@ -1218,7 +1197,10 @@ fn openai_message(
         }
         let mut parts = vec![json!({"type": "text", "text": message.content})];
         for media in images {
-            parts.push(media_block(media));
+            parts.push(
+                crate::media_wire::block_for(ProviderKind::OpenAiCompatible, media)
+                    .map_err(ChatError::Unsupported)?,
+            );
         }
         item["content"] = Value::Array(parts);
     }
@@ -1262,10 +1244,16 @@ fn responses_body(
         ensure_representable(message)?;
         match message.role {
             Role::System => push_paragraph(&mut instructions, &message.content),
-            Role::User => input.push(json!({
-                "role": "user",
-                "content": [{"type": "input_text", "text": message.content}],
-            })),
+            Role::User => {
+                let mut content = vec![json!({"type": "input_text", "text": message.content})];
+                for media in media_of(request, &message.id) {
+                    content.push(
+                        crate::media_wire::block_for(ProviderKind::OpenAiResponses, media)
+                            .map_err(ChatError::Unsupported)?,
+                    );
+                }
+                input.push(json!({"role": "user", "content": content}));
+            }
             Role::Assistant => {
                 if !message.content.is_empty() {
                     input.push(json!({
@@ -1341,11 +1329,16 @@ fn anthropic_body(
         ensure_representable(message)?;
         match message.role {
             Role::System => push_paragraph(&mut system, &message.content),
-            Role::User => push_anthropic_blocks(
-                &mut messages,
-                "user",
-                vec![json!({"type": "text", "text": message.content})],
-            ),
+            Role::User => {
+                let mut blocks = vec![json!({"type": "text", "text": message.content})];
+                for media in media_of(request, &message.id) {
+                    blocks.push(
+                        crate::media_wire::block_for(ProviderKind::Anthropic, media)
+                            .map_err(ChatError::Unsupported)?,
+                    );
+                }
+                push_anthropic_blocks(&mut messages, "user", blocks);
+            }
             Role::Assistant => {
                 let mut blocks = Vec::new();
                 if !message.content.is_empty() {
@@ -1464,11 +1457,15 @@ fn gemini_body(
         ensure_representable(message)?;
         match message.role {
             Role::System => push_paragraph(&mut system, &message.content),
-            Role::User => push_gemini_parts(
-                &mut contents,
-                "user",
-                vec![json!({"text": message.content})],
-            ),
+            Role::User => {
+                let mut parts = vec![json!({"text": message.content})];
+                for media in media_of(request, &message.id) {
+                    parts.push(
+                        crate::media_wire::gemini_part(media).map_err(ChatError::Unsupported)?,
+                    );
+                }
+                push_gemini_parts(&mut contents, "user", parts);
+            }
             Role::Assistant => {
                 let mut parts = Vec::new();
                 if !message.content.is_empty() {
@@ -2637,27 +2634,66 @@ mod tests {
         );
     }
 
-    /// 别的端口还没做图：必须**报错**，不能静默把图丢掉。
+    /// 四个端口各一套形状（D524 第 2 步）：用户消息的 `content` 里文字在前、媒体在后。
+    /// 这一条按端口逐个走一遍——写错的表现是上游 400 且原因含糊，单测是唯一便宜的闸。
     #[test]
-    fn images_are_refused_on_ports_that_do_not_support_them() {
+    fn each_port_puts_media_into_its_own_shape() {
+        use crate::message::ImagePart;
+
+        // Anthropic：`image` 块，source 里带 media_type
+        let mut anthropic = chat_request();
+        anthropic.provider.kind = ProviderKind::Anthropic;
+        let id = anthropic.messages[0].id.clone();
+        anthropic
+            .images
+            .push((id, vec![ImagePart::new("image/png", "aGVsbG8=")]));
+        let body = build_body(&anthropic).unwrap();
+        let content = &body["messages"][0]["content"];
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["source"]["media_type"], "image/png");
+        assert_eq!(content[1]["source"]["data"], "aGVsbG8=");
+
+        // Gemini：`inline_data`
+        let mut gemini = chat_request();
+        gemini.provider.kind = ProviderKind::Gemini;
+        let id = gemini.messages[0].id.clone();
+        gemini
+            .images
+            .push((id, vec![ImagePart::new("video/mp4", "aGVsbG8=")]));
+        let body = build_body(&gemini).unwrap();
+        let parts = &body["contents"][0]["parts"];
+        assert_eq!(parts[0]["text"], "1+1=?");
+        assert_eq!(parts[1]["inline_data"]["mime_type"], "video/mp4");
+
+        // Responses：`input_image`
+        let mut responses = chat_request();
+        responses.provider.kind = ProviderKind::OpenAiResponses;
+        let id = responses.messages[0].id.clone();
+        responses
+            .images
+            .push((id, vec![ImagePart::new("image/jpeg", "aGVsbG8=")]));
+        let body = build_body(&responses).unwrap();
+        let content = &body["input"][0]["content"];
+        assert_eq!(content[0]["type"], "input_text");
+        assert_eq!(content[1]["type"], "input_image");
+        assert_eq!(content[1]["image_url"], "data:image/jpeg;base64,aGVsbG8=");
+    }
+
+    /// 端口发不出的那一类必须**报错并点名**，不能静默丢掉——丢了模型答得像没看见过。
+    #[test]
+    fn media_the_port_cannot_carry_is_refused_by_name() {
         use crate::message::ImagePart;
         let mut request = chat_request();
-        request.provider.kind = ProviderKind::Anthropic;
-        request.messages = vec![Message::text(
-            MessageId::new(SessionId::new(), 1),
-            Role::User,
-            crate::source::SourceTag::History,
-            "看图",
-            1,
-            1,
-            crate::clock::LogicalClock::new(1),
-        )];
+        request.provider.kind = ProviderKind::OpenAiCompatible;
         let id = request.messages[0].id.clone();
         request
             .images
-            .push((id, vec![ImagePart::new("image/png", "aGVsbG8=")]));
+            .push((id, vec![ImagePart::new("video/mp4", "aGVsbG8=")]));
         let error = build_body(&request).unwrap_err();
-        assert!(format!("{error}").contains("媒体"), "{error}");
+        let text = format!("{error}");
+        assert!(text.contains("不收视频"), "{text}");
+        assert!(text.contains("1 段视频"), "要点名带了什么: {text}");
     }
 
     #[test]

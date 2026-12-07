@@ -186,6 +186,7 @@ impl Tool for ViewMediaTool {
                 mime: mime.to_string(),
                 bytes: meta.len(),
                 kind,
+                duration_ms: None,
             },
             limits,
             room,

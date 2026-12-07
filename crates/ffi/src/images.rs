@@ -115,6 +115,7 @@ mod tests {
                 mime: "image/jpeg".into(),
                 bytes: 10,
                 kind: nmoi_core::message::MediaKind::Image,
+                duration_ms: None,
             },
             images::MediaLimits::of(20, 4, 4, 4),
             0,
