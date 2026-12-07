@@ -58,6 +58,14 @@ pub enum OverrideState<T> {
     Modified(T),
 }
 
+impl<T: Default> Default for OverrideState<T> {
+    /// 字段级 `#[serde(default)]` 要的是**字段类型**的 `Default`，不是外层结构的。
+    /// 语义就是"这一格是默认值、用户没改过"——与 `from_capabilities` 造出来的那一种一致。
+    fn default() -> Self {
+        OverrideState::Default(T::default())
+    }
+}
+
 impl<T> OverrideState<T> {
     pub fn default_value(value: T) -> Self {
         OverrideState::Default(value)
@@ -342,14 +350,6 @@ pub struct CapabilityOverrides {
     pub structured_output: OverrideState<bool>,
     pub assistant_prefill: OverrideState<bool>,
     pub reasoning_replay_required: OverrideState<bool>,
-}
-
-impl Default for CapabilityOverrides {
-    /// 全 `Default(false)`：老 JSON 里没有这三格（D524 之前存的）时，按"不支持"读，
-    /// 与 `ProviderCapabilities` 的保守默认一致。
-    fn default() -> Self {
-        Self::from_capabilities(&ProviderCapabilities::conservative())
-    }
 }
 
 impl CapabilityOverrides {
