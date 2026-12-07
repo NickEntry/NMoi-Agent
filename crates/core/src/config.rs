@@ -329,6 +329,9 @@ pub struct CapabilityOverrides {
     pub images: OverrideState<bool>,
     /// 音频 / 视频 / 文档（D524）。与 `images` 同一套覆盖机制：
     /// 用户比模型元数据更懂自己接的那个端点时可以拨。
+    ///
+    /// 老 JSON 里没有这三格（D524 之前存的）时按 `Default` 读——也就是"不支持"，
+    /// 与 `ProviderCapabilities` 的保守默认一致。
     #[serde(default)]
     pub audio: OverrideState<bool>,
     #[serde(default)]
@@ -339,6 +342,14 @@ pub struct CapabilityOverrides {
     pub structured_output: OverrideState<bool>,
     pub assistant_prefill: OverrideState<bool>,
     pub reasoning_replay_required: OverrideState<bool>,
+}
+
+impl Default for CapabilityOverrides {
+    /// 全 `Default(false)`：老 JSON 里没有这三格（D524 之前存的）时，按"不支持"读，
+    /// 与 `ProviderCapabilities` 的保守默认一致。
+    fn default() -> Self {
+        Self::from_capabilities(&ProviderCapabilities::conservative())
+    }
 }
 
 impl CapabilityOverrides {
