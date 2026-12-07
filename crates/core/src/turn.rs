@@ -103,7 +103,7 @@ impl TurnPlan {
 
     /// 这个模型用文本协议（工具说明进提示词、请求里不发 `tools`）。
     pub fn uses_text_protocol(&self) -> bool {
-        self.capabilities.tools == false
+        !self.capabilities().tools
     }
 
     pub fn context_window(&self) -> u64 {
