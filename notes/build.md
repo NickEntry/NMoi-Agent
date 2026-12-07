@@ -72,23 +72,26 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      22,395,858
-sha256   443db5e0bb48f3dbfa37daea61c18137（前 32）
-commit   D522（文本工具协议，`45a0720` + 三条修正）
-CI run   47819751877（ci：android 一个 job；verify 47819752037 全绿，core 1035）
+字节      22,417,238
+sha256   3e764195fff79fa090b96a3050b4ff54（前 32）
+commit   D524 第一步 + D525（媒体能力位 / View-Media / 构建期抓快照）
+CI run   47867581681（ci：android 一个 job；verify 47867581852 全绿）
          构建可复现的证据在 `acb1e2b` 那一轮：同一个 commit 重打一次，产物逐字节相同。
 schema   v22（未变）
 四样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
-          lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致（22,395,858 / 443db5e0）
+          lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致（22,417,238 / 3e764195）
+快照      assets/model-data/models.snapshot.json 在包里：**构建期现抓**（D525），
+          这一版 4594 条、fetched_at 就是构建时间；能力位里有 audio / video / document
 词表      assets/tokenizers/builtin-1017.json 在包里，解压后 **6,367,257 字节**、
           sha256 前 32 = c90dfa01249db1be4245780a052ede75（与仓库里那份逐字节相同），
           进包走 deflate（压缩后 2,220,283）——所以只能 `assets.open()` 读，不能 `openFd`
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里
-JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **102**（D515–D522 都不碰 FFI）
+JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **102**（D515–D525 都不碰 FFI）
 权限      清单里有 RECORD_AUDIO 与 microphone(required=false)，**没有** CAMERA（D518/D519）
           装之前确认目标不是目录；装之后 `cmp` 一次
 
-上一份      22,392,002 / c0336c289be700a6336143eb129648a5 / 50e4f45（run 47758348988，D521）
+上一份      22,395,858 / 443db5e0bb48f3dbfa37daea61c18137 / 45a0720（run 47819751877，D522）
+再上一份    22,392,002 / c0336c289be700a6336143eb129648a5 / 50e4f45（run 47758348988，D521）
 再上一份    22,373,222 / ddc51ce922bb2db7e55f838c83428b8e / 40add8f（run 47697957528，D520）
 再上一份    22,349,518 / 63cc9bcac713119938a421998471e01c / f53ac03（run 47691104975，D519）
 再上一份    22,337,666 / 9f266f37f7c55ecb626c195fd3e83297 / f4b7ace（run 47685673248，D518）

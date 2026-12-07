@@ -9248,3 +9248,51 @@ Document }`、`ContextImage.kind`、`View-Image` 认四类扩展名并按 kind �
 
 `View-Image` → `View-Media`：旧消息里的 `View-Image` 调用**不迁移**（它只是记录，不会被执行，
 工具卡照常显示）。这是唯一的兼容面，不需要库迁移。
+
+## D525 模型快照改成**构建期现抓**，例外集中在一份规则文件里（2026-12-07）
+
+用户 2026-12-07：三源合一的模型数据（能力参数那些）"建议弄一个脚本，在 GitHub 构建的时候
+自动构建最新数据并内置"，特殊情况单独看、加几条规则。
+
+### 现在的做法
+
+`ci.yml` 的 android job 里，checkout 之后、gradle 之前：
+
+```text
+cp data/models.snapshot.json /tmp/previous.json
+python3 scripts/fetch_models.py --keep-retired /tmp/previous.json --out data/models.snapshot.json
+python3 scripts/model_rules.py data/models.snapshot.json
+```
+
+- **抓不到网不失败**：`if … then … else cp` 退回仓库里那一份，并打一条 `::warning::`。
+  构建不能因为上游站挂了就停——但也不能假装那份是新的。
+- **`--keep-retired` 用仓库里那一份**：抓不到的条目继续留着，所以快照只会长大，
+  不会被一次抓取把用户配过的老模型名洗掉。
+- **仓库里那一份仍然提交**：它是"抓不到网时的底"，也是 `--keep-retired` 的来源。
+  这一条与"只存一份、别存副本"不冲突——它是**基线**，不是生成物的副本。
+
+### 特殊情况怎么加
+
+`data/model-rules.json`，一行一条：`{"id": …, "set": {"profile.capabilities.audio": true}, "why": …}`。
+`scripts/model_rules.py` 按它改快照，`--check` 只校验不改文件。
+
+四条硬规矩（写进脚本，违反就退出）：
+
+1. 只许改 `profile.*` 下的叶子——不许改 `id` / `aliases`，那会让模型匹配错位；
+2. 路径写错**报错退出**，不静默忽略（静默忽略等于规则没生效而没人知道）；
+3. `why` 必填——没有理由的例外，三个月后没人敢删；
+4. `id` 这次抓不到时只警告，不失败（下架是常事，规则留着它回来时还能用）。
+
+### 顺带补的能力位
+
+`fetch_models.py` 现在把模态里已经推出来的三项写进快照：`audio` / `video` / `document`
+（`settle_capabilities` 里 `audio_in` / `video_in` 早就算过，只是没写出去）。
+这三项是 D524 的第一步：`View-Media` 靠它们判断"这个模型收不收这一类"。
+
+### 验证
+
+- 这次构建的包里：`assets/model-data/models.snapshot.json` **4594 条**，
+  `fetched_at=2026-12-07T16:32:17Z`（就是构建那一刻），能力位里已经有 `audio / video /
+  document` 三个键——说明抓取 → 规则 → 打进 assets 这条链通了。
+- `verify.yml` 的 test job 加了一步离线自检（脚本能解析 + 规则文件合法），
+  避免"脚本改坏了、ci 只表现为快照少几千条"这种看起来像上游抽风的事。

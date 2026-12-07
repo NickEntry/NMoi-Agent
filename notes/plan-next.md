@@ -439,6 +439,28 @@ D520 那版"MCP 页预置"已删除：MCP 页回到"想填什么填什么"。
 
 ---
 
+## 2.27 这一轮做完的（D524 第一步 + D525，2026-12-07）
+
+**媒体能力位与改名**：`ProviderCapabilities` 加 `audio` / `video` / `document`（旧快照缺键
+按 false 读，`OverrideState` 补了 `Default`）；`View-Image` → **`View-Media`**，
+认四类、按模型能力**拒绝并给出路**（音频先转写 / 视频抽帧 / 文档换模型），不收就不登记。
+`ToolContext.media` 由 `TurnPlan::capabilities()` 填。Kotlin 侧工具分组、图标、测试一并改名。
+
+**模型快照构建期现抓（D525）**：`ci.yml` 在 gradle 之前跑 `fetch_models.py --keep-retired`
++ `model_rules.py`；抓不到网退回仓库那一份并打 warning。`data/model-rules.json` 收例外
+（只许改 `profile.*`、路径错就退出、`why` 必填、id 不在只警告）。
+`fetch_models.py` 顺带把 `audio` / `video` / `document` 写进快照。`verify.yml` 加了一步
+离线自检（脚本能解析 + 规则合法）。
+
+验证：`verify` 47867581852、`ci` 47867581681（APK **22,417,238** / `3e764195`；
+包内快照 **4594** 条、`fetched_at` 就是构建那一刻、能力位里已有那三个键）。
+中途红过四轮，全部是**类型与断言**：`serde(default)` 要字段类型有 `Default`、
+`CapabilityOverrides` 先补的 `Default` 用错了层次、路径模式那条断言还在比「查看图像」。
+
+**未实测**：真机上让只收图的模型拉一段 mp4（应当被拒并给出路）、`assets` 里那份快照的日期（V246/V168）。
+
+---
+
 ## 3. 真机判据（这一轮攒下来的，按优先级）
 
 全部在 `notes/verification-sheet.md`，编号都在。**这些没走，就等于没验过。**
