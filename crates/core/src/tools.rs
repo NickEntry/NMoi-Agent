@@ -149,7 +149,8 @@ pub struct ToolContext<'a> {
     /// 只读——写文件仍然走工作区与 `/tmp`。
     pub session_chat: Option<&'a std::path::Path>,
     /// 上下文图片清单的上限（0 = 用默认 20）。见 [`crate::images`]。
-    pub image_limit: u32,
+    /// 四类媒体各自的上限（D526）。`image` 以外那三个默认比图小一个量级。
+    pub media_limits: crate::images::MediaLimits,
     /// 满了之后还能临时多留几张（D272）：`0` = 关。见 [`crate::images::room_of`]。
     pub image_temp_limit: u32,
     /// 这个模型收哪些媒体（D524）：图 / 音频 / 视频 / 文档。
@@ -214,7 +215,7 @@ impl<'a> ToolContext<'a> {
             session_tmp: None,
             session_archive: None,
             session_chat: None,
-            image_limit: 0,
+            media_limits: crate::images::MediaLimits::default(),
             image_temp_limit: 0,
             voice: None,
             media: None,
@@ -305,10 +306,14 @@ impl<'a> ToolContext<'a> {
         self
     }
 
-    /// 这个会话的附件目录与图片清单上限（D248）。
-    pub fn with_images(mut self, dir: Option<&'a std::path::Path>, limit: u32) -> Self {
+    /// 这个会话的附件目录与四类媒体的上限（D248 / D526）。
+    pub fn with_images(
+        mut self,
+        dir: Option<&'a std::path::Path>,
+        limits: crate::images::MediaLimits,
+    ) -> Self {
         self.chat_images = dir;
-        self.image_limit = limit;
+        self.media_limits = limits;
         self
     }
 

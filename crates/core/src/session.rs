@@ -1176,8 +1176,8 @@ fn image_files<S: HistoryStore>(
 ///
 /// 只改请求里的副本，库里那条一个字不动：用户说的是他自己那句话，
 /// 不该因为他开了个模式就多出一段系统口吻的说明。
-fn with_image_paths(message: &mut Message, files: &[String], limit: u32) {
-    let cap = crate::images::limit_of(limit);
+fn with_image_paths(message: &mut Message, files: &[String], limit: usize) {
+    let cap = limit.max(1);
     let shown: Vec<&String> = files.iter().take(cap).collect();
     // 路径写成 `/images/<文件>`（D339）：`/chat` 是会话的文件目录，图片是它的兄弟目录。
     // 写成 `/chat/images/...` 时，文件工具（`/chat` 只映射 chat/）会去找一个不存在的子目录，
@@ -1525,7 +1525,7 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
     if path_mode {
         let files = image_files(store, &history)?;
         if let Some(last) = history.iter_mut().rev().find(|m| m.role == Role::User) {
-            with_image_paths(last, &files, config.turn.image_limit);
+            with_image_paths(last, &files, config.turn.media_limits.image);
         }
     }
 
@@ -1578,7 +1578,7 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
         .session_index()
         .filter(|_| policy.allows(crate::policy::Capability::CrossSessionRead));
     ctx = ctx
-        .with_images(images_dir.as_deref(), config.turn.image_limit)
+        .with_images(images_dir.as_deref(), config.turn.media_limits)
         .with_image_room(config.turn.image_temp_limit)
         .with_session_tmp(session_tmp.as_deref())
         .with_session_archive(session_archive.as_deref())
@@ -1860,7 +1860,7 @@ pub fn regenerate_turn<T: Transport, S: HistoryStore>(
     if path_mode {
         let files = image_files(store, &history)?;
         if let Some(last) = history.iter_mut().rev().find(|m| m.role == Role::User) {
-            with_image_paths(last, &files, config.turn.image_limit);
+            with_image_paths(last, &files, config.turn.media_limits.image);
         }
     }
     attach_images(&mut frozen_base, store, &history, path_mode)?;
@@ -1897,7 +1897,7 @@ pub fn regenerate_turn<T: Transport, S: HistoryStore>(
         .session_index()
         .filter(|_| policy.allows(crate::policy::Capability::CrossSessionRead));
     ctx = ctx
-        .with_images(images_dir.as_deref(), config.turn.image_limit)
+        .with_images(images_dir.as_deref(), config.turn.media_limits)
         .with_image_room(config.turn.image_temp_limit)
         .with_session_tmp(session_tmp.as_deref())
         .with_session_archive(session_archive.as_deref())

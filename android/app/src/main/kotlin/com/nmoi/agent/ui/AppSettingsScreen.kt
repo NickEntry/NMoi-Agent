@@ -81,6 +81,9 @@ internal fun AppSettingsScreen(
     var qualityText by remember { mutableStateOf(AppSettings.imageQuality(context).toString()) }
     var roundsText by remember { mutableStateOf(AppSettings.maxRounds(context).toString()) }
     var imageLimitText by remember { mutableStateOf(AppSettings.imageLimit(context).toString()) }
+    // 视频 / 音频各自的上限（D526）：与图片是三个独立的数，不共用一个。
+    var videoLimitText by remember { mutableStateOf(AppSettings.videoLimit(context).toString()) }
+    var audioLimitText by remember { mutableStateOf(AppSettings.audioLimit(context).toString()) }
     // 图片模式（D270）：直发 / 路径信息。
     var imageMode by remember { mutableStateOf(AppSettings.imageMode(context)) }
     // 临时多留几张（D272）。
@@ -120,6 +123,16 @@ internal fun AppSettingsScreen(
         delay(100)
         imageLimitText.trim().toIntOrNull()?.takeIf { it in 1..AppSettings.MAX_IMAGE_LIMIT }
             ?.let { AppSettings.setImageLimit(context, it) }
+    }
+    LaunchedEffect(videoLimitText) {
+        delay(100)
+        videoLimitText.trim().toIntOrNull()?.takeIf { it in 1..AppSettings.MAX_IMAGE_LIMIT }
+            ?.let { AppSettings.setVideoLimit(context, it) }
+    }
+    LaunchedEffect(audioLimitText) {
+        delay(100)
+        audioLimitText.trim().toIntOrNull()?.takeIf { it in 1..AppSettings.MAX_IMAGE_LIMIT }
+            ?.let { AppSettings.setAudioLimit(context, it) }
     }
     LaunchedEffect(imageTempText) {
         delay(100)
@@ -431,23 +444,53 @@ internal fun AppSettingsScreen(
                 SettingsCard(modifier = Modifier.padding(top = 10.dp)) {
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                         Text(
-                            text = "其他模态上下文最多带几个",
+                            text = "多媒体上下文最多带几个",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
-                        SettingField(
+                        Text(
+                            text = "三类各算各的：图片满了不会把视频挤出去。" +
+                                "一帧图几百 token，10 秒视频就是几千——所以视频那个数小得多。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                        LimitRow(
+                            label = "图片",
                             value = imageLimitText,
                             onChange = { imageLimitText = it },
-                            placeholder = AppSettings.DEFAULT_IMAGE_LIMIT.toString(),
-                            modifier = Modifier.padding(top = 10.dp),
-                        )
-                        Row(modifier = Modifier.padding(top = 8.dp)) {
-                            SettingChip("恢复默认", selected = false) {
+                            fallback = AppSettings.DEFAULT_IMAGE_LIMIT,
+                            max = AppSettings.MAX_IMAGE_LIMIT,
+                            onReset = {
                                 AppSettings.setImageLimit(context, AppSettings.DEFAULT_IMAGE_LIMIT)
                                 imageLimitText = AppSettings.DEFAULT_IMAGE_LIMIT.toString()
-                                notice = "其他模态上限恢复成 ${AppSettings.DEFAULT_IMAGE_LIMIT} 个"
-                            }
-                        }
+                                notice = "图片上限恢复成 ${AppSettings.DEFAULT_IMAGE_LIMIT} 份"
+                            },
+                        )
+                        LimitRow(
+                            label = "视频",
+                            value = videoLimitText,
+                            onChange = { videoLimitText = it },
+                            fallback = AppSettings.DEFAULT_VIDEO_LIMIT,
+                            max = AppSettings.MAX_IMAGE_LIMIT,
+                            onReset = {
+                                AppSettings.setVideoLimit(context, AppSettings.DEFAULT_VIDEO_LIMIT)
+                                videoLimitText = AppSettings.DEFAULT_VIDEO_LIMIT.toString()
+                                notice = "视频上限恢复成 ${AppSettings.DEFAULT_VIDEO_LIMIT} 份"
+                            },
+                        )
+                        LimitRow(
+                            label = "音频",
+                            value = audioLimitText,
+                            onChange = { audioLimitText = it },
+                            fallback = AppSettings.DEFAULT_AUDIO_LIMIT,
+                            max = AppSettings.MAX_IMAGE_LIMIT,
+                            onReset = {
+                                AppSettings.setAudioLimit(context, AppSettings.DEFAULT_AUDIO_LIMIT)
+                                audioLimitText = AppSettings.DEFAULT_AUDIO_LIMIT.toString()
+                                notice = "音频上限恢复成 ${AppSettings.DEFAULT_AUDIO_LIMIT} 份"
+                            },
+                        )
 
                         // —— 临时多留几张（D272）——
                         // 和上面那个数是同一件事的两半，所以放在同一张卡里：
@@ -690,8 +733,8 @@ internal fun AppSettingsScreen(
                         )
                         Text(
                             text = "直发：图直接发给模型，省一次工具往返，但每张都占上下文。" +
-                                "路径信息：只把文件名告诉它，要看哪张由它自己调「查看图像」挑。" +
-                                "路径信息只在会话绑了工作区时生效——没绑的话它调不动「查看图像」，" +
+                                "路径信息：只把文件名告诉它，要看哪张由它自己调「查看媒体」挑。" +
+                                "路径信息只在会话绑了工作区时生效——没绑的话它调不动「查看媒体」，" +
                                 "图就白给了，那种情况会自动退回直发。",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -852,6 +895,51 @@ private fun SettingsIndex(onPick: (SettingsSection) -> Unit) {
                     modifier = Modifier.size(18.dp),
                 )
             }
+        }
+    }
+}
+
+/**
+ * 一行上限：标签 + 输入框 + 「默认 N」。
+ *
+ * 三类各占一行而不是一行三格：屏幕上那条窄，三格挤在一起时分不清哪个数属于哪一类——
+ * 而这三个数**本来就可以不一样**，摆错一列就是错的。
+ */
+@Composable
+private fun LimitRow(
+    label: String,
+    value: String,
+    onChange: (String) -> Unit,
+    fallback: Int,
+    max: Int,
+    onReset: () -> Unit,
+) {
+    Column(modifier = Modifier.padding(top = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.width(44.dp),
+            )
+            Box(modifier = Modifier.weight(1f)) {
+                SettingField(
+                    value = value,
+                    onChange = onChange,
+                    placeholder = fallback.toString(),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            SettingChip("默认 $fallback", selected = false) { onReset() }
+        }
+        val parsed = value.trim().toIntOrNull()
+        if (parsed != null && parsed !in 1..max) {
+            Text(
+                text = "只能填 1–$max（端点每请求最多 $max 份）",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(start = 44.dp, top = 2.dp),
+            )
         }
     }
 }

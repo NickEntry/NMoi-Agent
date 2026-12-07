@@ -2674,11 +2674,10 @@ internal fun ChatScreen(
             ChangeFileSheet(row = row, onDismiss = { changeSheet = null })
         }
 
-        // 图片上下文（D248）：这一轮会发出去的图，能看、能移出一张、能清空。
+        // 多媒体上下文（D248 / D526）：这一轮会发出去的图 / 视频 / 音频，能看、能移出、能清空。
         if (contextImagesOpen) {
             ContextImagesSheet(
                 images = contextImages,
-                limit = AppSettings.imageLimit(context),
                 onRemove = { id ->
                     val sid = sessionId
                     if (sid != null) {
@@ -5936,7 +5935,7 @@ private fun toolSummaryOf(call: ToolCallArg): ToolSummary {
     val failed = call.status == "error" || (exit != null && exit != "0")
     if (exit != null && millis != null) return ToolSummary("exit $exit · ${millis}ms", failed)
     if (exit != null) return ToolSummary("exit $exit", failed)
-    // 查看图像：它没有退出码，写"N 字"等于什么都没说（2026-11-06 用户提的）。
+    // 查看媒体：它没有退出码，写"N 字"等于什么都没说（2026-11-06 用户提的）。
     val at = Regex("\"in_context\"\\s*:\\s*(\\d+)").find(text)?.groupValues?.get(1)
     val limit = Regex("\"limit\"\\s*:\\s*(\\d+)").find(text)?.groupValues?.get(1)
     if (at != null && limit != null) return ToolSummary("第 $at/$limit 张", false)
@@ -7807,6 +7806,14 @@ private fun parseContextImages(info: JSONObject): List<ContextImageRow> {
     }
 }
 
+/** 类型的中文名。与 `ContextImageRow.kindLabel` 同一套词，只在这里给筛选行用。 */
+private fun kindLabelOf(kind: String): String = when (kind) {
+    "video" -> "视频"
+    "audio" -> "音频"
+    "document" -> "PDF"
+    else -> "图片"
+}
+
 /**
  * 「工具」面板（D401 / D403）：照用户给的截图。
  *
@@ -8459,7 +8466,6 @@ private fun WorkspaceChoice(
 @Composable
 private fun ContextImagesSheet(
     images: List<ContextImageRow>,
-    limit: Int,
     onRemove: (String) -> Unit,
     onClear: () -> Unit,
     onDismiss: () -> Unit,
@@ -8475,7 +8481,19 @@ private fun ContextImagesSheet(
             images.map { image -> image to bitmaps[image.id] }
         }
     }
-    SheetFrame(title = "其他模态上下文", onDismiss = onDismiss) {
+    // 四类各算各的（D526）：筛选只是"看哪一类"，上限与丢弃都发生在 native 那一侧。
+    val imageLimit = AppSettings.imageLimit(context)
+    val videoLimit = AppSettings.videoLimit(context)
+    val audioLimit = AppSettings.audioLimit(context)
+    var filter by remember { mutableStateOf("all") }
+    val counts = images.groupingBy { it.kind }.eachCount()
+    fun limitOf(kind: String): Int = when (kind) {
+        "video" -> videoLimit
+        "audio" -> audioLimit
+        else -> imageLimit
+    }
+    val shown = if (filter == "all") images else images.filter { it.kind == filter }
+    SheetFrame(title = "多媒体上下文", onDismiss = onDismiss) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
@@ -8485,22 +8503,44 @@ private fun ContextImagesSheet(
                     .padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
             ) {
                 Column {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            "all" to "全部 ${images.size}",
+                            "image" to "图片 ${counts["image"] ?: 0}",
+                            "video" to "视频 ${counts["video"] ?: 0}",
+                            "audio" to "音频 ${counts["audio"] ?: 0}",
+                        ).forEach { (key, label) ->
+                            ChipButton(label = label, primary = filter == key) { filter = key }
+                        }
+                    }
                     Text(
-                        text = "这一轮发送 ${images.size} / $limit 个 · 新的在前，满了先丢最旧的",
+                        text = if (filter == "all") {
+                            "这一轮共 ${images.size} 份 · 图片 $imageLimit / 视频 $videoLimit / 音频 $audioLimit · " +
+                                "新的在前，满了先丢同类最旧的"
+                        } else {
+                            val kind = filter
+                            val used = counts[kind] ?: 0
+                            "${kindLabelOf(kind)} $used / ${limitOf(kind)} 份 · 新的在前，满了先丢同类最旧的"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 10.dp),
                     )
-                    if (images.isEmpty()) {
+                    if (shown.isEmpty()) {
                         Text(
-                            text = "这一轮还没有其他模态附件。让模型用「查看图像」把文件加进来，" +
-                                "或者直接在聊天页发一张图。",
+                            text = if (images.isEmpty()) {
+                                "这一轮还没有媒体附件。让模型用「查看媒体」把文件加进来，" +
+                                    "或者在聊天页发一张图 / 一段视频。"
+                            } else {
+                                "这一类现在是空的：上面那排能切回「全部」。"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 12.dp),
                         )
                     }
                     val rows = loaded
-                    if (rows == null && images.isNotEmpty()) {
+                    if (rows == null && shown.isNotEmpty()) {
                         Text(
                             text = "读图…",
                             style = MaterialTheme.typography.labelSmall,
@@ -8508,7 +8548,8 @@ private fun ContextImagesSheet(
                             modifier = Modifier.padding(top = 12.dp),
                         )
                     }
-                    rows?.forEach { (image, bitmap) ->
+                    rows?.filter { (image, _) -> filter == "all" || image.kind == filter }
+                        ?.forEach { (image, bitmap) ->
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,

@@ -19,6 +19,8 @@ internal object AppSettings {
     private const val KEY_IMAGE_QUALITY = "image.quality"
     private const val KEY_MAX_ROUNDS = "turn.max_rounds"
     private const val KEY_IMAGE_LIMIT = "context.image_limit"
+    private const val KEY_VIDEO_LIMIT = "context.video_limit"
+    private const val KEY_AUDIO_LIMIT = "context.audio_limit"
     private const val KEY_IMAGE_MODE = "context.image_mode"
     private const val KEY_REGEN_OLD = "turn.regen_old"
     private const val KEY_RETRY = "turn.retry"
@@ -59,6 +61,15 @@ internal object AppSettings {
     const val DEFAULT_IMAGE_LIMIT = 20
     const val MAX_IMAGE_LIMIT = 100
 
+    /**
+     * 视频与音频各自的默认上限（D526）。比图小一个量级，与 core 那边同一组数。
+     *
+     * 为什么不共用一个数：一帧图几百 token，10 秒视频就是几千到一万，30 秒录音也是几千。
+     * 用"图片 20"那一个数管四类，等于把"允许 20 张图"顺手当成了"允许 20 段视频"。
+     */
+    const val DEFAULT_VIDEO_LIMIT = 4
+    const val DEFAULT_AUDIO_LIMIT = 4
+
     /** 这一轮最多带几张图。**保证在 1..100 之间**：0 张等于把图全关了，超出最弱端点就 400。 */
     fun imageLimit(context: Context): Int {
         val value = prefs(context).getInt(KEY_IMAGE_LIMIT, DEFAULT_IMAGE_LIMIT)
@@ -67,6 +78,22 @@ internal object AppSettings {
 
     fun setImageLimit(context: Context, value: Int) {
         prefs(context).edit().putInt(KEY_IMAGE_LIMIT, value.coerceIn(1, MAX_IMAGE_LIMIT)).apply()
+    }
+
+    /** 视频上限（D526）。与图片同一个夹取范围，默认 4。 */
+    fun videoLimit(context: Context): Int =
+        prefs(context).getInt(KEY_VIDEO_LIMIT, DEFAULT_VIDEO_LIMIT).coerceIn(1, MAX_IMAGE_LIMIT)
+
+    fun setVideoLimit(context: Context, value: Int) {
+        prefs(context).edit().putInt(KEY_VIDEO_LIMIT, value.coerceIn(1, MAX_IMAGE_LIMIT)).apply()
+    }
+
+    /** 音频上限（D526）。默认 4。 */
+    fun audioLimit(context: Context): Int =
+        prefs(context).getInt(KEY_AUDIO_LIMIT, DEFAULT_AUDIO_LIMIT).coerceIn(1, MAX_IMAGE_LIMIT)
+
+    fun setAudioLimit(context: Context, value: Int) {
+        prefs(context).edit().putInt(KEY_AUDIO_LIMIT, value.coerceIn(1, MAX_IMAGE_LIMIT)).apply()
     }
 
     /**
@@ -92,7 +119,7 @@ internal object AppSettings {
     /**
      * 用户发的图怎么进请求。
      *
-     * `path` 只在**这一轮真的能调「查看图像」**时才生效（要读权限，也就是会话绑了工作区）；
+     * `path` 只在**这一轮真的能调「查看媒体」**时才生效（要读权限，也就是会话绑了工作区）；
      * 否则图会变成"看得见文件名、永远读不到"，比直发更糟——所以 `path` 是"能省就省"，
      * 不是"一定不发"。
      */

@@ -56,7 +56,7 @@ internal data class TurnOutcome(
         // 撤回过就必须说：用户看到的是"回答变短了"，而真正发生的是"有一段被换成了提醒"。
         val shrunkLine = shrunk?.let { row ->
             when (row.kind) {
-                "context_image" -> "已把 ${row.name} 移出这一轮（${row.kb()} KB），要看再让模型调一次「查看图像」"
+                "context_image" -> "已把 ${row.name} 移出这一轮（${row.kb()} KB），要看再让模型调一次「查看媒体」"
                 else -> buildString {
                     append("已撤回一条工具输出（${row.kb()} KB，约 ${row.tokens} token）")
                     row.path?.let { append("，原文在 $it") }
@@ -455,8 +455,10 @@ internal object TurnRepository {
                     .put("retry", AppSettings.retry(context))
                     // 工具轮数上限（D244）：安全阀，不是产品决定。用户在应用设置里能调。
                     .put("max_rounds", AppSettings.maxRounds(context))
-                    // 上下文媒体上限（D248）：`View-Media` 拉东西进来时的清单长度。
+                    // 上下文媒体上限（D248 / D526）：四类各算各的——图 20、视频 / 音频各 4。
                     .put("image_limit", AppSettings.imageLimit(context))
+                    .put("video_limit", AppSettings.videoLimit(context))
+                    .put("audio_limit", AppSettings.audioLimit(context))
                     .put("image_mode", AppSettings.imageMode(context))
                     .put("image_temp_limit", AppSettings.imageTempLimit(context))
                     .also { row ->

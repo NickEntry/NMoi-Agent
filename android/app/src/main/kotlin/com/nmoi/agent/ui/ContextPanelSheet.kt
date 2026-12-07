@@ -255,7 +255,7 @@ internal fun ContextPanelSheet(
             }
             PanelAction(
                 icon = ActionIcons.Image,
-                label = "图片上下文",
+                label = "多媒体上下文",
                 detail = "这一轮发 $imageCount / $imageLimit 张",
                 onClick = {
                     onDismiss()

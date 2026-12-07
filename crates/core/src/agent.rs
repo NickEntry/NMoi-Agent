@@ -62,9 +62,9 @@ pub struct TurnConfig {
     ///
     /// 默认 `false`：没装钩子时走流式只会多一层解析，界面也还是等整段。
     pub stream: bool,
-    /// 上下文图片清单的上限（D248）。`0` = 用默认 20；硬上限 100（三家端点里最弱的
-    /// Anthropic 就是 100 张/请求）。
-    pub image_limit: u32,
+    /// 上下文里四类媒体各自的上限（D248 / D526）。图默认 20，视频 / 音频 / 文档各 4；
+    /// 每一类再压到硬上限 100（三家端点里最弱的 Anthropic 就是 100 份/请求）。
+    pub media_limits: crate::images::MediaLimits,
     /// 用户发的图怎么进请求（D270）。
     pub image_mode: ImageMode,
     /// 图片清单满了之后还能临时多留几张（D272）：`0` = 关。
@@ -482,7 +482,7 @@ pub fn run_turn<T: Transport>(
         // 放在这里而不是"下一轮请求之前"：下一轮请求正是它们该被看到的那一次。
         // 不收的话，一次对话里每多调一张图，上下文就永久涨一张。
         if let Some(session) = ctx.call_session {
-            crate::images::trim(session, crate::images::limit_of(config.image_limit));
+            crate::images::trim(session, config.media_limits);
         }
         // 行内思考标签（D212）：有些端点把思考塞进正文（`<think>…</think>`，
         // 还会重复收尾、留空块）。先切出来，再决定用哪一份思考。

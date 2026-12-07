@@ -259,8 +259,9 @@ struct TurnInput {
     user_text: String,
     now_ms: i64,
     max_rounds: u32,
-    /// 上下文图片清单的上限（D248）。`0` = 默认 20。
-    image_limit: u32,
+    /// 上下文里四类媒体各自的上限（D248 / D526）。`0` = 用该类默认
+    /// （图 20，视频 / 音频 / 文档各 4）。
+    media_limits: nmoi_core::images::MediaLimits,
     /// 图片模式（D270）：`inline`（默认，直发）/ `path`（只给路径，让模型自己挑）。
     image_mode: nmoi_core::agent::ImageMode,
     /// 图片清单满了之后还能临时多留几张（D272）：`0` = 关。
@@ -609,7 +610,12 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
         user_text,
         now_ms,
         max_rounds: max_rounds as u32,
-        image_limit: optional_u64(&root, "image_limit")?.unwrap_or(0) as u32,
+        media_limits: nmoi_core::images::MediaLimits::of(
+            optional_u64(&root, "image_limit")?.unwrap_or(0) as u32,
+            optional_u64(&root, "video_limit")?.unwrap_or(0) as u32,
+            optional_u64(&root, "audio_limit")?.unwrap_or(0) as u32,
+            optional_u64(&root, "document_limit")?.unwrap_or(0) as u32,
+        ),
         image_mode: nmoi_core::agent::ImageMode::parse(
             &optional_str(&root, "image_mode")?.unwrap_or_default(),
         ),
@@ -1549,7 +1555,7 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
             turn: TurnConfig {
                 max_rounds: input.max_rounds,
                 stream,
-                image_limit: input.image_limit,
+                media_limits: input.media_limits,
                 image_mode: input.image_mode,
                 image_temp_limit: input.image_temp_limit,
                 ..TurnConfig::default()
@@ -1926,7 +1932,7 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
             turn: TurnConfig {
                 max_rounds: input.max_rounds,
                 stream,
-                image_limit: input.image_limit,
+                media_limits: input.media_limits,
                 image_mode: input.image_mode,
                 image_temp_limit: input.image_temp_limit,
                 ..TurnConfig::default()

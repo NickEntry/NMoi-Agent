@@ -175,7 +175,8 @@ impl Tool for ViewMediaTool {
         }
         let id = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&name);
 
-        let limit = images::limit_of(ctx.image_limit);
+        let limits = ctx.media_limits;
+        let limit = limits.for_kind(kind);
         let room = images::room_of(ctx.image_temp_limit);
         let (at, dropped) = images::add(
             session,
@@ -186,12 +187,16 @@ impl Tool for ViewMediaTool {
                 bytes: meta.len(),
                 kind,
             },
-            limit,
+            limits,
             room,
         );
         let dropped_ids: Vec<&str> = dropped.iter().map(|image| image.id.as_str()).collect();
-        let count = images::list(session).len();
-        let temporary = images::temporary_count(session, limit);
+        // 计数按**同类**（D526）：界面与回执说的都是"这一类第几份 / 这一类共几份"。
+        let count = images::list(session)
+            .into_iter()
+            .filter(|item| item.kind == kind)
+            .count();
+        let temporary = images::temporary_count(session, kind, limit);
         let mut value = json!({
             "file": name,
             "attachment": id,
