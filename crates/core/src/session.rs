@@ -117,7 +117,7 @@ pub trait HistoryStore {
     /// 按附件 id 读一张图（D248）。`None` = 库里没有这张。
     ///
     /// 与 [`HistoryStore::attachments`] 的区别：那个按**消息**取（用户发的图跟着消息走），
-    /// 这个按**附件 id** 取——"查看图像"拉进上下文的那张不属于任何一条消息。
+    /// 这个按**附件 id** 取——"查看媒体"拉进上下文的那一份不属于任何一条消息。
     fn attachment(&self, id: &str) -> Result<Option<crate::message::ImagePart>, String> {
         let _ = id;
         Ok(None)
@@ -4656,15 +4656,15 @@ mod tests {
             sent[0]
         );
         assert!(
-            sent[0].contains("查看图像"),
+            sent[0].contains("查看媒体"),
             "还要说清用哪个工具看：{}",
             sent[0]
         );
     }
 
-    /// 调不动「查看图像」（没绑工作区）时退回内联：只给路径等于让模型干看着。
+    /// 调不动「查看媒体」（没绑工作区）时退回内联：只给路径等于让模型干看着。
     #[test]
-    fn path_mode_falls_back_to_inline_when_view_image_cannot_run() {
+    fn path_mode_falls_back_to_inline_when_view_media_cannot_run() {
         let (_dir, workspace, _bound) = setup();
         let policy = AssistantPolicy::locked_down();
         let session = SessionId::new();
