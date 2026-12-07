@@ -45,7 +45,7 @@ pub fn render_text(specs: &[ToolSpec]) -> String {
         if let Some(description) = &spec.description {
             let line = description.trim().replace('\n', " ");
             if !line.is_empty() {
-                out.push_str("：");
+                out.push('：');
                 out.push_str(&line);
             }
         }
