@@ -408,6 +408,21 @@ D520 那版"MCP 页预置"已删除：MCP 页回到"想填什么填什么"。
 
 ---
 
+## 2.25 这一轮做完的（D522，2026-12-07）
+
+**文本工具协议**：不支持工具调用的模型也有工具用了——`ToolPlan.text`（过同样门控的工具名）、
+`tooldefs::render_text`（工具清单 + 参数 schema 原文）、`toolparse`（`<tool name="x">{json}</tool>`
+与老 `<tool_call>` 并存，`FORMAT_HINT` 是唯一一处格式说明）、`TurnPlan::tool_instructions`、
+`ChatRequest.text_tools`（`wire::expand_for` 降级 + 四个端口不发 `tools`）。
+**库里仍然是工具块**——只有发出去的那一份变了。
+
+验证：`verify` 47819752037（core 1035）、`ci` 47819751877（APK 22,395,858 / `443db5e0`，JNI 102）。
+中途红过三轮：`capabilities` 是方法不是字段、clippy 的单字符 `push_str("：")`、
+两条用例的期望写错（门控那一支与 JSON 转义）。
+**未实测**：真机上让不支持工具的模型真的照着提示词调一次、库里的工具块、换模型继续聊（V245）。
+
+---
+
 ## 3. 真机判据（这一轮攒下来的，按优先级）
 
 全部在 `notes/verification-sheet.md`，编号都在。**这些没走，就等于没验过。**
