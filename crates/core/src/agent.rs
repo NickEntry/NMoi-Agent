@@ -1286,7 +1286,8 @@ mod tests {
         let (_dir, workspace, policy) = setup();
         let ctx = ToolContext::new(&policy, Some(&workspace));
         let transport = Scripted::new(vec![
-            text_body("我读一下\n<tool name=\"read_file\">{\"path\":\"a.txt\"}</tool>"),
+            // 模型回的正文里带换行：JSON 里必须是 `\n` 转义（与真实上游一样）。
+            text_body("我读一下\\n<tool name=\"read_file\">{\"path\":\"a.txt\"}</tool>"),
             text_body("第二行是：第二行"),
         ]);
         let client = ChatClient::new(transport.clone());

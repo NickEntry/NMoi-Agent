@@ -541,6 +541,8 @@ mod tests {
         assert!(plan.texts("mcp__fs__read"));
         assert!(plan.has_any());
         // 门控照旧：本地开关关掉的那几件不进提示词。
+        // （`run_shell` 是容器执行，属"本地"那一轴；`permissive` 开了容器，所以过得了门。）
+        assert!(!plan.texts("run_shell"));
         assert_eq!(
             plan.drop_reason("run_shell"),
             Some(&ToolDrop::LocalToolsOff)
