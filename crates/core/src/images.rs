@@ -269,8 +269,9 @@ mod tests {
         assert_eq!(ids, ["c", "b", "a"]);
 
         // 第 4 张进来：最旧的 a 被挤掉，而且是**返回给调用方**的（界面要说清挤掉了谁）。
+        // `at` 是**同类**里的位次（D526）：d 是第 3 张图（清单里排第 1 个）。
         let (at, dropped) = add(session, image("d"), limits, 0);
-        assert_eq!(at, 1);
+        assert_eq!(at, 3);
         assert_eq!(dropped.len(), 1);
         assert_eq!(dropped[0].id, "a");
         let ids: Vec<String> = list(session).into_iter().map(|i| i.id).collect();
