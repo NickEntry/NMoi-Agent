@@ -157,7 +157,10 @@ fn main() -> ExitCode {
         ..TurnConfig::default()
     };
     let ctx = ToolContext::new(&policy, Some(&workspace))
-        .with_images(Some(&images), 20)
+        .with_images(
+            Some(&images),
+            nmoi_core::images::MediaLimits::of(20, 4, 4, 4),
+        )
         .with_call_session(&session_key);
 
     println!("→ {base} {model} 图 {}", images.join(&file).display());
