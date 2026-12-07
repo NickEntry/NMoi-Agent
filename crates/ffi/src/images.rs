@@ -116,7 +116,7 @@ mod tests {
                 bytes: 10,
                 kind: nmoi_core::message::MediaKind::Image,
             },
-            20,
+            images::MediaLimits::of(20, 4, 4, 4),
             0,
         );
 

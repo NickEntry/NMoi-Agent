@@ -1243,7 +1243,10 @@ mod tests {
         let session = "s-images-same-turn";
         crate::images::clear(session);
         let ctx = ToolContext::new(&policy, Some(&workspace))
-            .with_images(Some(&images_dir), 20)
+            .with_images(
+                Some(&images_dir),
+                crate::images::MediaLimits::of(20, 4, 4, 4),
+            )
             .with_call_session(session);
         let transport = Scripted::new(vec![
             calls_body(&[("c1", "View-Media", r#"{"path":"shot.png"}"#)]),
@@ -1352,7 +1355,10 @@ mod tests {
         crate::images::clear(session);
         // 上限 1、临时 1：正常只带 1 张，满了还能多留 1 张。
         let ctx = ToolContext::new(&policy, Some(&workspace))
-            .with_images(Some(&images_dir), 1)
+            .with_images(
+                Some(&images_dir),
+                crate::images::MediaLimits::of(1, 1, 1, 1),
+            )
             .with_image_room(1)
             .with_call_session(session);
         let transport = Scripted::new(vec![
@@ -2009,7 +2015,7 @@ mod image_shrink_tests {
                 bytes: 1000,
                 kind: MediaKind::Image,
             },
-            20,
+            crate::images::MediaLimits::of(20, 4, 4, 4),
             0,
         );
     }

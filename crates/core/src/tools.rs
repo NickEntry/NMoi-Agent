@@ -2462,7 +2462,7 @@ mod tests {
 
         let registry = ToolRegistry::workspace_defaults();
         let ctx = ToolContext::new(&policy, Some(&workspace))
-            .with_images(Some(&images), 20)
+            .with_images(Some(&images), crate::images::MediaLimits::of(20, 4, 4, 4))
             .with_session_chat(Some(&chat));
 
         let listed = registry.invoke("list_dir", r#"{"path":"/images"}"#, &ctx);
