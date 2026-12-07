@@ -281,7 +281,7 @@ internal fun ChatScreen(
     var commandAsk by remember(sessionId) { mutableStateOf<CommandAsk?>(null) }
     // 正在跑的那条调用点开的弹窗（0.15ak）。**只存 id**：对象是这一拍的副本，
     // 而秒数每 100 ms 在变——存对象的话弹窗里的时间会冻在点开那一刻。
-    // 这一轮的上下文图片（D248）：`View-Image` 拉进来的那些。界面只读它、只能移出。
+    // 这一轮的上下文媒体（D248）：`View-Media` 拉进来的那些。界面只读它、只能移出。
     var contextImages by remember(sessionId) { mutableStateOf(listOf<ContextImageRow>()) }
     var contextImagesOpen by remember(sessionId) { mutableStateOf(false) }
     // 收尾之后还要等一次重读：库里那份到了才把内存里这条换掉，否则气泡会闪一下。
@@ -838,7 +838,7 @@ internal fun ChatScreen(
     }
 
     // 上下文图片清单（D248）：会话变了、或者这一轮收尾重读之后现问一次。
-    // 不在界面里自己维护这份清单——`View-Image` 是 native 那边加的，界面数一遍必然对不上。
+    // 不在界面里自己维护这份清单——`View-Media` 是 native 那边加的，界面数一遍必然对不上。
     LaunchedEffect(sessionId, reloadKey) {
         val sid = sessionId ?: run {
             contextImages = emptyList()
@@ -5945,7 +5945,9 @@ private fun toolSummaryOf(call: ToolCallArg): ToolSummary {
 
 /** 工具行的图标：图像类的不该挂一把扳手（图标是扫读锚点，不是装饰）。 */
 private fun toolIcon(name: String): androidx.compose.ui.graphics.vector.ImageVector =
-    if (name == "View-Image") ActionIcons.Image else ActionIcons.Wrench
+    // 工具卡上的图标：媒体类是"看图"那一个，其余是扳手。旧历史里还留着 `View-Image`
+    // 这个名字（D524 之后叫 `View-Media`，旧调用不迁移），两个都认。
+    if (name == "View-Media" || name == "View-Image") ActionIcons.Image else ActionIcons.Wrench
 
 /** 过程块里的一行：扳手 + 名字 + 结果摘要 + chevron，下面一行参数预览。 */
 @Composable
@@ -6463,7 +6465,7 @@ private fun Composer(
     searchReady: Boolean = false,
     /** `false` = 这个模型明确不收图（灰掉「图片」那一项并给原因）。 */
     imageCapability: Boolean?,
-    /** 这一轮上下文里已经有几张图（D248）：`View-Image` 拉进来的那些。 */
+    /** 这一轮上下文里已经有几份媒体（D248）：`View-Media` 拉进来的那些。 */
     contextImageCount: Int = 0,
     contextImageLimit: Int = 12,
     onOpenContextImages: () -> Unit = {},
@@ -8447,7 +8449,7 @@ private fun WorkspaceChoice(
 /**
  * 其他模态上下文（D248 / D341）：这一轮会发出去的非正文附件，一份一行。
  *
- * 为什么它不在消息里：这些附件是 `View-Image` **拉进上下文**的，不属于任何一条消息——
+ * 为什么它不在消息里：这些附件是 `View-Media` **拉进上下文**的，不属于任何一条消息——
  * 原件还在它原来那条消息里，这一层只管"这一轮要发哪几个"。
  * 四种（图 / 视频 / 音频 / PDF）共用一张清单：代价、上限、丢弃顺序是同一件事。
  *

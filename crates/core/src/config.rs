@@ -327,6 +327,14 @@ pub struct CapabilityOverrides {
     pub streaming: OverrideState<bool>,
     pub streaming_usage: OverrideState<bool>,
     pub images: OverrideState<bool>,
+    /// 音频 / 视频 / 文档（D524）。与 `images` 同一套覆盖机制：
+    /// 用户比模型元数据更懂自己接的那个端点时可以拨。
+    #[serde(default)]
+    pub audio: OverrideState<bool>,
+    #[serde(default)]
+    pub video: OverrideState<bool>,
+    #[serde(default)]
+    pub document: OverrideState<bool>,
     pub tools: OverrideState<bool>,
     pub structured_output: OverrideState<bool>,
     pub assistant_prefill: OverrideState<bool>,
@@ -339,6 +347,9 @@ impl CapabilityOverrides {
             streaming: OverrideState::default_value(capabilities.streaming),
             streaming_usage: OverrideState::default_value(capabilities.streaming_usage),
             images: OverrideState::default_value(capabilities.images),
+            audio: OverrideState::default_value(capabilities.audio),
+            video: OverrideState::default_value(capabilities.video),
+            document: OverrideState::default_value(capabilities.document),
             tools: OverrideState::default_value(capabilities.tools),
             structured_output: OverrideState::default_value(capabilities.structured_output),
             assistant_prefill: OverrideState::default_value(capabilities.assistant_prefill),
@@ -352,6 +363,9 @@ impl CapabilityOverrides {
         self.streaming.follow(capabilities.streaming);
         self.streaming_usage.follow(capabilities.streaming_usage);
         self.images.follow(capabilities.images);
+        self.audio.follow(capabilities.audio);
+        self.video.follow(capabilities.video);
+        self.document.follow(capabilities.document);
         self.tools.follow(capabilities.tools);
         self.structured_output
             .follow(capabilities.structured_output);
@@ -366,6 +380,9 @@ impl CapabilityOverrides {
             streaming: *self.streaming.value(),
             streaming_usage: *self.streaming_usage.value(),
             images: *self.images.value(),
+            audio: *self.audio.value(),
+            video: *self.video.value(),
+            document: *self.document.value(),
             tools: *self.tools.value(),
             structured_output: *self.structured_output.value(),
             assistant_prefill: *self.assistant_prefill.value(),
@@ -379,6 +396,9 @@ impl CapabilityOverrides {
             ("streaming", &self.streaming),
             ("streaming_usage", &self.streaming_usage),
             ("images", &self.images),
+            ("audio", &self.audio),
+            ("video", &self.video),
+            ("document", &self.document),
             ("tools", &self.tools),
             ("structured_output", &self.structured_output),
             ("assistant_prefill", &self.assistant_prefill),

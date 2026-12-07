@@ -341,6 +341,7 @@ def collect(models_dev: dict, openrouter: dict, aihubmix: dict) -> dict:
                 "images": False,
                 "audio_in": False,
                 "video_in": False,
+                "document_in": False,
                 "input_modalities": set(),
                 "output_modalities": set(),
                 "reasoning": False,
@@ -547,6 +548,8 @@ def settle_capabilities(profile: dict) -> None:
     profile["images"] = "image" in inputs or "images" in inputs
     profile["audio_in"] = "audio" in inputs
     profile["video_in"] = "video" in inputs
+    # 文档：输入模态里出现 pdf / file / document 都算（三个源写法不一）。
+    profile["document_in"] = bool({"pdf", "file", "document"} & inputs)
 
 
 def dedupe_by_core(entries: list[dict]) -> list[dict]:
@@ -608,6 +611,12 @@ def build_snapshot(merged: dict, aliases: dict, fetched_at: str) -> dict:
                         "assistant_prefill": False,
                         "reasoning_replay_required": False,
                         "images": profile["images"],
+                        # 音频 / 视频 / 文档（D524）：前两项由模态推出来（`settle_capabilities`），
+                        # 文档看输入模态里有没有 `pdf` / `file`。**这里不猜端点**：
+                        # 同一家模型在 Chat 端口收不收音频，是端点的事，用户在能力位里自己拨。
+                        "audio": profile["audio_in"],
+                        "video": profile["video_in"],
+                        "document": profile["document_in"],
                         "tools": profile["tools"],
                         "structured_output": profile["structured_output"],
                     },
@@ -712,6 +721,8 @@ def main() -> int:
         help=(
             "保留旧快照里这次抓不到的条目（已下架 / 上游改名）。给旧快照的路径。"
             "不保留的话，用户配过的老模型名会从字典里消失，只能靠 core 的模糊匹配兜底。"
+            "CI 每次构建都用仓库里那一份当 --keep-retired：抓不到的老条目继续留着，"
+            "所以快照只会长大、不会被一次抓取洗掉。"
         ),
     )
     args = parser.parse_args()

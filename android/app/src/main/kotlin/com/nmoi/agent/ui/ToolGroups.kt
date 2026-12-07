@@ -10,7 +10,7 @@ package com.nmoi.agent.ui
 internal data class ToolGroup(val title: String, val names: List<String>)
 
 private val GROUPS: List<Pair<String, List<String>>> = listOf(
-    "读" to listOf("read_file", "list_dir", "find_files", "search", "View-Image"),
+    "读" to listOf("read_file", "list_dir", "find_files", "search", "View-Media"),
     "写" to listOf("write_file", "edit_file", "edit_unit"),
     "语音" to listOf("Voice-Caps", "Speak"),
     "命令" to listOf("System-Shell", "WorkSpace-EnvirShell", "Session-Files"),
@@ -41,7 +41,7 @@ internal fun toolGroups(names: List<String>): List<ToolGroup> {
 internal fun toolDisplayName(name: String): String = when (name) {
     "System-Shell" -> "运行命令"
     "WorkSpace-EnvirShell" -> "运行命令（容器）"
-    "View-Image" -> "查看图像"
+    "View-Media" -> "查看媒体"
     "read_file" -> "读取文件"
     "write_file" -> "写入文件"
     "edit_file" -> "修改文件"
@@ -59,7 +59,7 @@ internal fun toolDisplayName(name: String): String = when (name) {
  * 工具清单 + 每个工具要不要工作区（D419）。
  *
  * `workspace` 那一列由**原生注册表**算（`Capability::needs_workspace`），这里只负责解析。
- * 以前 Kotlin 自己抄了一份 when 表，抄漏了三个（`View-Image` / `WorkSpace-EnvirShell` /
+ * 以前 Kotlin 自己抄了一份 when 表，抄漏了三个（`View-Media` / `WorkSpace-EnvirShell` /
  * `edit_unit`）——表现是"在工作区里关掉了一个跟工作区无关的工具"，用户以为生效了，
  * 其实它压根不在那一批里。
  */

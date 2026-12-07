@@ -124,7 +124,7 @@ pub(crate) fn session_dir_at(root: &std::path::Path, session: SessionId) -> std:
 /// 图片扩展名：只用于文件名，读的时候不靠它判断类型（类型看 `mime` 列）。
 ///
 /// 认不出的 `image/*` 用子类型本身（`image/avif` → `avif`），不再一律落成 `.bin`：
-/// `.bin` 在界面上像"坏文件"，模型看见也不会去调 `View-Image`。
+/// `.bin` 在界面上像"坏文件"，模型看见也不会去调 `View-Media`。
 fn extension_for(mime: &str) -> String {
     match mime {
         "image/jpeg" | "image/jpg" => "jpg".to_string(),
@@ -801,7 +801,7 @@ impl Storage {
     ///
     /// 老数据（v10 及以前）把字节存在库里：这里顺手搬到盘上并清空 BLOB（D216），
     /// 搬不动也照常返回——读图不该因为"整理"失败而失败。
-    /// 这条附件在不在（D248）。`View-Image` 的清单里可能留着一张已经被删掉的图——
+    /// 这条附件在不在（D248）。`View-Media` 的清单里可能留着一张已经被删掉的图——
     /// 那不是错误，跳过就行；用一句话去匹配 `Inconsistent` 的文案才是错误。
     pub fn has_attachment(&self, id: &str) -> Result<bool, StorageError> {
         let found: Option<i64> = self
@@ -2659,7 +2659,7 @@ impl nmoi_core::session::HistoryStore for Storage {
             .collect())
     }
 
-    /// 按附件 id 读一张图（D248）：`View-Image` 拉进上下文的那张不属于任何消息。
+    /// 按附件 id 读一张图（D248）：`View-Media` 拉进上下文的那张不属于任何消息。
     /// 不在了就返回 `None`——清单里留着一个已经不存在的 id 不是错误，跳过它就好。
     fn attachment(&self, id: &str) -> Result<Option<nmoi_core::message::ImagePart>, String> {
         if !Storage::has_attachment(self, id).map_err(|error| error.to_string())? {
@@ -2672,7 +2672,7 @@ impl nmoi_core::session::HistoryStore for Storage {
         )))
     }
 
-    /// 这个会话的附件目录（D248）：`View-Image` 只认这里面的文件。
+    /// 这个会话的附件目录（D248）：`View-Media` 只认这里面的文件。
     fn attachment_dir(&self, session: SessionId) -> Option<std::path::PathBuf> {
         Some(Storage::attachment_dir(self, session))
     }

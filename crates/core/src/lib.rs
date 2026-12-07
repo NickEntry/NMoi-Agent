@@ -76,7 +76,7 @@ pub mod tools;
 pub mod transport;
 pub mod turn;
 pub mod vars;
-pub mod view_image;
+pub mod view_media;
 pub mod vision;
 pub mod voice;
 pub mod voicecaps;

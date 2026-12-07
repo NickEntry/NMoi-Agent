@@ -128,7 +128,7 @@ pub struct ToolContext<'a> {
     /// 正在跑的这一条调用（0.15ak）。`None` = 不是从工具循环里进来的（直接 `invoke`），
     /// 这种调用没有"关闭"可点，也不需要等标志。
     pub call: Option<&'a crate::kills::CallHandle>,
-    /// 这个会话的附件目录（`sessions/<id>/images`）。`View-Image` 只认这里的文件（D248）。
+    /// 这个会话的附件目录（`sessions/<id>/images`）。`View-Media` 只认这里的文件（D248）。
     pub chat_images: Option<&'a std::path::Path>,
     /// 跨会话只读（D295）：别的会话在哪、叫什么。`None` = 这一轮不提供这个能力
     /// （开关关着、或者历史实现不认别的会话）。
@@ -152,6 +152,12 @@ pub struct ToolContext<'a> {
     pub image_limit: u32,
     /// 满了之后还能临时多留几张（D272）：`0` = 关。见 [`crate::images::room_of`]。
     pub image_temp_limit: u32,
+    /// 这个模型收哪些媒体（D524）：图 / 音频 / 视频 / 文档。
+    ///
+    /// `None` = 不知道（直接 `invoke`、没有 turn 上下文的那种调用）。
+    /// **工具要拿它做决定**：模型不收视频时，`View-Media` 不该把它登记进清单——
+    /// 登记了也发不出去，用户会以为模型看过了。
+    pub media: Option<&'a crate::provider::ProviderCapabilities>,
     /// 这一轮的语音现状（0.17c）。`None` = 没配、或者语音总开关关着——
     /// 两种情况下 `Voice-Caps` 都不声明（`Capability::Voice` 也开不起来）。
     pub voice: Option<&'a crate::voicecaps::VoiceCaps>,
@@ -211,6 +217,7 @@ impl<'a> ToolContext<'a> {
             image_limit: 0,
             image_temp_limit: 0,
             voice: None,
+            media: None,
             transport: None,
             session_audio: None,
             tools_off: &[],
@@ -223,6 +230,12 @@ impl<'a> ToolContext<'a> {
     /// 技能根（D379）。
     pub fn with_skills_root(mut self, root: Option<&'a std::path::Path>) -> Self {
         self.skills_root = root;
+        self
+    }
+
+    /// 这个模型收哪些媒体（D524）。turn 里建 ctx 时传 `Some(plan.capabilities())`。
+    pub fn with_media(mut self, media: Option<&'a crate::provider::ProviderCapabilities>) -> Self {
+        self.media = media;
         self
     }
 
@@ -448,7 +461,7 @@ impl ToolRegistry {
         // 原生命令（D159）：声明另外由 `Capability::NativeShell` 门控，默认不出现。
         registry.register(Box::new(crate::shell::SystemShellTool));
         // 把图拉进上下文（D248）：读权限门控，不碰工作区。
-        registry.register(Box::new(crate::view_image::ViewImageTool));
+        registry.register(Box::new(crate::view_media::ViewMediaTool));
         // 容器里的命令（D172）：由 `Capability::ContainerExec` 门控，同样默认不出现。
         registry.register(Box::new(crate::shell::EnvirShellTool));
         // 模型改消息（D177 / 0.14y）：与 `edit_file` 同档能力，但改的是会话不是磁盘。
@@ -732,7 +745,7 @@ fn target<'a>(
         });
     }
     // 会话图片目录（D339）：`/images/<文件名>`，只读。
-    // 与 `/chat` 分开：`/chat` 是用户发来的文件，`/images` 是附件目录（View-Image 也认这里）。
+    // 与 `/chat` 分开：`/chat` 是用户发来的文件，`/images` 是附件目录（View-Media 也认这里）。
     if let Some(rest) = under(trimmed, "/images") {
         let Some(root) = ctx.chat_images else {
             return Err(ToolOutcome::failed(
@@ -2740,13 +2753,13 @@ mod tests {
         let names = registry.names();
         // 六个文件工具 + 两把 shell（`System-Shell` D159、`WorkSpace-EnvirShell` D172）
         // + 模型改消息（`edit_unit` D177 / `edit_message` D431）+ 找消息与读报告（D431）
-        // + 把图拉进上下文（`View-Image` D248）。
+        // + 把图拉进上下文（`View-Media` D248）。
         // 两把 shell 的**声明**另有门控，这里只验"注册表里有、描述齐全"。
         assert_eq!(names.len(), 16, "{names:?}");
         for name in [
             "System-Shell",
             "WorkSpace-EnvirShell",
-            "View-Image",
+            "View-Media",
             "Voice-Caps",
             "Speak",
             "edit_unit",

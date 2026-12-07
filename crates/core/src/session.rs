@@ -608,7 +608,7 @@ fn attach_images<S: HistoryStore>(
             request.images.push((message.id.clone(), parts));
         }
     }
-    // 上下文图片（D248）**不在这里挂**：`View-Image` 可能就在这一轮的某一轮里把图加进清单，
+    // 上下文图片（D248）**不在这里挂**：`View-Media` 可能就在这一轮的某一轮里把图加进清单，
     // 而这里整轮只跑一次。那份改由 `run_turn` 每轮发请求之前并（D269）。
     Ok(())
 }
@@ -1128,7 +1128,7 @@ fn apply_lorebook_at(
 
 /// 图片模式要不要生效（D270）。
 ///
-/// 两个条件：设置里选了路径，**而且**模型真的调得动 `View-Image`（要读权限，
+/// 两个条件：设置里选了路径，**而且**模型真的调得动 `View-Media`（要读权限，
 /// 也就是会话绑了工作区）。少第二个条件，图会变成"看得见文件名、永远读不到"——
 /// 那比内联更糟：用户以为模型看过，其实它一张都没看到。
 fn path_mode_on<S: HistoryStore>(
@@ -1196,7 +1196,7 @@ fn with_image_paths(message: &mut Message, files: &[String], limit: u32) {
         ));
     }
     note.push_str(
-        "\n要看哪张就调「查看图像」（View-Image，path 写文件名或这个完整路径）。\n\
+        "\n要看哪张就调「查看媒体」（View-Media，path 写文件名或这个完整路径）。\n\
          先挑要紧的看；看完把结论写进正文或思考——工具结果不会替你记住它。",
     );
     message.set_text(format!("{}{note}", message.content()));
@@ -1520,7 +1520,7 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
     summarize_degraded(store, client, config.summary, session, &mut history);
 
     // 图片模式（D270）：只给路径，不内联。判据在 `path_mode_on` 里——模型得真的调得动
-    // `View-Image`，否则图会变成"看得见文件名、永远读不到"。
+    // `View-Media`，否则图会变成"看得见文件名、永远读不到"。
     let path_mode = path_mode_on(store, &history, policy, config.turn.image_mode)?;
     if path_mode {
         let files = image_files(store, &history)?;
@@ -1562,7 +1562,7 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
     // 新一轮：上一轮"跑过什么"作废（D251）。
     crate::kills::clear_done(&call_session);
     ctx = ctx.with_call_session(&call_session);
-    // 上下文图片（D248）：附件目录给 `View-Image` 用，上限跟着这一轮的配置走。
+    // 上下文图片（D248）：附件目录给 `View-Media` 用，上限跟着这一轮的配置走。
     let images_dir = store.attachment_dir(session);
     let session_tmp = store.session_tmp_dir(session);
     let session_archive = store.session_archive_dir(session);
@@ -1596,7 +1596,10 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
     }
     if let Some(plan) = config.plan {
         plan.apply(&mut frozen_base);
-        ctx = ctx.with_declared(plan.declared_tools());
+        ctx = ctx
+            .with_declared(plan.declared_tools())
+            // 媒体能力（D524）：`View-Media` 靠它判断"这个模型收不收这一类"。
+            .with_media(Some(plan.capabilities()));
     }
     // 生成中的那一道闸（D90）：绝对线折成 token，交给工具循环按字符增量盯住。
     // 略宽于真值——它从"历史消息"起算，没算 system 与工具声明；窄了会冤杀长任务。
@@ -1912,7 +1915,10 @@ pub fn regenerate_turn<T: Transport, S: HistoryStore>(
     }
     if let Some(plan) = config.plan {
         plan.apply(&mut frozen_base);
-        ctx = ctx.with_declared(plan.declared_tools());
+        ctx = ctx
+            .with_declared(plan.declared_tools())
+            // 媒体能力（D524）：`View-Media` 靠它判断"这个模型收不收这一类"。
+            .with_media(Some(plan.capabilities()));
     }
     let mut turn_config = config.turn;
     if let Some(budget) = config.budget {

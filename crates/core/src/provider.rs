@@ -76,6 +76,18 @@ pub struct ProviderCapabilities {
     pub streaming: bool,
     pub streaming_usage: bool,
     pub images: bool,
+    /// 能不能把**音频**整段发给模型（D524）。
+    ///
+    /// 与"有没有 ASR"是两件事：ASR 是把话说成字（便宜、通用），这一位是"模型自己听"
+    /// （只有少数模型支持）。缺省 false，`#[serde(default)]` 保证老快照读得进来。
+    #[serde(default)]
+    pub audio: bool,
+    /// 能不能把**视频**整段发给模型。现实里只有 Gemini 收（见 `notes/modality.md` §7）。
+    #[serde(default)]
+    pub video: bool,
+    /// 能不能发 PDF / 文档。Anthropic、Responses、Gemini 都收。
+    #[serde(default)]
+    pub document: bool,
     pub tools: bool,
     pub structured_output: bool,
     /// 支持以 assistant 消息结尾续写（强制续接的硬前提，D21）。
@@ -91,6 +103,9 @@ impl ProviderCapabilities {
             streaming: true,
             streaming_usage: false,
             images: false,
+            audio: false,
+            video: false,
+            document: false,
             tools: false,
             structured_output: false,
             assistant_prefill: false,
@@ -104,6 +119,11 @@ impl ProviderCapabilities {
             streaming: true,
             streaming_usage: true,
             images: true,
+            // OpenAI 兼容端口：图收，视频一律不收；音频只有 audio 系模型收，
+            // 文档只有 Responses 收——所以这三项在"通用兼容"这一档一律 false。
+            audio: false,
+            video: false,
+            document: false,
             tools: true,
             structured_output: true,
             assistant_prefill: false,

@@ -79,9 +79,9 @@ pub enum ImageMode {
     /// 把字节直接发给模型（默认，跟以前一样）。
     #[default]
     Inline,
-    /// 一张字节都不发，只把文件名告诉模型，让它自己调 `View-Image` 挑。
+    /// 一张字节都不发，只把文件名告诉模型，让它自己调 `View-Media` 挑。
     ///
-    /// 只在"真的能调 `View-Image`"时生效（要读权限，也就是会话绑了工作区）：
+    /// 只在"真的能调 `View-Media`"时生效（要读权限，也就是会话绑了工作区）：
     /// 否则图会变成"看得见文件名、永远读不到"，比内联更糟。
     Path,
 }
@@ -153,7 +153,7 @@ pub enum ShrunkKind {
     /// 一条工具结果被换成了提醒（D336）。
     #[default]
     ToolOutput,
-    /// 清单里最旧的几张被移出这一轮（D342）。文件还在盘上，`View-Image` 能再加回来。
+    /// 清单里最旧的几张被移出这一轮（D342）。文件还在盘上，`View-Media` 能再加回来。
     ContextImage,
 }
 
@@ -328,7 +328,7 @@ pub fn run_turn<T: Transport>(
         let mut request = base.clone();
         request.stream = config.stream;
         request.messages = messages.clone();
-        // 上下文图片（D248 / D269）：`View-Image` 可能就在**上一轮**里把图加进了清单，
+        // 上下文图片（D248 / D269）：`View-Media` 可能就在**上一轮**里把图加进了清单，
         // 所以每轮发请求之前并一次——不然要等下一次对话才带得上（用户 2026-11-06 报的）。
         attach_context_images(&mut request, ctx, &mut context_images);
         // 冻结过就按冻结的名单，否则按 policy 现算（D76）。
@@ -1231,7 +1231,7 @@ mod tests {
 
     #[test]
     fn an_image_added_by_a_tool_reaches_the_next_request_in_the_same_turn() {
-        // 第 1 轮调 `View-Image` 把图加进清单，第 2 轮请求里就该带上它——
+        // 第 1 轮调 `View-Media` 把图加进清单，第 2 轮请求里就该带上它——
         // 不必等下一次对话（用户 2026-11-06：「查看后下一次请求就带上」）。
         let dir = tempfile::tempdir().unwrap();
         let images_dir = dir.path().join("images");
@@ -1246,7 +1246,7 @@ mod tests {
             .with_images(Some(&images_dir), 20)
             .with_call_session(session);
         let transport = Scripted::new(vec![
-            calls_body(&[("c1", "View-Image", r#"{"path":"shot.png"}"#)]),
+            calls_body(&[("c1", "View-Media", r#"{"path":"shot.png"}"#)]),
             text_body("看到了"),
         ]);
         let client = ChatClient::new(transport.clone());
@@ -1356,9 +1356,9 @@ mod tests {
             .with_image_room(1)
             .with_call_session(session);
         let transport = Scripted::new(vec![
-            calls_body(&[("c1", "View-Image", r#"{"path":"a.png"}"#)]),
-            calls_body(&[("c2", "View-Image", r#"{"path":"b.png"}"#)]),
-            calls_body(&[("c3", "View-Image", r#"{"path":"c.png"}"#)]),
+            calls_body(&[("c1", "View-Media", r#"{"path":"a.png"}"#)]),
+            calls_body(&[("c2", "View-Media", r#"{"path":"b.png"}"#)]),
+            calls_body(&[("c3", "View-Media", r#"{"path":"c.png"}"#)]),
             text_body("看完了"),
         ]);
         let client = ChatClient::new(transport.clone());
@@ -1886,7 +1886,7 @@ mod tests {
 /// 超窗时先把清单里最旧的几张图移出这一轮（D342）。
 ///
 /// 为什么先摘图：它们最便宜，也最容易补回来——文件还在 `sessions/<id>/images`，
-/// 模型自己再调一次 `View-Image` 就又进来了。撤回一条工具输出是不可逆的
+/// 模型自己再调一次 `View-Media` 就又进来了。撤回一条工具输出是不可逆的
 /// （要让模型重跑一遍命令才拿得到原文），所以排在后面。
 ///
 /// 一次摘一半（至少一张）：只摘一张常常不够——超窗差的是几万 token，一张图一两千；

@@ -53,6 +53,32 @@ jobs:
       KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
+      # 模型快照**每次构建现抓**（D525）：三个公开源合并 → 按 `data/model-rules.json`
+      # 修几条例外 → 打进 assets。为什么在构建期做而不是提交一份：
+      #   · 提交的那份永远是"上次谁手动跑了一次"的快照，过几天就旧；
+      #   · 谁也用不着记得去刷新它。
+      # 抓不到网**不失败**：退回仓库里那一份，`--keep-retired` 也用它，
+      # 所以已下架的老条目不会被一次抓取洗掉（快照只会长大）。
+      # 模型快照**每次构建现抓**（D525）：三个公开源合并 → 按 `data/model-rules.json`
+      # 修几条例外 → 打进 assets。为什么在构建期做而不是提交一份：
+      #   · 提交的那份永远是"上次谁手动跑了一次"的快照，过几天就旧；
+      #   · 谁也用不着记得去刷新它。
+      # 抓不到网**不失败**：退回仓库里那一份，`--keep-retired` 也用它，
+      # 所以已下架的老条目不会被一次抓取洗掉（快照只会长大）。
+      # 注意：**不用 heredoc**。`run: |` 里起 `python3 - <<'PY'` 会把块结构的缩进搅乱，
+      # 用 `python3 -c` 一行写完更稳。
+      - name: 抓模型快照（失败则用仓库里那一份）
+        run: |
+          set -euo pipefail
+          cp data/models.snapshot.json /tmp/previous.json
+          if python3 scripts/fetch_models.py --keep-retired /tmp/previous.json --out data/models.snapshot.json; then
+            echo "抓到了新的快照"
+          else
+            echo "::warning::抓模型快照失败，用仓库里那一份（它可能已经旧了）"
+            cp /tmp/previous.json data/models.snapshot.json
+          fi
+          python3 scripts/model_rules.py data/models.snapshot.json
+          python3 -c "import json;d=json.load(open('data/models.snapshot.json',encoding='utf-8'));print('快照',len(d['entries']),'条，fetched_at',d['provenance']['fetched_at'])"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

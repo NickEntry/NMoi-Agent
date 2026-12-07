@@ -529,6 +529,10 @@ pub fn seed_registry() -> ModelRegistry {
             streaming: true,
             streaming_usage: true,
             images: true,
+            // Anthropic 收图与 PDF，**不收**音频与视频（`notes/modality.md` §7）。
+            audio: false,
+            video: false,
+            document: true,
             tools: true,
             structured_output: true,
             assistant_prefill: true, // Anthropic 原生支持以 assistant 结尾续写

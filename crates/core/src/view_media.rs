@@ -1,4 +1,7 @@
-//! `View-Image`（0.15al / D248）：把一张图**拉进这一轮的上下文**。
+//! `View-Media`（0.15al / D248，D524 改名）：把一份**媒体**拉进这一轮的上下文。
+//!
+//! 四类：图 / 音频 / 视频 / 文档（PDF）。核心那边早就按 `MediaKind` 分好了类，
+//! 这一层只做两件事：认路径、按模型能力决定"登记还是拒绝"。
 //!
 //! 它不"看图"，也不描述图——看是模型自己的事。它只做一件事：把盘上那张图登记进
 //! [`crate::images`] 的清单，于是下一次请求会带上它。所以结果是一句登记回执，
@@ -11,6 +14,7 @@
 //! 边界：
 //!
 //! - 只认会话自己的附件目录（`sessions/<会话>/images`），不读工作区、不读任意路径。
+//! - **模型不收这一类就不登记**（D524）：登记了发不出去，用户会以为模型看过了。
 //! - 单张上限 5 MB：Anthropic 的 API 上限，最弱的那家。
 //! - 清单满了先丢最旧的，并在结果里点名丢的是哪张——不静默。
 
@@ -46,27 +50,28 @@ fn kind_label(kind: crate::message::MediaKind) -> &'static str {
     }
 }
 
-pub struct ViewImageTool;
+pub struct ViewMediaTool;
 
-impl Tool for ViewImageTool {
+impl Tool for ViewMediaTool {
     fn lane(&self) -> Lane {
         Lane::Read
     }
 
     fn name(&self) -> &str {
-        "View-Image"
+        "View-Media"
     }
 
     fn description(&self) -> &str {
         concat!(
-            "把一张图片加入**这一轮的上下文**：**同一条回答里的下一次请求**就会带上它——\n",
+            "把一份媒体加入**这一轮的上下文**：**同一条回答里的下一次请求**就会带上它——\n",
             "不用等下一句对话，你马上就能看到。\n",
             "path 是这个会话附件目录里的文件名（`/images/xxx.jpg` 或只写 `xxx.jpg`）。\n",
-            "它不返回图片内容——图是给模型看的，加进来之后你就能在下一轮里看到它。\n",
-            "清单有上限（默认 20 张，新的在前）；满了还能临时多留几张，那几张在下一次思考结束前有效。\n",
-            "结果里会写清这次是正常放进去、临时留着，还是真挤掉了谁。",
-            "四种都收：图（jpg / jpeg / png / webp / gif，单张 5 MB）、视频（mp4 / webm / mov）、",
-            "音频（mp3 / wav / m4a / ogg / flac）、PDF——后三种单份 16 MB。"
+            "它不返回内容——内容给模型看，加进来之后你就能在下一轮里看到它。\n",
+            "四类都收：图（jpg / jpeg / png / webp / gif，单张 5 MB）、视频（mp4 / webm / mov）、\n",
+            "音频（mp3 / wav / m4a / ogg / flac）、PDF——后三类单份 16 MB。\n",
+            "**只有当前模型收这一类才登记得进去**：收不了会直接告诉你，并给出替代做法\n",
+            "（音频先转写、视频抽几帧当图）。\n",
+            "清单有上限（默认 20 份，新的在前）；满了还能临时多留几份，那几份在下一次思考结束前有效。"
         )
     }
 
@@ -141,6 +146,33 @@ impl Tool for ViewImageTool {
                 cap / 1024 / 1024
             ));
         }
+        // 模型收不收这一类（D524）。收不了就不登记——登记了也发不出去，
+        // 而"登记成功"会让模型以为它已经看过了。给它替代做法，别只说"不行"。
+        if let Some(media) = ctx.media {
+            let (accepts, hint) = match kind {
+                crate::message::MediaKind::Image => (media.images, ""),
+                crate::message::MediaKind::Audio => (
+                    media.audio,
+                    "音频：① 先转写成文字（配了 ASR 就走那条）；② 换一个收音频的模型。",
+                ),
+                crate::message::MediaKind::Video => (
+                    media.video,
+                    "视频：① 让我抽几帧当图片加进去；② 先转写里面的音轨；\
+                     ③ 换 Gemini 那一类收视频的模型。",
+                ),
+                crate::message::MediaKind::Document => (
+                    media.document,
+                    "文档：换一个收 PDF 的模型（Anthropic / Responses / Gemini），\
+                     或者先用 read_file 读它的文本。",
+                ),
+            };
+            if !accepts {
+                return ToolOutcome::failed(format!(
+                    "这个模型收不了{}，所以我没有把它加进上下文（加了也发不出去）。\n{hint}",
+                    kind_label(kind)
+                ));
+            }
+        }
         let id = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&name);
 
         let limit = images::limit_of(ctx.image_limit);
@@ -175,18 +207,18 @@ impl Tool for ViewImageTool {
         // 合成一句"已加入"会让模型以为那张图会一直在。
         value["note"] = json!(if !dropped_ids.is_empty() {
             format!(
-                "已加入上下文（第 {at} 张，清单 {count} 张）；连临时额度也满了，移出了最旧的：{}",
+                "已加入上下文（第 {at} 份，清单 {count} 份）；连临时额度也满了，移出了最旧的：{}",
                 dropped_ids.join("、")
             )
         } else if temporary > 0 {
             format!(
-                "已加入上下文（第 {at} 张，清单 {count} 张，其中 {temporary} 张是**临时**的：\n\
-                 正常上限是 {limit} 张，临时额度 {room} 张——临时这几张在**下一次思考结束**时就掉出去。\n\
+                "已加入上下文（第 {at} 份，清单 {count} 份，其中 {temporary} 份是**临时**的：\n\
+                 正常上限是 {limit} 份，临时额度 {room} 份——临时这几份在**下一次思考结束**时就掉出去。\n\
                  要留结论就现在写进正文或思考，别只留在工具结果里。"
             )
         } else {
             format!(
-                "已加入上下文（第 {at}/{limit} 张）。**同一条回答里的下一次请求**就会带上它——\n\
+                "已加入上下文（第 {at}/{limit} 份）。**同一条回答里的下一次请求**就会带上它——\n\
                  你马上就能看到，不用等下一句对话。"
             )
         });

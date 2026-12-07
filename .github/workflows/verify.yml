@@ -81,6 +81,16 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+      # 快照脚本的对账（D525）：抓取脚本改坏了，`ci` 那边只会表现为"快照少了几千条"，
+      # 而那看起来像上游抽风。这里先跑一遍离线自检：脚本能解析、规则文件合法。
+      # 只跑一次（ubuntu）：这是纯 Python 的自检，两个平台跑同一件事没有收益。
+      - name: 模型快照脚本自检
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          set -euo pipefail
+          python3 -c "import ast;ast.parse(open('scripts/fetch_models.py').read())"
+          python3 scripts/model_rules.py --check
+          echo "脚本与规则都合法"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: 单元测试与集成测试

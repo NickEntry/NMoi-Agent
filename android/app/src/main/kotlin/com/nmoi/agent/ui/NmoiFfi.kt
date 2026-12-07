@@ -329,7 +329,7 @@ internal object NmoiFfi {
     /**
      * 这一轮的上下文图片清单（D248）。
      *
-     * 只有 `View-Image` 能往里加；界面只能看和移出——界面能加的话，模型就不知道
+     * 只有 `View-Media` 能往里加；界面只能看和移出——界面能加的话，模型就不知道
      * 上下文里多了什么，那正是"看不见的上下文"。
      */
     suspend fun contextImages(session: String): Result<JSONObject> =

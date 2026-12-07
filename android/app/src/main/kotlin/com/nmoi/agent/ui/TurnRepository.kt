@@ -455,7 +455,7 @@ internal object TurnRepository {
                     .put("retry", AppSettings.retry(context))
                     // 工具轮数上限（D244）：安全阀，不是产品决定。用户在应用设置里能调。
                     .put("max_rounds", AppSettings.maxRounds(context))
-                    // 上下文图片上限（D248）：`View-Image` 拉图进来时的清单长度。
+                    // 上下文媒体上限（D248）：`View-Media` 拉东西进来时的清单长度。
                     .put("image_limit", AppSettings.imageLimit(context))
                     .put("image_mode", AppSettings.imageMode(context))
                     .put("image_temp_limit", AppSettings.imageTempLimit(context))

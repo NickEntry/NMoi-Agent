@@ -1,4 +1,4 @@
-//! 冒烟：`View-Image` 加进来的图，**同一条回答里的下一次请求**带上了没有（D269）。
+//! 冒烟：`View-Media` 加进来的图，**同一条回答里的下一次请求**带上了没有（D269）。
 //!
 //! ```bash
 //! NMOI_SMOKE_BASE="<你的端点>/v1" NMOI_SMOKE_MODEL="<你的模型>" \
@@ -122,7 +122,7 @@ fn main() -> ExitCode {
             Role::User,
             SourceTag::History,
             format!(
-                "先调 View-Image 把 /chat/images/{file} 加进上下文，\
+                "先调 View-Media 把 /chat/images/{file} 加进上下文，\
                  然后在**同一条回答里**告诉我这张图里是什么。"
             ),
             60,
@@ -207,9 +207,9 @@ fn main() -> ExitCode {
     let called = report
         .tool_calls
         .iter()
-        .any(|record| record.name == "View-Image");
+        .any(|record| record.name == "View-Media");
     if !called {
-        println!("✗ 模型没调 View-Image：这一跑没验到东西（换个模型或换句话再说一遍）");
+        println!("✗ 模型没调 View-Media：这一跑没验到东西（换个模型或换句话再说一遍）");
         return ExitCode::FAILURE;
     }
     if carried.is_empty() {
@@ -220,6 +220,6 @@ fn main() -> ExitCode {
         println!("✗ 第 1 次请求就带图了：那是「还没看就先发了」，判据不对");
         return ExitCode::FAILURE;
     }
-    println!("✓ View-Image 之后的请求带上了图（同一条回答里）");
+    println!("✓ View-Media 之后的请求带上了图（同一条回答里）");
     ExitCode::SUCCESS
 }

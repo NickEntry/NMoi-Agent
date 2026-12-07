@@ -6,7 +6,7 @@ import org.junit.Test
 class ToolGroupsTest {
     private val all = listOf(
         "read_file", "write_file", "edit_file", "list_dir", "find_files", "search",
-        "System-Shell", "View-Image", "WorkSpace-EnvirShell", "edit_unit",
+        "System-Shell", "View-Media", "WorkSpace-EnvirShell", "edit_unit",
         "Session-Files", "Voice-Caps", "Speak",
     )
 
@@ -62,11 +62,11 @@ class ToolGroupsTest {
     @Test
     fun 工作区那一批只出现在工作区清单里() {
         val catalog = toolCatalog(
-            names = listOf("read_file", "View-Image", "Voice-Caps", "read_file", " "),
+            names = listOf("read_file", "View-Media", "Voice-Caps", "read_file", " "),
             workspace = listOf("read_file"),
         )
-        assertEquals(listOf("read_file", "View-Image", "Voice-Caps"), catalog.names)
-        assertEquals(listOf("View-Image", "Voice-Caps"), catalog.local)
+        assertEquals(listOf("read_file", "View-Media", "Voice-Caps"), catalog.names)
+        assertEquals(listOf("View-Media", "Voice-Caps"), catalog.local)
         assertEquals(listOf("read_file"), catalog.workspaceOnly)
     }
 
