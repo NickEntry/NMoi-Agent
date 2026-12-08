@@ -72,24 +72,26 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      22,467,346
-sha256    40afa9162a48893fb25c39ae2f7ba96c（前 32）
-commit   D528（一套 OpenAI 兼容的转写端点，发音频先转写）
-CI run   48032713977（ci：android 一个 job；android-check 48032714172 绿，Kotlin 编译 + 单测）
+字节      22,486,754
+sha256    c15594e890dc473495f63de34c76edc5（前 32）
+commit   D529（视频抽帧做成模型能自己调的工具）
+CI run   48110463970（ci：android 一个 job；verify 48110464040 全绿，core **1062**）
 schema   v22（未变）
 四样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
-          lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致（22,467,346 / 40afa916）
+          lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致（22,486,754 / c15594e8）
+          .so 从 14,444,128 长到 **14,466,192**：多了一个工具（`Media-Frames`）
 快照      assets/model-data/models.snapshot.json 在包里：**构建期现抓**（D525），
-          这一版 4612 条、fetched_at 2026-12-08T09:45:52Z（就是这次构建那一刻）
+          这一版 4615 条、fetched_at 2026-12-08T16:48:24Z（就是这次构建那一刻）
 词表      assets/tokenizers/builtin-1017.json 在包里，解压后 **6,367,257 字节**、
           sha256 前 32 = c90dfa01249db1be4245780a052ede75（与仓库里那份逐字节相同）
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里
-JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **102**（ASR 走 Kotlin 侧的 HTTP，不动 FFI）
+JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **102**（抽帧走既有轮询，不加 FFI 面）
 权限      清单里有 RECORD_AUDIO 与 microphone(required=false)，**没有** CAMERA（D518/D519）
-          **没有** INTERNET 新增——转写走的是 App 本来就有的网络权限
           装之前确认目标不是目录；装之后 `cmp` 一次
 
-上一份      22,427,474 / 1dea1e30fec657ab357c8a6804d3d864 / e4dcce3（run 47875586623，D526）
+上一份      22,467,346 / 40afa9162a48893fb25c39ae2f7ba96c / D528（run 48032713977，ASR 落地）
+再上一份    22,434,546 / d4e4d04de7b366fe6cc41b8f02b0225b / c7bfa22（run 47939755834，D524 第 2 步）
+再上一份    22,427,474 / 1dea1e30fec657ab357c8a6804d3d864 / e4dcce3（run 47875586623，D526）
 再上一份    22,417,238 / 3e764195fff79fa090b96a3050b4ff54 / a237be7（run 47867581681，D524/D525）
 再上一份    22,395,858 / 443db5e0bb48f3dbfa37daea61c18137 / 45a0720（run 47819751877，D522）
 再上一份    22,392,002 / c0336c289be700a6336143eb129648a5 / 50e4f45（run 47758348988，D521）
