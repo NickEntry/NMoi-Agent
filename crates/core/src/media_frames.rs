@@ -175,6 +175,9 @@ impl Tool for MediaFramesTool {
         // （重复发同一张图既费 token 又占位置，`images::add` 那边也是按 id 去重的）。
         let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&name);
         let existing = frames_of(session, stem);
+        // 登记帧用的是**图片**那一档上限：帧就是图，与 `View-Media` 收进来的图同一份清单。
+        let limits = ctx.media_limits;
+        let room = images::room_of(ctx.image_temp_limit);
         // 这一层不解码：解码器在平台那边（`MediaMetadataRetriever`）。工具要**等**它把帧
         // 抽出来——等的方式与 `shellask` 同一套：界面每 ~100 ms 轮询一次"哪一条工具在跑"，
         // 看到本工具就抽帧写盘；这里盯着目录，帧出现或出现失败标记就往下走。
