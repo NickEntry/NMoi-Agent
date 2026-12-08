@@ -38,7 +38,6 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use crate::images;
 use crate::media_frames::{media_mime_of, mmss, MAX_FRAMES};
 use crate::tools::ToolOutcome;
 
@@ -124,23 +123,39 @@ pub fn range_of(at: &[u32], index: usize, duration: Option<u32>) -> (u32, Option
     }
 }
 
-/// 没被任何一帧覆盖到的时间段（按 帧与帧之间 与 最后一帧到结束 算）。
+/// 相邻两帧间隔超过这个秒数，就算"这一段只是粗看"。
 ///
-/// 只在**知道总长**时才算得出"最后那一段有多长"；不知道就只列帧与帧之间的空档，
-/// 并在回执里说明"最后一帧之后到片尾是否覆盖，未知"。
-pub fn gaps_of(at: &[u32], duration: Option<u32>) -> Vec<(u32, Option<u32>)> {
-    let mut out = Vec::new();
-    for pair in at.windows(2) {
-        if pair[1] > pair[0].saturating_add(1) {
-            out.push((pair[0] + 1, Some(pair[1])));
-        }
+/// 30 秒不是从某份文档抄来的：抽帧默认 10 秒一张，30 秒 = 三倍于默认间隔，
+/// 也就是"这里只瞟了一眼"。低于它的间隔（比如每 5 秒一张）在回执里看 `steps` 就够。
+pub const COARSE_SECONDS: u32 = 30;
+
+/// 开头那一段空白：第 0 帧之前的秒数。没有空白就是 `None`。
+///
+/// **中间不会有洞**：第 i 张按定义覆盖到第 i+1 张那一刻（见 [`range_of`]）。
+/// 所以"没看过"只有两种：开头漏掉的一段，与"某一段只有一两张、分辨率很粗"。
+pub fn head_gap(at: &[u32]) -> Option<(u32, u32)> {
+    let first = *at.first()?;
+    if first == 0 {
+        return None;
     }
-    if let (Some(last), Some(total)) = (at.last(), duration) {
-        if total > last.saturating_add(1) {
-            out.push((last + 1, Some(total)));
-        }
-    }
-    out
+    Some((0, first))
+}
+
+/// 间隔过大的段落：`(前一帧秒, 后一帧秒)`，也就是"这两张之间那一段只有一次采样"。
+///
+/// 与 [`head_gap`] 互补：一个是"完全没看"，一个是"看得很粗"。精细操作要补的正是这两类。
+pub fn coarse_spans(at: &[u32]) -> Vec<(u32, u32)> {
+    at.windows(2)
+        .filter(|pair| pair[1].saturating_sub(pair[0]) >= COARSE_SECONDS)
+        .map(|pair| (pair[0], pair[1]))
+        .collect()
+}
+
+/// 相邻帧的间隔（秒）。回执里给出来，模型据此判断"要不要把间隔调小"。
+pub fn steps_of(at: &[u32]) -> Vec<u32> {
+    at.windows(2)
+        .map(|pair| pair[1].saturating_sub(pair[0]))
+        .collect()
 }
 
 fn span(start: u32, end: Option<u32>) -> String {
@@ -207,7 +222,7 @@ fn info_row(dir: &Path, name: &str, bytes: u64, in_context: &[String]) -> Value 
         "in_context": disk.iter().filter(|(_, file, _)| in_context.iter().any(|item| item == file)).count(),
         "timeline": if plan.is_some() { "known" } else if disk.is_empty() { "none" } else { "unknown" },
         "covered": covered,
-        "gaps": plan.as_deref().map(|at| gaps_of(at, duration).len()).unwrap_or(0),
+        "gaps": plan.as_deref().map(|at| coarse_spans(at).len()).unwrap_or(0),
     })
 }
 
@@ -354,6 +369,9 @@ pub fn timeline_outcome(
                 "in_context": in_context.iter().any(|item| item == file),
             }));
         }
+        // 三样东西帮它决定"还要不要再看"：开头有没有漏、哪几段只看了一眼、间隔是多少。
+        let head = head_gap(&plan);
+        let coarse = coarse_spans(&plan);
         let mut group = json!({
             "file": name,
             "bytes": bytes,
@@ -361,6 +379,9 @@ pub fn timeline_outcome(
             "rows": rows,
             "shown": rows.len(),
             "outside_window": skipped,
+            "steps": steps_of(&plan),
+            "head_gap": head.map(|(from, to)| span(from, Some(to))),
+            "coarse": coarse.iter().map(|(from, to)| span(*from, Some(*to))).collect::<Vec<_>>(),
         });
         if rows.is_empty() {
             // 窗口里没有帧：给最近的前后两张，别让它无凭据地再问一遍。
@@ -415,7 +436,9 @@ pub fn timeline_outcome(
         );
     } else {
         value["note"] = json!(
-            "全量时刻表。范围是**采样覆盖**（同上）。要补哪几秒就用 `at`，别再整段重抽一遍。"
+            "全量时刻表。范围是**采样覆盖**：第 i 张覆盖到第 i+1 张那一刻，中间没有洞。\
+             要看哪儿还空着就看 `head_gap`（开头漏掉的一段）与 `coarse`（只瞟了一眼的段落，\
+             间隔 ≥ 30 秒）；要补哪几秒就用 `at`，别再整段重抽一遍。"
         );
     }
     ToolOutcome::Ok {
@@ -444,22 +467,36 @@ mod tests {
     }
 
     #[test]
-    fn gaps_are_the_seconds_between_frames_and_after_the_last() {
-        // 0、10、20 三张：帧与帧之间是连着的（采样覆盖），只有末尾那段空着
-        assert_eq!(gaps_of(&[0, 10, 20], Some(45)), vec![(21, Some(45))]);
-        // 中间真的有洞：0 与 60 之间那一整段没人看过
-        assert_eq!(
-            gaps_of(&[0, 60], Some(90)),
-            vec![(1, Some(60)), (61, Some(90))]
-        );
-        // 不知道总长：只列帧与帧之间的洞
-        assert_eq!(gaps_of(&[0, 60], None), vec![(1, Some(60))]);
+    fn there_is_no_interior_hole_because_coverage_is_contiguous() {
+        // 0、10、20 三张：第 0 张覆盖到第 10 秒，第 1 张覆盖到第 20 秒……
+        // 所以中间**没有**"没人看过的那一段"——这是 sampled coverage 的定义。
+        let at = vec![0, 10, 20];
+        assert_eq!(head_gap(&at), None, "从 0 秒就开始看，开头没有空白");
+        assert_eq!(range_of(&at, 0, Some(45)), (0, Some(10)));
     }
 
     #[test]
-    fn adjacent_frames_do_not_count_as_a_gap() {
-        // 第 5 秒与第 6 秒相邻：中间没有"没看过的那一秒"
-        assert_eq!(gaps_of(&[5, 6], Some(6)), Vec::<(u32, Option<u32>)>::new());
+    fn a_missing_head_is_the_only_true_gap() {
+        // 第一帧在 12 秒：0–12 秒那一段完全没看过
+        assert_eq!(head_gap(&[12, 22]), Some((0, 12)));
+        assert_eq!(head_gap(&[0]), None);
+        assert_eq!(head_gap(&[]), None);
+    }
+
+    #[test]
+    fn coarse_spans_are_where_the_clip_was_only_glanced_at() {
+        // 5 秒一张不算粗；40 秒一张算
+        assert!(coarse_spans(&[0, 5, 10]).is_empty());
+        assert_eq!(coarse_spans(&[0, 40]), vec![(0, 40)]);
+        assert_eq!(coarse_spans(&[0, 10, 60]), vec![(10, 60)]);
+        // 阈值本身算粗（`>=`，不是 `>`）：30 秒正是"三倍于默认间隔"
+        assert_eq!(coarse_spans(&[0, COARSE_SECONDS]), vec![(0, 30)]);
+    }
+
+    #[test]
+    fn steps_of_lists_the_intervals() {
+        assert_eq!(steps_of(&[0, 10, 25, 40]), vec![10, 15, 15]);
+        assert!(steps_of(&[7]).is_empty());
     }
 
     #[test]
@@ -474,16 +511,15 @@ mod tests {
     /// 窗口筛选：只留 [from, to) 里的帧——这是"只看 40–60 秒"的判据。
     #[test]
     fn the_window_keeps_only_frames_inside_it() {
-        let at = vec![0, 10, 20, 30, 40, 50];
+        let at = [0u32, 10, 20, 30, 40, 50];
         let inside: Vec<u32> = at
-            .iter()
-            .copied()
-            .filter(|seconds| *seconds >= 20 && *seconds < 40)
+            .into_iter()
+            .filter(|seconds| (20..40).contains(seconds))
             .collect();
         assert_eq!(inside, vec![20, 30]);
-        // 边界：`to` 不含（40 不在里面），`from` 含
-        assert!(!inside.contains(&40));
+        // 边界：`from` 含、`to` 不含
         assert!(inside.contains(&20));
+        assert!(!inside.contains(&40));
     }
 
     /// 截断的续法：第 41 条落在哪儿，`next_from` 就应当指向哪儿。
