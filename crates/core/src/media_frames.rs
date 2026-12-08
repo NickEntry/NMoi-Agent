@@ -133,16 +133,21 @@ impl Tool for MediaFramesTool {
             Ok(name) => name,
             Err(message) => return ToolOutcome::failed(message),
         };
-        let Some(mime) = mime_of(&name) else {
+        // 先看它是不是**媒体**，再看是不是视频。两步分开的理由：`a.png` 这种一眼能认出
+        // "你拿错了东西"的，要说清下一步走哪条路；而 `a.zip` 那种才是"格式不认"。
+        let Some(media) = media_mime_of(&name) else {
             return ToolOutcome::failed(format!(
-                "`{name}` 不是认得的视频格式：收 mp4 / webm / mov / mkv / m4v / 3gp"
+                "`{name}` 不是认得的媒体格式：视频收 mp4 / webm / mov / mkv / m4v / 3gp，\
+                 图片与音频用 `View-Media`"
             ));
         };
-        if !mime.starts_with("video/") {
+        if !media.starts_with("video/") {
             return ToolOutcome::failed(format!(
-                "`{name}` 是 {mime}，不是视频。图片直接用 `View-Media`，音频用 `View-Media`（配了转写会转成文字）"
+                "`{name}` 是 {media}，不是视频。\
+                 图片直接用 `View-Media`；音频也用 `View-Media`（配了转写会转成文字）"
             ));
         }
+        let mime = media;
         let path = dir.join(&name);
         let meta = match std::fs::metadata(&path) {
             Ok(meta) => meta,
@@ -383,16 +388,34 @@ fn file_name_of(raw: &str) -> Result<String, String> {
     Ok(rest.to_string())
 }
 
-/// 视频的扩展名表。与 `view_media::mime_of` 是两份，因为它们认的东西不一样：
-/// 那边还要认图 / 音频 / PDF，这边只该认视频——认错了会让模型把图片当视频抽。
-fn mime_of(name: &str) -> Option<&'static str> {
+/// 扩展名 → mime。**四类都认**，因为要区分两种失败：
+///
+/// - `a.png`：认得出是图片 → 说"这不是视频，图片用 `View-Media`"；
+/// - `a.zip`：认不出 → 说"格式不认"。
+///
+/// 另一种做法是只认视频扩展名，把图片也归进"格式不认"——那会让模型拿着图来试第二次。
+fn media_mime_of(name: &str) -> Option<&'static str> {
     let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
+        // 视频
         "mp4" | "m4v" => "video/mp4",
         "webm" => "video/webm",
         "mov" => "video/quicktime",
         "mkv" => "video/x-matroska",
         "3gp" => "video/3gpp",
+        // 图片（只为把"拿错了"与"不认得"分开）
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        // 音频
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "ogg" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
+        // 文档
+        "pdf" => "application/pdf",
         _ => return None,
     })
 }
@@ -423,13 +446,15 @@ mod tests {
     }
 
     #[test]
-    fn only_video_extensions_are_accepted() {
-        assert_eq!(mime_of("a.mp4"), Some("video/mp4"));
-        assert_eq!(mime_of("a.MOV"), Some("video/quicktime"));
-        assert_eq!(mime_of("a.mkv"), Some("video/x-matroska"));
-        assert_eq!(mime_of("a.png"), None);
-        assert_eq!(mime_of("a.mp3"), None);
-        assert_eq!(mime_of("noext"), None);
+    fn the_extension_table_separates_video_from_everything_else() {
+        assert_eq!(media_mime_of("a.mp4"), Some("video/mp4"));
+        assert_eq!(media_mime_of("a.MOV"), Some("video/quicktime"));
+        assert_eq!(media_mime_of("a.mkv"), Some("video/x-matroska"));
+        // 认得出是图片 / 音频，但**不是**视频：调用点据此说"拿错了"而不是"格式不认"
+        assert_eq!(media_mime_of("a.png"), Some("image/png"));
+        assert_eq!(media_mime_of("a.mp3"), Some("audio/mpeg"));
+        assert_eq!(media_mime_of("a.zip"), None);
+        assert_eq!(media_mime_of("noext"), None);
     }
 
     #[test]
