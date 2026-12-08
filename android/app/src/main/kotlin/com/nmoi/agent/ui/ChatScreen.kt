@@ -807,6 +807,16 @@ internal fun ChatScreen(
                 calls = runningCallsOf(info),
                 done = doneCallsOf(info),
             )
+            // 抽帧（D529）：模型调 `Media-Frames` 时，core 那一侧在等帧出现。
+            // 这里看到那条调用在跑就抽——**必须在这一拍做**，因为 core 正卡在它自己的
+            // 等待循环里，它不会自己解码（解码器在平台这边）。
+            snapshot.calls
+                .firstOrNull { it.name == FrameQueue.TOOL }
+                ?.let { call ->
+                    withContext(Dispatchers.IO) {
+                        FrameQueue.handle(context, sid, call.callId, call.arguments)
+                    }
+                }
             // 询问跟着同一拍刷新：`asks` 空了就是已经答过 / 超时了，面板自己收掉。
             commandAsk = asksOf(info).firstOrNull()
             when (val step = advanceLive(reply, poll, snapshot)) {

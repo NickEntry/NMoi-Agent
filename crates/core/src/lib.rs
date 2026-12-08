@@ -31,6 +31,7 @@ pub mod images;
 pub mod kills;
 pub mod lorebook;
 pub mod mcp;
+pub mod media_frames;
 pub mod media_tokens;
 pub mod media_wire;
 pub mod message;

@@ -10,7 +10,7 @@ package com.nmoi.agent.ui
 internal data class ToolGroup(val title: String, val names: List<String>)
 
 private val GROUPS: List<Pair<String, List<String>>> = listOf(
-    "读" to listOf("read_file", "list_dir", "find_files", "search", "View-Media"),
+    "读" to listOf("read_file", "list_dir", "find_files", "search", "View-Media", "Media-Frames"),
     "写" to listOf("write_file", "edit_file", "edit_unit"),
     "语音" to listOf("Voice-Caps", "Speak"),
     "命令" to listOf("System-Shell", "WorkSpace-EnvirShell", "Session-Files"),
@@ -42,6 +42,7 @@ internal fun toolDisplayName(name: String): String = when (name) {
     "System-Shell" -> "运行命令"
     "WorkSpace-EnvirShell" -> "运行命令（容器）"
     "View-Media" -> "查看媒体"
+    "Media-Frames" -> "视频抽帧"
     "read_file" -> "读取文件"
     "write_file" -> "写入文件"
     "edit_file" -> "修改文件"
