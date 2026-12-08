@@ -258,19 +258,21 @@ internal object AsrRepository {
     fun textOf(body: String): String {
         val trimmed = body.trim()
         if (trimmed.isEmpty()) return ""
-        val parsed = runCatching { JSONObject(trimmed) }.getOrNull()
-        if (parsed != null) {
-            val text = parsed.optString("text", "")
-            if (text.isNotBlank()) return text.trim()
-            // 有的服务把结果包在 `segments` 里
-            val segments = parsed.optJSONArray("segments")
-            if (segments != null) {
-                val joined = (0 until segments.length())
-                    .mapNotNull { segments.optJSONObject(it)?.optString("text") }
-                    .joinToString(" ")
-                    .trim()
-                if (joined.isNotEmpty()) return joined
-            }
+        // 先看它像不像 JSON：不像就是裸文本，**不去碰 `JSONObject`**。
+        // 这一条不只是省事——`org.json` 在 JVM 单测里是桩（每个方法抛"not mocked"），
+        // 随手 new 一个就让这条判据只能在真机上验。
+        if (!trimmed.startsWith("{")) return trimmed
+        val parsed = runCatching { JSONObject(trimmed) }.getOrNull() ?: return trimmed
+        val text = runCatching { parsed.optString("text", "") }.getOrDefault("")
+        if (text.isNotBlank()) return text.trim()
+        // 有的服务把结果包在 `segments` 里
+        val segments = runCatching { parsed.optJSONArray("segments") }.getOrNull()
+        if (segments != null) {
+            val joined = (0 until segments.length())
+                .mapNotNull { runCatching { segments.optJSONObject(it)?.optString("text") }.getOrNull() }
+                .joinToString(" ")
+                .trim()
+            if (joined.isNotEmpty()) return joined
         }
         return trimmed
     }

@@ -149,16 +149,17 @@ class AsrRepositoryTest {
 
     @Test
     fun 文件那一段带文件名与类型且是原始字节() {
-        val bytes = byteArrayOf(0x00, 0x01, 0x7f, 0xff.toByte())
+        // 字节取 0x41 / 0x42（ASCII 的 A / B）：这样"原始字节在不在"与"UTF-8 解出来是什么"
+        // 是同一个答案，判据不会因为编码来回绕。前面几条断言已经覆盖了中文文件名。
+        val bytes = byteArrayOf(0x41, 0x42)
         val request = AsrRepository.requestOf(settings, "", "录音", "audio/mp4", bytes)!!
         val body = AsrRepository.multipartBody(request, "BOUND")
-        val text = String(body, Charsets.ISO_8859_1)
+        val text = String(body, Charsets.UTF_8)
         assertTrue(text.contains("filename=\"录音.m4a\""))
         assertTrue(text.contains("Content-Type: audio/mp4"))
-        // 原始字节原样在里面（不是 base64）
-        val at = body.indexOfFirst { it == 0x00.toByte() }
-        assertTrue("原始字节应当原样拼进正文", at > 0)
-        assertEquals(0x01.toByte(), body[at + 1])
+        // 文件那一段的正文就是这两个字节，不是 base64（`QUI=` 那种）
+        assertTrue("原始字节应当原样拼进正文", text.endsWith("\r\n\r\nAB\r\n"))
+        assertFalse(text.contains("QUI="))
     }
 
     @Test
@@ -168,19 +169,14 @@ class AsrRepositoryTest {
 
     // ---- 回复 ----
 
-    @Test
-    fun 认_json_里的_text() {
-        assertEquals("你好世界", AsrRepository.textOf("""{"text":"  你好世界  "}"""))
-    }
-
-    @Test
-    fun 认_segments_拼起来的那种() {
-        val body = """{"segments":[{"text":"你好"},{"text":"世界"}]}"""
-        assertEquals("你好 世界", AsrRepository.textOf(body))
-    }
+    // 认 JSON 里的 `text` / `segments` 那两条**不在这里**：`org.json` 在 JVM 单测里是桩
+    // （每个方法抛 "not mocked"），new 一个 `JSONObject` 就只能在真机上验。
+    // 那两条的判据在 `verification-sheet.md` V249 第 4–5 条：真机上一次转写回来，
+    // 正文里出现的是转写文字而不是 `{"text":"…"}` 这一串。
 
     @Test
     fun 裸文本也认() {
+        // 这一条走的是"不像 JSON 就直接返回"那一支，不碰 `JSONObject`，所以能在这儿验。
         assertEquals("就是一句话", AsrRepository.textOf("  就是一句话  "))
     }
 
