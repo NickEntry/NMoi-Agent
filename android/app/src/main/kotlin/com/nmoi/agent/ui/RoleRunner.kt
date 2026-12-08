@@ -150,14 +150,28 @@ internal object RoleRunner {
      *
      * `null` = 没启用（音频文件照旧当文件发下去，主模型读不读得到由它自己说）。
      * 一个文件一段、各自带名字：三段录音一起喂，模型会把它们连成一段话。
+     *
+     * # 两条路，先走便宜的（D523 / D528）
+     *
+     * 1. 配了 **ASR**（`files/asr.json`，OpenAI 兼容的 `/audio/transcriptions`）→ 走它。
+     *    几秒回一段文字，按请求计费，长音频也不贵。
+     * 2. 没配 ASR、但配了 **`ModelRole::Audio`** → 让多模态模型自己听。
+     *    只有少数模型吃、按 token 计费、长音频很贵——它是**兜底**，不是首选。
+     *
+     * 两条都没配就返回 `null`（调用方按"这条旁路不启用"走）。
+     * ASR 失败**不降级**到模型自己听：那会把一段 30 秒的录音悄悄变成一次昂贵的多模态请求，
+     * 而用户以为只是转写挂了。失败就返回 `null`，让调用方把音频原样发下去。
      */
     suspend fun transcribeAudio(
         context: Context,
         databasePath: String,
         files: List<PendingFile>,
-    ): String? {
-        if (files.isEmpty()) return null
-        if (target(context, databasePath, ModelRole.Audio) == null) return null
+    ): String? = withContext(Dispatchers.IO) {
+        if (files.isEmpty()) return@withContext null
+        if (AsrRepository.configured(context)) {
+            return@withContext transcribeWithAsr(context, files)
+        }
+        if (target(context, databasePath, ModelRole.Audio) == null) return@withContext null
         val parts = ArrayList<String>()
         files.forEach { file ->
             val text = complete(
@@ -166,12 +180,56 @@ internal object RoleRunner {
                 role = ModelRole.Audio,
                 prompt = AUDIO_PROMPT,
                 audio = listOf(file),
+            ) ?: return@withContext null
+            if (text.isBlank()) return@withContext null
+            parts.add("〔${file.name} 的转写〕\n${text.trim()}")
+        }
+        parts.joinToString("\n\n").ifBlank { null }
+    }
+
+    /**
+     * 走 ASR 那一套。一个文件一次请求（对面一次只收一个 `file`）。
+     *
+     * 任何一段失败就整体返回 `null`：一半转写一半原音频，模型会以为后面那段是"另一件事"。
+     */
+    private fun transcribeWithAsr(context: Context, files: List<PendingFile>): String? {
+        val settings = AsrRepository.load(context) ?: return null
+        val key = AsrRepository.key(context)
+        val parts = ArrayList<String>()
+        for (file in files) {
+            val bytes = base64Decode(file.data) ?: run {
+                NLog.w("Asr", "${file.name} 的 base64 解不开，这一轮不转写")
+                return null
+            }
+            val request = AsrRepository.requestOf(
+                settings = settings,
+                key = key,
+                fileName = file.name,
+                mime = file.mime,
+                bytes = bytes,
             ) ?: return null
-            if (text.isBlank()) return null
+            val started = System.currentTimeMillis()
+            val result = AsrClient.transcribe(request)
+            val elapsed = System.currentTimeMillis() - started
+            val text = result.getOrElse { failure ->
+                NLog.w("Asr", "${file.name} 转写失败（${elapsed} ms）：${failure.message}")
+                AsrRepository.save(
+                    context,
+                    settings.copy(lastError = failure.message.orEmpty().take(300)),
+                )
+                return null
+            }
+            AsrRepository.save(context, settings.copy(lastOkAt = System.currentTimeMillis(), lastError = ""))
+            NLog.i("Asr", "${file.name} 转写完成：${text.length} 字（${elapsed} ms）")
             parts.add("〔${file.name} 的转写〕\n${text.trim()}")
         }
         return parts.joinToString("\n\n").ifBlank { null }
     }
+
+    /** base64 解码。`PendingFile.data` 是标准 base64（与 `parse_images` 同一份形状）。 */
+    private fun base64Decode(text: String): ByteArray? = runCatching {
+        android.util.Base64.decode(text, android.util.Base64.DEFAULT)
+    }.getOrNull()
 
     suspend fun transcribe(
         context: Context,

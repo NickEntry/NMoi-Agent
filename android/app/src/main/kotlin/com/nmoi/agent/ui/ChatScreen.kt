@@ -391,6 +391,17 @@ internal fun ChatScreen(
         // 开与关都读一次：面板里刚存完、刚清掉，回来时这一格要跟着变。
         searchReady = withContext(Dispatchers.IO) { SearchRepository.configured(context) }
     }
+    /** 「语音转写」那一层（D528）：配一套 OpenAI 兼容的 /audio/transcriptions。 */
+    var asrOpen by remember { mutableStateOf(false) }
+    /** 转写配齐了没有。那颗麦克风旁边的小圆点与读屏文案靠它。 */
+    // 初值现读一次：只挂 `LaunchedEffect(asrOpen)` 的话，面板没开过之前「＋」里那一行
+    // 永远写「还没配」——而它其实早就配好了。
+    var asrReady by remember {
+        mutableStateOf(runCatching { AsrRepository.configured(context) }.getOrDefault(false))
+    }
+    LaunchedEffect(asrOpen) {
+        asrReady = withContext(Dispatchers.IO) { AsrRepository.configured(context) }
+    }
 
     /** 「＋」面板（D208）：附件入口在这里，不再靠一句"待接"。 */
     var plusMenu by remember { mutableStateOf(false) }
@@ -1376,13 +1387,14 @@ internal fun ChatScreen(
     val overlayOpen = confirmDelete != null || editingId != null || moreForId != null || shareOpen ||
         selecting || modelSheet || thinkingSheet || queueSheet || plusMenu || regenFailure != null ||
         stopPrompt != null || toolsPanel || filesPanel || filesPreview != null ||
-            archivePreview != null || recording != null || searchOpen
+            archivePreview != null || recording != null || searchOpen || asrOpen
     BackHandler(enabled = overlayOpen) {
         when {
             // 录音（D519）先收：按返回等于"这段不要了"。不拦的话它会退到抽屉/退出应用，
             // 而麦克风还开着——用户看不出来，只觉得"返回之后微信语音录不了"。
             recording != null -> cancelRecording()
             searchOpen -> searchOpen = false
+            asrOpen -> asrOpen = false
             // 三选一**必须处理**（D228）：它决定库里留哪一版，返回键在这里什么也不做。
             // 点外面也不关——不是"关掉就回到原样"，关掉等于替用户选了"保留上一版"。
             regenFailure != null -> Unit
@@ -1820,11 +1832,17 @@ internal fun ChatScreen(
                     }
                     // 听觉覆盖（D341）：附件里的音频先转写成文字。文件照旧发下去——
                     // 芯片与落盘都是它，主模型拿到的是"文件 + 一段转写"，不是音频字节。
+                    // 两条路都算"启用了"：配了 ASR 走转写（便宜、通用），没配才退回让模型自己听（D523/D528）。
                     val audioFiles = files.filter { it.isAudio }
+                    val asrOn = AsrRepository.configured(context)
                     if (audioFiles.isNotEmpty() &&
-                        RoleRunner.target(context, databasePath, ModelRole.Audio) != null
+                        (asrOn || RoleRunner.target(context, databasePath, ModelRole.Audio) != null)
                     ) {
-                        notice = "听觉覆盖：正在听 ${audioFiles.size} 段音频…"
+                        notice = if (asrOn) {
+                            "语音转写：正在处理 ${audioFiles.size} 段音频…"
+                        } else {
+                            "听觉覆盖：正在听 ${audioFiles.size} 段音频…"
+                        }
                         val heard = runCatching {
                             RoleRunner.transcribeAudio(context, databasePath, audioFiles)
                         }.getOrNull()
@@ -2390,6 +2408,13 @@ internal fun ChatScreen(
                     }
                 },
                 onHint = { notice = it },
+                // 语音转写（D528）：录完发出去之前「先转成文字还是让模型整段听」由这一层定。
+                // 放在「＋」里而不是设置深处：用户是在这里按的录音，配置就该在这一层够得着。
+                asrLabel = if (asrReady) asrSummary(context) else "还没配",
+                onAsr = {
+                    plusMenu = false
+                    asrOpen = true
+                },
                 onOpenLorebook = {
                     plusMenu = false
                     lorebookPick = true
@@ -2826,6 +2851,13 @@ internal fun ChatScreen(
                     onBack = { archivePreview = null },
                 )
             }
+        }
+
+        if (asrOpen) {
+            AsrPanel(
+                onDismiss = { asrOpen = false },
+                onChanged = { asrReady = AsrRepository.configured(context) },
+            )
         }
 
         if (searchOpen) {
@@ -8650,6 +8682,9 @@ private fun AddSheet(
     /** 录一段（D519）：第一次按会先要麦克风权限。 */
     onRecord: () -> Unit,
     onHint: (String) -> Unit,
+    /** 语音转写那一行右边写什么（配了就是模型名，没配是「还没配」）。 */
+    asrLabel: String,
+    onAsr: () -> Unit,
     onOpenLorebook: () -> Unit,
     /** 进「技能」那一页（D444）。与设置 → 应用设置 → 技能是同一屏。 */
     onOpenSkills: () -> Unit,
@@ -8690,6 +8725,10 @@ private fun AddSheet(
                 RowDivider(leading = 20.dp)
                 AddRow(ActionIcons.RotateCcw, "上下文管理", compressLabel) { onCompress() }
             }
+            RowDivider(leading = 20.dp)
+            // 语音转写（D528）：这一行原来什么都没有——录完的音频只能靠"让模型整段听"，
+            // 而那条路只有少数模型吃、按 token 计费、长音频很贵。配了这一行就换成转写。
+            AddRow(ActionIcons.Mic, "语音转写", asrLabel) { onAsr() }
             RowDivider(leading = 20.dp)
             AddRow(ActionIcons.Database, "世界书", lorebookValue) { onOpenLorebook() }
         }
