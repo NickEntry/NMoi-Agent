@@ -117,6 +117,292 @@ impl PlanMode {
     }
 }
 
+pub struct MediaFramesTool;
+
+impl Tool for MediaFramesTool {
+    fn lane(&self) -> Lane {
+        // 抽帧要解码，重；而它与别的读工具不冲突。放 `Read` 那一档串行跑。
+        Lane::Read
+    }
+
+    fn name(&self) -> &str {
+        "Media-Frames"
+    }
+
+    fn description(&self) -> &str {
+        concat!(
+            "把一段视频抽成几张图，加进**这一轮的上下文**——下一次请求你就能看到它们。\n",
+            "什么时候用：模型收不了视频（`View-Media` 会直接告诉你），但你想知道画面里有什么；\n",
+            "或者一段视频太长，整段发进去太贵。\n",
+            "path 是会话附件目录里的视频文件名（`/images/xxx.mp4` 或只写 `xxx.mp4`）。\n",
+            "**抽哪几帧由你定**（单位都是秒）：\n",
+            "  · `at`：点名，例如 `[12, 45, 90]`——知道该看哪一段时用它；\n",
+            "  · `from` + `every`：从某一秒起每隔几秒一张，例如 `from=60, every=5, count=6`；\n",
+            "  · `every` + `count`：从 0 秒起（默认每 10 秒、6 张）；\n",
+            "  · 三个都不给：每 10 秒 6 张。\n",
+            "回执里会写清**哪个文件抽了哪几帧**：每一帧的文件名对着它的时刻（`0:12` 那种写法），\n",
+            "以及这一轮上下文里现在有哪几张。\n",
+            "抽出来的帧是**图片**，走图片那条路，所有端口都收。\n",
+            "它不返回画面内容——内容给模型看，加进来之后在下一轮里就能看到。\n",
+            "只抽画面，不抽音轨：要听里面说了什么，用 `View-Media`（配了转写会走转写）。"
+        )
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "附件目录里的视频文件名，例如 clip.mp4 或 /images/clip.mp4"
+                },
+                "at": {
+                    "type": "array",
+                    "items": {"type": "number", "minimum": 0},
+                    "description": "点名要哪几秒的画面（秒），例如 [12, 45, 90]。最长 12 个。给了它就忽略 from / every / count",
+                    "maxItems": MAX_AT_POINTS
+                },
+                "from": {
+                    "type": "integer",
+                    "description": "从第几秒开始抽（默认 0）。配合 every / count 用，例如「从 60 秒起每 5 秒一张」",
+                    "minimum": 0
+                },
+                "every": {
+                    "type": "integer",
+                    "description": "每隔几秒抽一帧（默认 10）",
+                    "minimum": 1,
+                    "maximum": 600
+                },
+                "count": {
+                    "type": "integer",
+                    "description": "抽几帧（默认 6，上限 12）",
+                    "minimum": 1,
+                    "maximum": HARD_MAX_FRAMES
+                }
+            },
+            "required": ["path"]
+        })
+    }
+
+    fn capability(&self) -> Capability {
+        Capability::WorkspaceRead
+    }
+
+    fn invoke(&self, args: &Value, ctx: &ToolContext<'_>) -> ToolOutcome {
+        if let Err(reason) = ctx.policy.check(self.capability()) {
+            return ToolOutcome::denied(self.capability(), reason);
+        }
+        let Some(dir) = ctx.chat_images else {
+            return ToolOutcome::failed(
+                "这个会话没有附件目录：视频得先发进来（聊天页「＋ → 视频」）",
+            );
+        };
+        let Some(session) = ctx.call_session else {
+            return ToolOutcome::failed("没有会话上下文：没法登记这些帧（内部错误，不是参数问题）");
+        };
+        let raw = match required_str(args, "path") {
+            Ok(raw) => raw,
+            Err(outcome) => return outcome,
+        };
+        let name = match file_name_of(&raw) {
+            Ok(name) => name,
+            Err(message) => return ToolOutcome::failed(message),
+        };
+        // 先看它是不是**媒体**，再看是不是视频。两步分开的理由：`a.png` 这种一眼能认出
+        // "你拿错了东西"的，要说清下一步走哪条路；而 `a.zip` 那种才是"格式不认"。
+        let Some(media) = media_mime_of(&name) else {
+            return ToolOutcome::failed(format!(
+                "`{name}` 不是认得的媒体格式：视频收 mp4 / webm / mov / mkv / m4v / 3gp，\
+                 图片与音频用 `View-Media`"
+            ));
+        };
+        if !media.starts_with("video/") {
+            return ToolOutcome::failed(format!(
+                "`{name}` 是 {media}，不是视频。\
+                 图片直接用 `View-Media`；音频也用 `View-Media`（配了转写会转成文字）"
+            ));
+        }
+        let mime = media;
+        let path = dir.join(&name);
+        let meta = match std::fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) => {
+                return ToolOutcome::failed(format!(
+                    "读不到 `{}`：{error}。先 list_dir 看一眼这个会话的附件目录里有什么",
+                    path.display()
+                ))
+            }
+        };
+        if !meta.is_file() {
+            return ToolOutcome::failed(format!("`{name}` 不是一个文件"));
+        }
+        if meta.len() == 0 {
+            return ToolOutcome::failed(format!("`{name}` 是空文件（0 字节），抽不出帧"));
+        }
+
+        // 抽哪几帧（D530）：`at` 点名 / `from` 起头 / 只给间隔。单位都是秒。
+        let plan = match FramePlan::parse(args) {
+            Ok(plan) => plan,
+            Err(message) => return ToolOutcome::failed(message),
+        };
+
+        // 已经抽过的帧：同一段视频第二次调，不该把同样的图再登记一遍
+        // （重复发同一张图既费 token 又占位置，`images::add` 那边也是按 id 去重的）。
+        let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&name);
+        let existing = frames_of(session, stem);
+        // 登记帧用的是**图片**那一档上限：帧就是图，与 `View-Media` 收进来的图同一份清单。
+        let limits = ctx.media_limits;
+        let room = images::room_of(ctx.image_temp_limit);
+        // 这一层不解码：解码器在平台那边（`MediaMetadataRetriever`）。工具要**等**它把帧
+        // 抽出来——界面每 ~100 ms 轮询一次"哪一条工具在跑"，看到本工具就按同一份时刻表抽、
+        // 写盘；这里盯着目录，帧出现或出现完成标记就往下走。
+        //
+        // 时刻表是**这一层算好、界面照着做**的：两边各推一遍，迟早会在"第 3 帧是哪一秒"
+        // 上分叉，而那种分叉在回执里看不出来（文件名对得上，时刻对不上）。
+        let wait = wait_for_frames(dir, stem, plan.at.len() as u32, ctx);
+        let mut dropped: Vec<String> = Vec::new();
+        let mut registered: Vec<String> = Vec::new();
+        // 每一帧：文件名 + 时刻 + 字节数。回执里就按这一份逐条写。
+        let mut frames: Vec<Value> = Vec::new();
+        let mut at = 0usize;
+        for (index, seconds) in plan.at.iter().enumerate() {
+            let frame_name = FramePlan::frame_name(stem, index);
+            let frame_path = dir.join(&frame_name);
+            let Ok(frame_meta) = std::fs::metadata(&frame_path) else {
+                continue;
+            };
+            if !frame_meta.is_file() || frame_meta.len() == 0 {
+                continue;
+            }
+            if frame_meta.len() > MAX_FRAME_BYTES {
+                return ToolOutcome::failed(format!(
+                    "第 {} 帧（`{frame_name}`，{}）{} MB，超过 {} MB 的上限——把 count 调小、或者换一段更短的视频",
+                    index + 1,
+                    mmss(*seconds),
+                    frame_meta.len() / 1024 / 1024,
+                    MAX_FRAME_BYTES / 1024 / 1024
+                ));
+            }
+            let id = frame_name
+                .rsplit_once('.')
+                .map(|(s, _)| s)
+                .unwrap_or(&frame_name);
+            let (position, gone) = images::add(
+                session,
+                ContextImage {
+                    id: id.to_string(),
+                    file: frame_name.clone(),
+                    mime: "image/jpeg".to_string(),
+                    bytes: frame_meta.len(),
+                    kind: MediaKind::Image,
+                    duration_ms: None,
+                },
+                limits,
+                room,
+            );
+            at = position;
+            frames.push(json!({
+                "file": frame_name,
+                "at": mmss(*seconds),
+                "seconds": seconds,
+                "bytes": frame_meta.len(),
+            }));
+            registered.push(frame_name);
+            for item in gone {
+                dropped.push(item.file);
+            }
+        }
+        // 这一轮上下文里现在挂着哪几张图（含别的视频的帧与用户发的图）：
+        // 模型问"我到底看得到什么"时，答案应当是这个，不是"我刚才抽了什么"。
+        let in_context: Vec<String> = images::list(session)
+            .into_iter()
+            .map(|item| item.file)
+            .collect();
+
+        let mut value = json!({
+            "file": name,
+            "mime": mime,
+            "bytes": meta.len(),
+            "mode": plan.mode.as_str(),
+            "asked": plan.at.iter().map(|seconds| mmss(*seconds)).collect::<Vec<_>>(),
+            "frames": frames,
+            "registered": registered,
+            "already": existing,
+            "in_context": at,
+            "in_context_files": in_context,
+            "limit": limits.image,
+            "waited_ms": wait.ms,
+        });
+        if !dropped.is_empty() {
+            value["dropped"] = json!(dropped);
+        }
+        if registered.is_empty() {
+            // 一张都没抽到：原因照实说（解码器不支持这个编码 / 没有画面 / 超时）。
+            // 别让它以为成功了——它会把"看过了"写进正文，而画面它其实一眼也没看到。
+            let reason = wait.reason.unwrap_or_else(|| {
+                format!(
+                    "等了 {} 秒也没等到帧（界面那一侧可能没在跑）",
+                    frame_wait().as_secs()
+                )
+            });
+            value["note"] = json!(format!(
+                "`{name}` 一张帧也没抽到：{reason}\n\
+                 换一段 H.264 的 mp4 再试，或者干脆别依赖画面——先说清你只看到了文件名与大小。"
+            ));
+        } else {
+            // 逐条写清"哪个文件、第几秒"：这是这一层唯一能证明"你看的是哪一帧"的东西。
+            let lines: Vec<String> = frames
+                .iter()
+                .map(|frame| {
+                    format!(
+                        "  {} → {}",
+                        frame["file"].as_str().unwrap_or(""),
+                        frame["at"].as_str().unwrap_or("")
+                    )
+                })
+                .collect();
+            let mut note = format!(
+                "`{name}` 抽了 {} 帧（{}），已经加进这一轮的上下文：\n{}\n\
+                 **同一条回答里的下一次请求**就会带上它们。",
+                registered.len(),
+                match (plan.mode, gap_of(&plan)) {
+                    (PlanMode::Points, _) => "按你点名的时刻".to_string(),
+                    (_, 0) => "只抽了 1 张".to_string(),
+                    (PlanMode::From, gap) => format!(
+                        "从 {} 起每 {} 秒一张",
+                        mmss(plan.at.first().copied().unwrap_or(0)),
+                        gap
+                    ),
+                    (PlanMode::Span, gap) => format!("每 {gap} 秒一张，从头开始"),
+                    (PlanMode::Default, gap) => format!("默认每 {gap} 秒一张，从头开始"),
+                },
+                lines.join("\n")
+            );
+            note.push_str(&format!(
+                "\n现在这一轮上下文里的媒体一共 {} 份：{}",
+                in_context.len(),
+                in_context.join("、")
+            ));
+            if !dropped.is_empty() {
+                note.push_str(&format!(
+                    "（满了，挤掉了：{}）",
+                    dropped
+                        .iter()
+                        .map(|file| file.as_str())
+                        .collect::<Vec<_>>()
+                        .join("、")
+                ));
+            }
+            note.push_str("\n只抽了画面，没有音轨——要听里面说了什么，用 `View-Media` 拉这段视频。");
+            value["note"] = json!(note);
+        }
+        ToolOutcome::Ok {
+            text: value.to_string(),
+            truncated: false,
+        }
+    }
+}
+
 impl FramePlan {
     /// 从参数里读。`Err` 是给人看的一句话（参数本身写错了，不是环境问题）。
     pub fn parse(args: &Value) -> Result<FramePlan, String> {
@@ -162,12 +448,6 @@ impl FramePlan {
                 mode: PlanMode::Points,
             });
         }
-
-        // 抽哪几帧（D530）：`at` 点名 / `from` 起头 / 只给间隔。单位都是秒。
-        let plan = match FramePlan::parse(args) {
-            Ok(plan) => plan,
-            Err(message) => return ToolOutcome::failed(message),
-        };
 
         // 已经抽过的帧：同一段视频第二次调，不该把同样的图再登记一遍
         // （重复发同一张图既费 token 又占位置，`images::add` 那边也是按 id 去重的）。
