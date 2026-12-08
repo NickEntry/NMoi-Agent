@@ -54,21 +54,18 @@ internal object VideoFrames {
     }
 
     /**
-     * 抽帧。`every` 秒一张、最多 `count` 张；已经存在的帧**不重抽**（同一段视频调两次
-     * 不该把同样的图再算一遍）。
+     * 按一份**时刻表**抽帧（D530）。时刻表由 core 那边算好递过来（`at` 那一列，单位秒），
+     * 这里只负责"第几秒取一张、写成第几个文件"。
      *
-     * 间隔的算法：从 0 秒开始，每 `every` 秒取一帧，直到片子结束或取满 `count`。
-     * 取 0 秒是有意的——第一帧常常就是"这段视频是什么"的答案。
+     * 为什么时刻表在 core 算：两边各推一遍，迟早会在"第 3 帧是哪一秒"上分叉，
+     * 而那种分叉在回执里看不出来——文件名对得上，时刻对不上。
+     *
+     * 已经存在的帧**不重抽**：同一段视频第二次调不该把同样的图再算一遍。
      */
-    fun extract(
-        video: File,
-        every: Int = 10,
-        count: Int = 6,
-    ): FrameResult {
+    fun extractAt(video: File, seconds: List<Int>): FrameResult {
         if (!video.isFile) return FrameResult.Reason("读不到 ${video.name}")
         if (video.length() == 0L) return FrameResult.Reason("${video.name} 是空文件")
-        val step = every.coerceIn(1, 600)
-        val want = count.coerceIn(1, MAX_FRAMES)
+        if (seconds.isEmpty()) return FrameResult.Reason("没有要抽的时刻")
         val retriever = MediaMetadataRetriever()
         try {
             runCatching { retriever.setDataSource(video.absolutePath) }.onFailure {
@@ -84,16 +81,16 @@ internal object VideoFrames {
             }
             val dir = video.parentFile ?: return FrameResult.Reason("${video.name} 没有所在目录")
             val out = ArrayList<File>()
-            for (index in 0 until want) {
-                val atMs = index.toLong() * step * 1000L
-                if (atMs >= durationMs) break
+            for ((index, second) in seconds.withIndex()) {
                 val target = File(dir, frameName(video.name, index))
                 if (target.isFile && target.length() > 0) {
                     out.add(target)
                     continue
                 }
+                // 点名的时刻落在片子之外：跳过，别拿最后一帧冒充。回执里会说"只抽到 N 张"。
+                if (second.toLong() * 1000L >= durationMs) continue
                 val bitmap = retriever.getFrameAtTime(
-                    atMs * 1000L, // API 要微秒
+                    second.toLong() * 1000_000L, // API 要微秒
                     MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
                 ) ?: continue
                 val scaled = scaleTo(bitmap, MAX_WIDTH)
@@ -108,7 +105,8 @@ internal object VideoFrames {
             }
             if (out.isEmpty()) {
                 return FrameResult.Reason(
-                    "${video.name} 一帧也没取到：解码器可能不支持这个编码（试试换成 H.264 的 mp4）",
+                    "${video.name} 一帧也没取到：解码器可能不支持这个编码（试试换成 H.264 的 mp4），" +
+                        "或者点名的时刻都在这段片子之外",
                 )
             }
             return FrameResult.Done(out, durationMs)
@@ -116,6 +114,14 @@ internal object VideoFrames {
             runCatching { retriever.release() }
         }
     }
+
+    /**
+     * 老形状的入口（`every` 秒一张、最多 `count` 张）。**现在没人这么调了**——
+     * `Media-Frames` 一定会递时刻表过来。留着是为了单测与"时刻表没到"的兜底，
+     * 免得那种情况下抽帧整个不跑。
+     */
+    fun extract(video: File, every: Int = 10, count: Int = 6): FrameResult =
+        extractAt(video, (0 until count.coerceIn(1, MAX_FRAMES)).map { it * every.coerceIn(1, 600) })
 
     /** 等比缩到宽 `maxWidth` 以内；本来就窄就原样返回（返回同一个对象，调用方别 recycle 两次）。 */
     private fun scaleTo(bitmap: Bitmap, maxWidth: Int): Bitmap {

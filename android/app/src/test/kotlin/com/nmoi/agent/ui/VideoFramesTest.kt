@@ -38,6 +38,47 @@ class VideoFramesTest {
         assertTrue(marker.endsWith(".txt"))
     }
 
+    // ---- 时刻表（D530）：与 core 的 `FramePlan::parse` 是同一套规则 ----
+
+    @Test
+    fun 点名时刻优先于间隔与张数() {
+        assertEquals(
+            listOf(12, 45, 90),
+            FrameQueue.planOf(at = listOf(12.0, 45.0, 90.0), from = null, every = 3, count = 2),
+        )
+    }
+
+    @Test
+    fun 点名里的小数取整且去重保序() {
+        assertEquals(
+            listOf(90, 12, 45),
+            FrameQueue.planOf(at = listOf(90.0, 12.7, 12.0, 45.2), from = null, every = null, count = null),
+        )
+    }
+
+    @Test
+    fun 点名超过十二个就截断() {
+        val many = (0 until 20).map { it.toDouble() }
+        assertEquals(12, FrameQueue.planOf(at = many, from = null, every = null, count = null).size)
+    }
+
+    @Test
+    fun 从某一秒起每隔几秒一张() {
+        assertEquals(listOf(60, 65, 70), FrameQueue.planOf(at = null, from = 60, every = 5, count = 3))
+    }
+
+    @Test
+    fun 什么都不给就是每十秒六张() {
+        assertEquals(listOf(0, 10, 20, 30, 40, 50), FrameQueue.planOf(null, null, null, null))
+    }
+
+    @Test
+    fun 越界的数被压住而不是报错() {
+        val plan = FrameQueue.planOf(at = null, from = null, every = 9999, count = 99)
+        assertEquals(12, plan.size)
+        assertEquals(600, plan[1] - plan[0])
+    }
+
     @Test
     fun 上限与核心那边同一个数() {
         // core 的 `media_frames::MAX_FRAMES` 是 12；两边对不上会让"要 12 张"变成静默少抽

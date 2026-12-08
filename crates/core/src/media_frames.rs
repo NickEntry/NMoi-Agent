@@ -33,9 +33,8 @@ use crate::message::MediaKind;
 use crate::policy::Capability;
 use crate::tools::{required_str, Lane, Tool, ToolContext, ToolOutcome};
 
-/// 一次最多抽几帧。6 帧覆盖 1 分钟（10 秒一帧），够回答"这段视频里有什么"；
-/// 再多就是拿上下文换分辨率，而用户要的通常不是那个。
-pub const MAX_FRAMES: u32 = 12;
+/// 默认抽几帧。6 帧覆盖 1 分钟（10 秒一帧），够回答"这段视频里有什么"；
+/// 再多就是拿上下文换分辨率，而用户要的通常不是那个。硬顶见 [`HARD_MAX_FRAMES`]。
 pub const DEFAULT_FRAMES: u32 = 6;
 
 /// 抽帧的默认间隔：每 10 秒一帧。
@@ -43,6 +42,14 @@ pub const DEFAULT_EVERY_SECONDS: u32 = 10;
 
 /// 抽一张帧的上限：与图片同一档（Anthropic 的 5 MB，最弱的那家）。
 const MAX_FRAME_BYTES: u64 = 5 * 1024 * 1024;
+
+/// 一次调用最多要几帧。与界面的 `VideoFrames.MAX_FRAMES` 是同一个数——
+/// 那边少抽一张，这里就会白等到超时。
+pub const HARD_MAX_FRAMES: u32 = 12;
+
+/// 时刻表最多几条 `at`。给一个上限是为了挡住"把整段视频逐帧列一遍"那种调用：
+/// 12 帧已经是这一层的硬顶，多出来的只会被丢掉，早点说清比默默截断好。
+const MAX_AT_POINTS: usize = HARD_MAX_FRAMES as usize;
 
 /// 等界面那一侧抽帧的上限（毫秒）。
 ///
@@ -60,121 +67,107 @@ fn frame_wait() -> std::time::Duration {
 /// 轮询间隔。比界面的轮询（~100 ms）略密，这样帧一落盘就能往下走。
 const POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
-pub struct MediaFramesTool;
+/// 这一轮要抽哪几帧（D530）。**单位统一是秒**，帧号由它推出来。
+///
+/// 四种写法，按优先级：
+///
+/// 1. `at`：点名要哪几个时刻（`[12, 45, 90]`）。列表最长 12 个。
+/// 2. `from` + `every`（+ `count`）：从某一秒开始，每隔 `every` 秒一帧。
+///    这是"从头往后看"与"只看后半段"的区别所在——不看开头那一段。
+/// 3. `every` + `count`：从 0 秒开始（老行为，默认每 10 秒、6 张）。
+/// 4. 什么都不给：每 10 秒、6 张。
+///
+/// 为什么用**秒**而不是帧号：帧号要解码器给 fps，而 fps 在可变帧率视频里是假的；
+/// 而"第 12 秒发生了什么"是人（和模型）真正想说的事。
+///
+/// 帧**名**仍然是序号（`-f01` …），因为文件名要短、要能排序；但回执里会带上
+/// 每一张对应的**时刻**，所以"哪张是哪一秒"从来不用猜。
+///
+/// 序号是**这一轮表里的位置**，不是"第几秒"：`at=[12,45]` 抽出来的是 `-f01`（0:12）
+/// 与 `-f02`（0:45）。同一段视频换个时刻表再调，`-f01` 会被新的那一张覆盖——
+/// 这正是想要的（同一段视频只留一套帧，不按调用次数堆）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FramePlan {
+    /// 每一帧落在第几秒（从 0 开始）。顺序就是帧序号 `-f01`、`-f02` ……
+    pub at: Vec<u32>,
+    /// 这次用的是哪一种写法（回执里照实写，模型据此判断自己给对了没有）。
+    pub mode: PlanMode,
+}
 
-impl Tool for MediaFramesTool {
-    fn lane(&self) -> Lane {
-        // 抽帧要解码，重；而它与别的读工具不冲突。放 `Read` 那一档串行跑。
-        Lane::Read
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanMode {
+    /// `at` 点名。
+    Points,
+    /// `from` 起头 + 间隔。
+    From,
+    /// 只有间隔与张数（从 0 秒开始）。
+    Span,
+    /// 什么都没给，用的默认值。
+    Default,
+}
 
-    fn name(&self) -> &str {
-        "Media-Frames"
-    }
-
-    fn description(&self) -> &str {
-        concat!(
-            "把一段视频抽成几张图，加进**这一轮的上下文**——下一次请求你就能看到它们。\n",
-            "什么时候用：模型收不了视频（`View-Media` 会直接告诉你），但你想知道画面里有什么；\n",
-            "或者一段视频太长，整段发进去太贵。\n",
-            "path 是会话附件目录里的视频文件名（`/images/xxx.mp4` 或只写 `xxx.mp4`）。\n",
-            "默认每 10 秒抽一帧、最多 6 帧；`every` 改间隔（秒），`count` 改张数（1–12）。\n",
-            "抽出来的帧是**图片**，走图片那条路，所有端口都收。\n",
-            "它不返回画面内容——内容给模型看，加进来之后在下一轮里就能看到。\n",
-            "只抽画面，不抽音轨：要听里面说了什么，用 `View-Media`（配了转写会走转写）。"
-        )
-    }
-
-    fn schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "附件目录里的视频文件名，例如 clip.mp4 或 /images/clip.mp4"
-                },
-                "every": {
-                    "type": "integer",
-                    "description": "每隔几秒抽一帧（默认 10）",
-                    "minimum": 1
-                },
-                "count": {
-                    "type": "integer",
-                    "description": "最多抽几帧（默认 6，上限 12）",
-                    "minimum": 1,
-                    "maximum": MAX_FRAMES
-                }
-            },
-            "required": ["path"]
-        })
-    }
-
-    fn capability(&self) -> Capability {
-        Capability::WorkspaceRead
-    }
-
-    fn invoke(&self, args: &Value, ctx: &ToolContext<'_>) -> ToolOutcome {
-        if let Err(reason) = ctx.policy.check(self.capability()) {
-            return ToolOutcome::denied(self.capability(), reason);
+impl PlanMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PlanMode::Points => "at",
+            PlanMode::From => "from+every",
+            PlanMode::Span => "every+count",
+            PlanMode::Default => "default",
         }
-        let Some(dir) = ctx.chat_images else {
-            return ToolOutcome::failed(
-                "这个会话没有附件目录：视频得先发进来（聊天页「＋ → 视频」）",
-            );
-        };
-        let Some(session) = ctx.call_session else {
-            return ToolOutcome::failed("没有会话上下文：没法登记这些帧（内部错误，不是参数问题）");
-        };
-        let raw = match required_str(args, "path") {
-            Ok(raw) => raw,
-            Err(outcome) => return outcome,
-        };
-        let name = match file_name_of(&raw) {
-            Ok(name) => name,
+    }
+}
+
+impl FramePlan {
+    /// 从参数里读。`Err` 是给人看的一句话（参数本身写错了，不是环境问题）。
+    pub fn parse(args: &Value) -> Result<FramePlan, String> {
+        // 1. `at`：点名。给了就**只按它走**——同时给 `from` 与 `at` 是自相矛盾的，
+        //    与其猜它想要哪一个，不如让它自己删掉一个再调。
+        if let Some(raw) = args.get("at").filter(|value| !value.is_null()) {
+            let list = raw
+                .as_array()
+                .ok_or_else(|| "`at` 要是秒数的数组，例如 [12, 45, 90]".to_string())?;
+            if list.len() > MAX_AT_POINTS {
+                return Err(format!(
+                    "`at` 给了 {} 个时刻，一次最多 {} 个——分两次调，或者改用 `from` + `every`",
+                    list.len(),
+                    MAX_AT_POINTS
+                ));
+            }
+            let mut at = Vec::new();
+            for (index, item) in list.iter().enumerate() {
+                let seconds = item.as_f64().ok_or_else(|| {
+                    format!(
+                        "`at` 的第 {} 个不是数字（拿到 {}）——要秒数，例如 12",
+                        index + 1,
+                        item
+                    )
+                })?;
+                if !seconds.is_finite() || seconds < 0.0 {
+                    return Err(format!(
+                        "`at` 的第 {} 个是 {seconds}：秒数不能是负数",
+                        index + 1
+                    ));
+                }
+                let whole = seconds.floor() as u32;
+                // 去重但保序：同一秒要两次没有意义，而且会占掉一个名额。
+                if !at.contains(&whole) {
+                    at.push(whole);
+                }
+            }
+            if at.is_empty() {
+                return Err("`at` 是空数组——要么给几个秒数，要么干脆不写这个字段".into());
+            }
+            return Ok(FramePlan {
+                at,
+                mode: PlanMode::Points,
+            });
+        }
+
+        // 抽哪几帧（D530）：`at` 点名 / `from` 起头 / 只给间隔。单位都是秒。
+        let plan = match FramePlan::parse(args) {
+            Ok(plan) => plan,
             Err(message) => return ToolOutcome::failed(message),
         };
-        // 先看它是不是**媒体**，再看是不是视频。两步分开的理由：`a.png` 这种一眼能认出
-        // "你拿错了东西"的，要说清下一步走哪条路；而 `a.zip` 那种才是"格式不认"。
-        let Some(media) = media_mime_of(&name) else {
-            return ToolOutcome::failed(format!(
-                "`{name}` 不是认得的媒体格式：视频收 mp4 / webm / mov / mkv / m4v / 3gp，\
-                 图片与音频用 `View-Media`"
-            ));
-        };
-        if !media.starts_with("video/") {
-            return ToolOutcome::failed(format!(
-                "`{name}` 是 {media}，不是视频。\
-                 图片直接用 `View-Media`；音频也用 `View-Media`（配了转写会转成文字）"
-            ));
-        }
-        let mime = media;
-        let path = dir.join(&name);
-        let meta = match std::fs::metadata(&path) {
-            Ok(meta) => meta,
-            Err(error) => {
-                return ToolOutcome::failed(format!(
-                    "读不到 `{}`：{error}。先 list_dir 看一眼这个会话的附件目录里有什么",
-                    path.display()
-                ))
-            }
-        };
-        if !meta.is_file() {
-            return ToolOutcome::failed(format!("`{name}` 不是一个文件"));
-        }
-        if meta.len() == 0 {
-            return ToolOutcome::failed(format!("`{name}` 是空文件（0 字节），抽不出帧"));
-        }
-
-        let every = args
-            .get("every")
-            .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, 600) as u32)
-            .unwrap_or(DEFAULT_EVERY_SECONDS);
-        let count = args
-            .get("count")
-            .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, MAX_FRAMES as u64) as u32)
-            .unwrap_or(DEFAULT_FRAMES);
 
         // 已经抽过的帧：同一段视频第二次调，不该把同样的图再登记一遍
         // （重复发同一张图既费 token 又占位置，`images::add` 那边也是按 id 去重的）。
@@ -184,17 +177,19 @@ impl Tool for MediaFramesTool {
         let limits = ctx.media_limits;
         let room = images::room_of(ctx.image_temp_limit);
         // 这一层不解码：解码器在平台那边（`MediaMetadataRetriever`）。工具要**等**它把帧
-        // 抽出来——等的方式与 `shellask` 同一套：界面每 ~100 ms 轮询一次"哪一条工具在跑"，
-        // 看到本工具就抽帧写盘；这里盯着目录，帧出现或出现失败标记就往下走。
+        // 抽出来——界面每 ~100 ms 轮询一次"哪一条工具在跑"，看到本工具就按同一份时刻表抽、
+        // 写盘；这里盯着目录，帧出现或出现完成标记就往下走。
         //
-        // 为什么等而不是"排队等下一轮"：模型调这个工具的当下就想要画面。让它等一轮，
-        // 它只会换个说法再问一遍，多一次往返、多一次计费。
-        let wait = wait_for_frames(dir, stem, count, ctx);
+        // 时刻表是**这一层算好、界面照着做**的：两边各推一遍，迟早会在"第 3 帧是哪一秒"
+        // 上分叉，而那种分叉在回执里看不出来（文件名对得上，时刻对不上）。
+        let wait = wait_for_frames(dir, stem, plan.at.len() as u32, ctx);
         let mut dropped: Vec<String> = Vec::new();
         let mut registered: Vec<String> = Vec::new();
+        // 每一帧：文件名 + 时刻 + 字节数。回执里就按这一份逐条写。
+        let mut frames: Vec<Value> = Vec::new();
         let mut at = 0usize;
-        for index in 0..count {
-            let frame_name = format!("{stem}-f{:02}.jpg", index + 1);
+        for (index, seconds) in plan.at.iter().enumerate() {
+            let frame_name = FramePlan::frame_name(stem, index);
             let frame_path = dir.join(&frame_name);
             let Ok(frame_meta) = std::fs::metadata(&frame_path) else {
                 continue;
@@ -204,8 +199,9 @@ impl Tool for MediaFramesTool {
             }
             if frame_meta.len() > MAX_FRAME_BYTES {
                 return ToolOutcome::failed(format!(
-                    "第 {} 帧（`{frame_name}`）{} MB，超过 {} MB 的上限——把 count 调小、或者换一段更短的视频",
+                    "第 {} 帧（`{frame_name}`，{}）{} MB，超过 {} MB 的上限——把 count 调小、或者换一段更短的视频",
                     index + 1,
+                    mmss(*seconds),
                     frame_meta.len() / 1024 / 1024,
                     MAX_FRAME_BYTES / 1024 / 1024
                 ));
@@ -228,21 +224,35 @@ impl Tool for MediaFramesTool {
                 room,
             );
             at = position;
+            frames.push(json!({
+                "file": frame_name,
+                "at": mmss(*seconds),
+                "seconds": seconds,
+                "bytes": frame_meta.len(),
+            }));
             registered.push(frame_name);
             for item in gone {
                 dropped.push(item.file);
             }
         }
+        // 这一轮上下文里现在挂着哪几张图（含别的视频的帧与用户发的图）：
+        // 模型问"我到底看得到什么"时，答案应当是这个，不是"我刚才抽了什么"。
+        let in_context: Vec<String> = images::list(session)
+            .into_iter()
+            .map(|item| item.file)
+            .collect();
 
         let mut value = json!({
             "file": name,
             "mime": mime,
             "bytes": meta.len(),
-            "every_seconds": every,
-            "asked_frames": count,
+            "mode": plan.mode.as_str(),
+            "asked": plan.at.iter().map(|seconds| mmss(*seconds)).collect::<Vec<_>>(),
+            "frames": frames,
             "registered": registered,
             "already": existing,
             "in_context": at,
+            "in_context_files": in_context,
             "limit": limits.image,
             "waited_ms": wait.ms,
         });
@@ -259,15 +269,54 @@ impl Tool for MediaFramesTool {
                 )
             });
             value["note"] = json!(format!(
-                "一张帧也没抽到：{reason}\n\
+                "`{name}` 一张帧也没抽到：{reason}\n\
                  换一段 H.264 的 mp4 再试，或者干脆别依赖画面——先说清你只看到了文件名与大小。"
             ));
         } else {
-            value["note"] = json!(format!(
-                "已经把 {} 张帧加进上下文（每 {every} 秒一张）。**同一条回答里的下一次请求**就会带上它们。\n\
-                 只抽了画面，没有音轨——要听里面说了什么，用 `View-Media` 拉这段视频。",
-                registered.len()
+            // 逐条写清"哪个文件、第几秒"：这是这一层唯一能证明"你看的是哪一帧"的东西。
+            let lines: Vec<String> = frames
+                .iter()
+                .map(|frame| {
+                    format!(
+                        "  {} → {}",
+                        frame["file"].as_str().unwrap_or(""),
+                        frame["at"].as_str().unwrap_or("")
+                    )
+                })
+                .collect();
+            let mut note = format!(
+                "`{name}` 抽了 {} 帧（{}），已经加进这一轮的上下文：\n{}\n\
+                 **同一条回答里的下一次请求**就会带上它们。",
+                registered.len(),
+                match plan.mode {
+                    PlanMode::Points => "按你点名的时刻".to_string(),
+                    PlanMode::From => format!(
+                        "从 {} 起每 {} 秒一张",
+                        mmss(plan.at.first().copied().unwrap_or(0)),
+                        gap_of(&plan)
+                    ),
+                    PlanMode::Span => format!("每 {} 秒一张，从头开始", gap_of(&plan)),
+                    PlanMode::Default => format!("默认每 {} 秒一张，从头开始", gap_of(&plan)),
+                },
+                lines.join("\n")
+            );
+            note.push_str(&format!(
+                "\n现在这一轮上下文里的媒体一共 {} 份：{}",
+                in_context.len(),
+                in_context.join("、")
             ));
+            if !dropped.is_empty() {
+                note.push_str(&format!(
+                    "（满了，挤掉了：{}）",
+                    dropped
+                        .iter()
+                        .map(|file| file.as_str())
+                        .collect::<Vec<_>>()
+                        .join("、")
+                ));
+            }
+            note.push_str("\n只抽了画面，没有音轨——要听里面说了什么，用 `View-Media` 拉这段视频。");
+            value["note"] = json!(note);
         }
         ToolOutcome::Ok {
             text: value.to_string(),
@@ -547,6 +596,9 @@ mod tests {
         let text = outcome.text();
         assert!(text.contains("clip-f01.jpg"), "{text}");
         assert!(text.contains("clip-f02.jpg"), "{text}");
+        // 每一帧都要带上它自己的时刻（count=4 → 0 秒、10 秒两张在盘上）
+        assert!(text.contains("0:00"), "要写清哪一帧是哪一秒: {text}");
+        assert!(text.contains("0:10"), "要写清哪一帧是哪一秒: {text}");
         // 没抽到的两张不该被写成"已经加进去了"
         assert!(!text.contains("clip-f03.jpg"), "{text}");
         let listed = images::list(session);
@@ -574,6 +626,91 @@ mod tests {
         assert!(!text.contains("已经把"), "{text}");
         assert!(text.contains("一张帧也没抽到"), "{text}");
         assert!(text.contains("界面那一侧"), "{text}");
+    }
+
+    // ---- 时刻表（D530）----
+
+    #[test]
+    fn at_points_win_over_every_and_count() {
+        let plan = FramePlan::parse(&json!({"at": [12, 45, 90], "every": 3, "count": 2})).unwrap();
+        assert_eq!(plan.at, vec![12, 45, 90]);
+        assert_eq!(plan.mode, PlanMode::Points);
+        // `at` 里给了什么就是什么，`every` / `count` 一个都不掺
+        assert!(!plan.at.contains(&0));
+    }
+
+    #[test]
+    fn at_accepts_fractions_and_drops_duplicates_but_keeps_order() {
+        let plan = FramePlan::parse(&json!({"at": [90, 12.7, 12, 45.2]})).unwrap();
+        assert_eq!(plan.at, vec![90, 12, 45], "12.7 与 12 落在同一秒，只留一个");
+        assert_eq!(plan.mode, PlanMode::Points);
+    }
+
+    #[test]
+    fn at_that_is_not_a_list_of_numbers_is_refused_with_a_name() {
+        let error = FramePlan::parse(&json!({"at": "12,45"})).unwrap_err();
+        assert!(error.contains("数组"), "{error}");
+        let error = FramePlan::parse(&json!({"at": [12, "x"]})).unwrap_err();
+        assert!(error.contains("第 2 个"), "要点名是哪一个: {error}");
+        let error = FramePlan::parse(&json!({"at": [-3]})).unwrap_err();
+        assert!(error.contains("负数"), "{error}");
+        let error = FramePlan::parse(&json!({"at": []})).unwrap_err();
+        assert!(error.contains("空数组"), "{error}");
+    }
+
+    #[test]
+    fn at_is_capped_so_a_whole_video_cannot_be_listed_frame_by_frame() {
+        let many: Vec<u32> = (0..14).collect();
+        let error = FramePlan::parse(&json!({"at": many})).unwrap_err();
+        assert!(error.contains("14"), "{error}");
+        assert!(error.contains("12"), "{error}");
+    }
+
+    #[test]
+    fn from_starts_later_and_every_shifts_the_whole_table() {
+        let plan = FramePlan::parse(&json!({"from": 60, "every": 5, "count": 3})).unwrap();
+        assert_eq!(plan.at, vec![60, 65, 70]);
+        assert_eq!(plan.mode, PlanMode::From);
+        assert_eq!(gap_of(&plan), 5);
+    }
+
+    #[test]
+    fn every_and_count_without_from_start_at_zero() {
+        let plan = FramePlan::parse(&json!({"every": 2, "count": 4})).unwrap();
+        assert_eq!(plan.at, vec![0, 2, 4, 6]);
+        assert_eq!(plan.mode, PlanMode::Span);
+    }
+
+    #[test]
+    fn nothing_given_falls_back_to_ten_seconds_six_frames() {
+        let plan = FramePlan::parse(&json!({})).unwrap();
+        assert_eq!(plan.at, vec![0, 10, 20, 30, 40, 50]);
+        assert_eq!(plan.mode, PlanMode::Default);
+    }
+
+    #[test]
+    fn count_and_every_are_clamped_not_rejected() {
+        let plan = FramePlan::parse(&json!({"count": 99, "every": 9999})).unwrap();
+        assert_eq!(plan.at.len(), HARD_MAX_FRAMES as usize, "count 压到硬顶");
+        assert_eq!(gap_of(&plan), 600, "every 压到 600 秒");
+    }
+
+    #[test]
+    fn frame_names_are_ordinals_and_seconds_are_looked_up_by_them() {
+        let plan = FramePlan::parse(&json!({"at": [12, 45]})).unwrap();
+        assert_eq!(FramePlan::frame_name("clip", 0), "clip-f01.jpg");
+        assert_eq!(FramePlan::frame_name("clip", 1), "clip-f02.jpg");
+        assert_eq!(plan.seconds_of(0), Some(12));
+        assert_eq!(plan.seconds_of(1), Some(45));
+        assert_eq!(plan.seconds_of(2), None);
+    }
+
+    #[test]
+    fn mmss_is_what_the_receipt_writes() {
+        assert_eq!(mmss(0), "0:00");
+        assert_eq!(mmss(12), "0:12");
+        assert_eq!(mmss(90), "1:30");
+        assert_eq!(mmss(3600), "60:00");
     }
 
     #[test]

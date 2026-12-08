@@ -53,15 +53,16 @@ internal object FrameQueue {
         if (path.isEmpty()) return false
         val video = path.substringAfterLast('/')
         if (video.isEmpty()) return false
-        val every = row.optInt("every", 10).coerceIn(1, 600)
-        val count = row.optInt("count", 6).coerceIn(1, VideoFrames.MAX_FRAMES)
+        // 时刻表（D530）：与 core 的 `FramePlan::parse` 是同一套规则、同一个顺序。
+        // 两边各推一遍的话，迟早会在"第 3 帧是哪一秒"上分叉，而回执里看不出来。
+        val seconds = framePlanOf(row)
 
         val dir = ToolingRepository.sessionImagesRoot(context, session)
         val marker = File(dir, markerName(video))
         // 上一轮的标记不该被这一轮读到：先删掉，抽完再写。
         marker.delete()
         val file = File(dir, video)
-        val outcome = VideoFrames.extract(file, every, count)
+        val outcome = VideoFrames.extractAt(file, seconds)
         return when (outcome) {
             is VideoFrames.FrameResult.Done -> {
                 marker.writeText("")
@@ -77,6 +78,53 @@ internal object FrameQueue {
                 true
             }
         }
+    }
+
+    /**
+     * 参数 → 时刻表（秒）。规则与 core 的 `FramePlan::parse` 逐条对齐：
+     *
+     * 1. `at` 给了就只用它（去重保序、超过 12 个截断）；
+     * 2. 否则 `from`（默认 0）起，每隔 `every`（默认 10）秒一帧，共 `count`（默认 6）帧。
+     */
+    fun framePlanOf(row: org.json.JSONObject): List<Int> {
+        val at = row.optJSONArray("at")
+        val points = if (at == null) {
+            null
+        } else {
+            (0 until at.length()).map { at.optDouble(it, Double.NaN) }
+        }
+        return planOf(
+            at = points,
+            from = if (row.has("from")) row.optInt("from", 0) else null,
+            every = if (row.has("every")) row.optInt("every", 10) else null,
+            count = if (row.has("count")) row.optInt("count", 6) else null,
+        )
+    }
+
+    /**
+     * 单测入口：只跑时刻表那一半。`org.json` 在 JVM 单测里是桩，所以测试里**不构造
+     * `JSONObject`**，而是把参数摊成三个值递进来。
+     */
+    fun planOf(
+        at: List<Double>?,
+        from: Int?,
+        every: Int?,
+        count: Int?,
+    ): List<Int> {
+        if (at != null) {
+            val out = ArrayList<Int>()
+            for (value in at) {
+                if (out.size >= VideoFrames.MAX_FRAMES) break
+                if (value.isNaN() || value < 0.0) continue
+                val whole = value.toInt()
+                if (!out.contains(whole)) out.add(whole)
+            }
+            if (out.isNotEmpty()) return out
+        }
+        val step = (every ?: 10).coerceIn(1, 600)
+        val want = (count ?: 6).coerceIn(1, VideoFrames.MAX_FRAMES)
+        val start = (from ?: 0).coerceIn(0, 24 * 3600)
+        return (0 until want).map { start + it * step }
     }
 
     /** 会话删掉时清一下内存里的记录。 */
