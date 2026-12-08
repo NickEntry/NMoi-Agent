@@ -52,7 +52,7 @@ pub fn document_tokens(bytes: u64) -> u64 {
 /// 帧数一样，token 一样。所以能拿到时长就一定按时长算，拿不到才退回字节。
 pub fn video_seconds(bytes: u64, duration_ms: Option<u64>) -> u64 {
     match duration_ms {
-        Some(ms) if ms > 0 => (ms + 999) / 1000,
+        Some(ms) if ms > 0 => ms.div_ceil(1000),
         // 8 MB/s 是很松的估计（1080p H.264 大约 1–2 MB/s），宁可把时长估长一点。
         _ => (bytes / (8 * 1024 * 1024)).max(1),
     }

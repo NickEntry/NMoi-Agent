@@ -301,7 +301,7 @@ fn wait_for_frames(dir: &Path, stem: &str, want: u32, ctx: &ToolContext<'_>) -> 
         (1..=want)
             .filter(|index| {
                 let path = dir.join(format!("{stem}-f{index:02}.jpg"));
-                std::fs::metadata(&path)
+                std::fs::metadata(path)
                     .map(|meta| meta.len() > 0)
                     .unwrap_or(false)
             })
@@ -459,7 +459,8 @@ mod tests {
         let outcome = tool().invoke(&json!({"path": "a.png"}), &ctx);
         let text = outcome.text();
         assert!(text.contains("不是视频"), "{text}");
-        assert!(text.contains("View-Media"), "要指出下一步: {text}");
+        // 要给出下一步（哪条路才对），不是只说"不行"
+        assert!(text.contains("`View-Media`"), "要指出下一步: {text}");
     }
 
     #[test]
