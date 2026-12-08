@@ -205,16 +205,23 @@ App 里不出现"下载模型"这四个字——除非用户以后明确要"一�
   并**不登记**——登记了发不出去，用户会以为它看过了。
 - 判据：给一个只收图的模型拉一段 mp4 → 工具结果是一句"看不了，怎么办"，清单没多一项。
 
-**第 2 步：按 kind 序列化（先 Gemini，因为它三类全收）**
+**第 2 步：按 kind 序列化（已做，D527）**
 
-- `runtime.rs` 的 `images` 改名 `media`，按 `ContextImage.kind` 走不同块：
+- 落点：`crates/core/src/media_wire.rs`（纯函数，四个端口各一个块构造）+ `media_tokens.rs`
+  （按种类估 token）。`runtime.rs` 的 `ChatRequest.images` 字段名**没改**——它已经是
+  "按消息 id 挂着的一批 `ImagePart`"，改名只会让 6 个调用点白改一遍；块形状由
+  `ImagePart.kind` 决定，那才是这件事的判据。
+- 按 `ContextImage.kind` 走不同块：
   - OpenAI 兼容：`image_url`（图）/ `input_audio`（音频，仅 audio 模型）
   - Responses：`input_image` / `input_audio` / `input_file`（PDF）
   - Anthropic：`image` / `document`（PDF）
   - **Gemini：`inline_data` 四类全支持**（图 / 音频 / 视频 / PDF）
 - 每端口都要 `ensure_representable` 那一档：不收的 kind → 明确报错并点名
   （"这一轮带了 1 段音频，OpenAI 兼容端口不收；换 Gemini 或先转写"）。
+  实现是 `build_body` 最前面的 `media_problem`：与 `View-Media` 那道"模型能力"闸分开，
+  因为端口形状与模型能力不是同一件事。
 - 判据：Gemini 上拉一段 10 秒 mp4 → 请求体里有 `inline_data`，模型答得出画面内容。
+  **（未实测，V248）**
 
 **第 3 步：音频优先转写**
 

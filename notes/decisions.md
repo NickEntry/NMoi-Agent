@@ -9345,3 +9345,54 @@ python3 scripts/model_rules.py data/models.snapshot.json
   以及一条断言还在按"全局位次"算（`at` 改成同类位次之后应为 3 而不是 1）。
 - **未实测**（`verification-sheet.md` V247）：真机上视频/音频各自到顶时的丢弃行为、
   设置页三行改完立刻生效、上下文那层的四颗 chip。
+
+## D527 四个端口各自把媒体发出去；媒体终于进了预算（2026-12-07 深夜）
+
+D524 五步里的第 2 步。上一轮结束时这条链只走了一半：`View-Media` 能登记、能按能力拒绝、
+上限也分好了，但 `runtime` 仍然只把 `image` 序列化出去，其余三个端口一见到媒体就整条报错。
+所以视频/音频当时是"能进清单、模型还看不见"。
+
+### 落点
+
+- **新文件 `crates/core/src/media_wire.rs`**：一份纯函数——给一份 `ImagePart` 和一个端口，
+  回一个 JSON 块或者一句错。四个端口的形状各一个函数（`openai_block` / `responses_block` /
+  `anthropic_block` / `gemini_part`），`block_for` 按端口分发。
+  单独一个文件不是为了好看：`runtime.rs` 已经两千多行，而这一层正是"写错的表现是上游 400、
+  原因含糊"的那一层，纯函数才单测得动。
+- **两道闸分开**：模型能力那道在 `View-Media` 登记之前（D524 第 1 步）；端口形状这道在
+  `build_body` 最前面（`media_problem`）。它们不是同一件事——OpenAI 兼容端口收不了视频，
+  哪怕某个模型号称收，这条路上也发不出去。
+- **报错点名**：`media_wire::tally` 把"这一轮带了什么"一起说出来（`1 张图、1 段视频（视频只有
+  Gemini 收）`），再附 `alternative()` 给的替代做法（抽帧 / 转写 / 换模型）。只说"不支持"等于
+  把人晾在原地。
+- **四个端口都带**：`openai_message` / `responses_body` / `anthropic_body` / `gemini_body`
+  的用户消息都按 `media_of(request, id)` 取媒体。取法收敛成一个函数——原来只有 OpenAI 那一支
+  自己找，另外三支压根没找过。
+- **新文件 `crates/core/src/media_tokens.rs`**：按种类估 token。图按字节（600 KB ≈ 1 200，
+  下限 258）；音频按字节（4 token/KB）；文档按 100 KB 一页、一页 2 000；**视频按时长**
+  （258 token/秒，拿不到时长才退回字节）。
+- **进预算**：`agent::run_turn` 的 `spent` 一开始就把 `base.images` 的媒体 token 加进去。
+  以前只数文本，75% / 92% 两条线对媒体是瞎的——一个塞了 20 张截图的会话，面板占用可能连一半
+  都不到，然后某一次请求直接撞上游硬顶。
+- `ContextImage` 加 `duration_ms: Option<u64>`：视频的代价由**时长**决定，与文件大小无关
+  （10 秒 4K 与 10 秒 480p 帧数一样）。`View-Media` 现在填 `None`（不解码容器），
+  收集端那一步（D524 第 5 步）拿到时长之后填进来，估算就从"按字节猜"换成"按时长算"。
+
+### 为什么视频的估算宁可低估
+
+按字节折时长，1 秒的 4K 与 10 秒的 480p 会被算成差不多。低估风险的做法不是把系数调高
+（那会让所有视频都显得贵得离谱、用户不敢发），而是**用数量压住**：视频默认上限只有 4 份
+（D526）。等第 5 步拿到真时长，这一条就自然消失了。
+
+### 验证
+
+- 单测：`media_wire` 8 条（四种形状、视频在 OpenAI/Responses 被拒、音频/视频在 Anthropic 被拒、
+  Anthropic 不认的图类型要点名、Gemini 四类全收、tally 点名）；`media_tokens` 6 条
+  （下限、随字节增长、视频按时长、part 与原字节一致、请求合计、清单按时长）；
+  `runtime` 2 条（四个端口各一套形状、发不出的那一类点名报错）。
+- CI：`verify` **47939756004**（clippy 1.75 阻塞 / stable / rustfmt / test ubuntu+windows / leak /
+  msrv 全过，core **1054** 条），`ci` **47939755834**（APK **22,434,546** /
+  sha256 前 32 `d4e4d04de7b366fe6cc41b8f02b0225b`，JNI 仍 102，包内快照 4604 条 /
+  `2026-12-07T22:59:17Z`）。
+- **未实测**（`verification-sheet.md` V248）：Gemini 上拉一段 10 秒 mp4 真的答得出画面、
+  只收图的模型拉 mp4 时那句拒绝、面板占用把媒体算进去之后两条压缩线提前触发。
