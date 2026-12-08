@@ -26,6 +26,10 @@ internal data class PendingFile(
     val isAudio: Boolean
         get() = mime.startsWith("audio/", ignoreCase = true)
 
+    /** 是不是一段视频。视觉覆盖（D533）只挑这一类。 */
+    val isVideo: Boolean
+        get() = mime.startsWith("video/", ignoreCase = true)
+
     val sizeLabel: String
         get() = when {
             bytes < 1024 -> "$bytes B"

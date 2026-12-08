@@ -1860,6 +1860,29 @@ internal fun ChatScreen(
                             NLog.i("Chat", "听觉覆盖：${audioFiles.size} 段音频已转成 ${heard.length} 字")
                         }
                     }
+                    // 视频的画面分析（D533）：配了视觉覆盖时，附件里的视频先抽帧、
+                    // 再让视觉模型逐帧写成"极其详细"的文字。文件照旧发下去（芯片与落盘都是它），
+                    // 主模型拿到的是"文件 + 一段画面分析"，不是几十万 token 的视频字节。
+                    //
+                    // 为什么要有这一条：能收视频的模型只有 Gemini 一家，而 1 分钟就是 6k–18k token；
+                    // 更多的是收不了的模型——对它们，这段文字是**唯一**能知道画面里有什么的办法。
+                    val videoFiles = files.filter { it.isVideo }
+                    if (videoFiles.isNotEmpty() &&
+                        RoleRunner.target(context, databasePath, ModelRole.Vision) != null
+                    ) {
+                        for (video in videoFiles) {
+                            notice = "视觉覆盖：正在逐帧读 ${video.name}…"
+                            val analysis = runCatching {
+                                RoleRunner.describeVideo(context, databasePath, video)
+                            }.getOrNull()
+                            if (analysis != null) {
+                                bodyToSend =
+                                    if (bodyToSend.isBlank()) analysis else "$bodyToSend\n\n$analysis"
+                                NLog.i("Chat", "视觉覆盖：${video.name} 已写成 ${analysis.length} 字")
+                            }
+                        }
+                        notice = null
+                    }
                     // 文件是芯片（D337）：正文一个字不加；落盘与"给路径还是内联"由 core 决定。
                     val outgoing = bodyToSend
                     if (TurnRunner.isRunning(sid)) {

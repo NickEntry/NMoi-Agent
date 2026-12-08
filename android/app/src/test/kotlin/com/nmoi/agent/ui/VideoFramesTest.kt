@@ -93,6 +93,18 @@ class VideoFramesTest {
     }
 
     @Test
+    fun 临时目录里的文件名必须带扩展名() {
+        // 解码器靠扩展名判容器：叫 `video` 的文件 getFrameAtTime 会直接失败
+        assertEquals("clip.mp4", VideoFrames.localName("clip.mp4", "video/mp4"))
+        assertEquals("clip.webm", VideoFrames.localName("clip", "video/webm"))
+        assertEquals("clip.mov", VideoFrames.localName("clip", "video/quicktime"))
+        assertEquals("clip.mkv", VideoFrames.localName("clip", "video/x-matroska"))
+        // 认不出的类型按 mp4 给：宁可能解开，不要因为名字没扩展名整段失败
+        assertEquals("clip.mp4", VideoFrames.localName("clip", "video/whatever"))
+        assertEquals("video.mp4", VideoFrames.localName("", "video/mp4"))
+    }
+
+    @Test
     fun 上限与核心那边同一个数() {
         // core 的 `media_frames::MAX_FRAMES` 是 12；两边对不上会让"要 12 张"变成静默少抽
         assertEquals(12, VideoFrames.MAX_FRAMES)

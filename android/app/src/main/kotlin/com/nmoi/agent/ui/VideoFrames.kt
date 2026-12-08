@@ -54,6 +54,25 @@ internal object VideoFrames {
     }
 
     /**
+     * 落到临时目录时用哪个文件名（D533）。
+     *
+     * 解码器靠**扩展名**判容器：`getFrameAtTime` 对一个叫 `video` 的文件会直接失败，
+     * 所以名字里必须有扩展名。有就用，没有就按 mime 补一个。
+     */
+    fun localName(name: String, mime: String): String {
+        val trimmed = name.trim().ifEmpty { "video" }
+        if (trimmed.substringAfterLast('.', "").isNotEmpty()) return trimmed
+        val extension = when {
+            mime.contains("webm") -> "webm"
+            mime.contains("quicktime") || mime.contains("mov") -> "mov"
+            mime.contains("matroska") -> "mkv"
+            mime.contains("3gpp") -> "3gp"
+            else -> "mp4"
+        }
+        return "$trimmed.$extension"
+    }
+
+    /**
      * 按一份**时刻表**抽帧（D530）。时刻表由 core 那边算好递过来（`at` 那一列，单位秒），
      * 这里只负责"第几秒取一张、写成第几个文件"。
      *

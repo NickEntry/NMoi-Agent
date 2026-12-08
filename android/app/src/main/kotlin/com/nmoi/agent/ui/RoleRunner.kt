@@ -1,10 +1,12 @@
 package com.nmoi.agent.ui
 
 import android.content.Context
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 /**
  * 按角色跑一次「一次性补全」（D291）。
@@ -42,6 +44,94 @@ internal object RoleRunner {
             "语气与状态（在笑、在犹豫、在喊、背景里有杂音）、以及大致的时间点" +
             "（每一段前面标一个 [分:秒]，从音频开头算）。\n\n" +
             "听不清的地方写「[听不清]」，不要猜。不要评论，不要给建议，不要总结成一句话。"
+
+    /**
+     * 视觉覆盖读视频那段固定提示词（D533）。
+     *
+     * 要的是**逐帧的高精度描述**，不是观后感。分两种落点写清，因为下游模型要的东西不一样：
+     *
+     * - 画面是**界面**：组件层级与位置关系（谁在谁上面、贴左还是居中）、
+     *   尺寸与留白、文字原文、状态（选中 / 灰掉 / 报错红字 / 加载中）、光标位置；
+     * - 画面是**实物或场景**：材质与颜色、光源方向与明暗、姿态与朝向、相对位置、
+     *   文字与标牌原文。
+     *
+     * 为什么不笼统写"描述得详细一点"："详细"对模型是个可以随便满足的词，
+     * 而"贴左还是居中""红的是边框还是字"这种是**判据**。
+     */
+    const val VIDEO_PROMPT =
+        "把这几帧视频画面逐帧转写成文字，写给一个看不见画面的人。按时间顺序，每帧一段。\n\n" +
+            "如果画面是**界面**（网页 / App / 软件窗口），写清：\n" +
+            "  · 布局：哪些区域、各在什么位置（顶部/左侧/居中/右下）、谁覆盖谁、大致占比；\n" +
+            "  · 控件：按钮 / 输入框 / 列表 / 弹窗各在哪，文字**原文照抄**；\n" +
+            "  · 状态：选中的是哪一个、哪些是灰的、有没有红字报错、有没有加载指示、光标在哪一格；\n" +
+            "  · 变化：这一帧相对上一帧，哪里变了（多了一个弹窗 / 列表少了一行 / 颜色变了）。\n\n" +
+            "如果画面是**实物或场景**，写清：\n" +
+            "  · 主体：是什么、朝向、姿态、在画面的位置与大小；\n" +
+            "  · 细节：材质、颜色（明/暗、饱和/发灰）、纹理、磨损与反光；\n" +
+            "  · 环境：光源方向与明暗、背景里有什么、景深与模糊；\n" +
+            "  · 文字：场景里的标牌 / 屏幕 / 包装上写了什么，原样抄下来。\n\n" +
+            "看不清的地方写「看不清」，不要猜。不要评论，不要给建议，不要总结成一句观后感。"
+
+    /**
+     * 视觉覆盖读视频（D533）：抽几帧 → 逐帧描述 → 拼成一段"极其详细的视频分析"。
+     *
+     * `null` = 没启用（照旧把视频当文件发下去）。
+     *
+     * 抽哪几帧与 `Media-Frames` 那套规则同源（每 10 秒一张、最多 12 张），
+     * 但这里不需要模型来点：视觉覆盖是**发之前**做的，那时还没有"模型想看的时刻"。
+     */
+    suspend fun describeVideo(
+        context: Context,
+        databasePath: String,
+        file: PendingFile,
+    ): String? = withContext(Dispatchers.IO) {
+        if (target(context, databasePath, ModelRole.Vision) == null) return@withContext null
+        // 发之前视频还只在内存里（`PendingFile.data` 是 base64）——解码写到缓存目录，
+        // 抽完帧、描述完就整目录删掉。不落在会话目录里：那是"发出去之后"的位置，
+        // 而现在这一份是**旁路的临时材料**，不该被界面当成附件显示。
+        val work = File(context.cacheDir, "vision-video-${System.currentTimeMillis()}")
+        if (!work.mkdirs()) return@withContext null
+        try {
+            val raw = runCatching { Base64.decode(file.data, Base64.NO_WRAP) }.getOrNull()
+                ?: return@withContext null
+            val video = File(work, VideoFrames.localName(file.name, file.mime))
+            video.writeBytes(raw)
+            // 与 `Media-Frames` 那套规则同源：每 10 秒一张、最多 12 张。
+            // 这里不让模型点：视觉覆盖发生在**发之前**，那时还没有"它想看的时刻"。
+            val plan = FrameQueue.planOf(at = null, from = null, every = 10, count = 12)
+            val frames = when (val outcome = VideoFrames.extractAt(video, plan)) {
+                is VideoFrames.FrameResult.Done -> outcome.frames
+                is VideoFrames.FrameResult.Reason -> {
+                    NLog.w("Vision", "${file.name} 抽不出帧：${outcome.message}")
+                    return@withContext null
+                }
+            }
+            if (frames.isEmpty()) return@withContext null
+            val limits = ImageLimits.of(context)
+            val images = ArrayList<PendingImage>()
+            for (frame in frames) {
+                val packed = runCatching {
+                    pendingImageOf(frame.readBytes(), "image/jpeg", limits)
+                }.getOrNull() ?: continue
+                images.add(packed)
+            }
+            if (images.isEmpty()) return@withContext null
+            val text = complete(
+                context = context,
+                databasePath = databasePath,
+                role = ModelRole.Vision,
+                prompt = VIDEO_PROMPT,
+                // 一帧一段标号：模型被要求"逐帧"，而它得先知道有几帧。
+                system = "这一段共 ${images.size} 帧，每 10 秒一帧，第一帧是 0 秒。请按帧号顺序逐帧写。",
+                images = images,
+            ) ?: return@withContext null
+            if (text.isBlank()) return@withContext null
+            NLog.i("Vision", "${file.name} 的画面分析：${images.size} 帧 → ${text.length} 字")
+            "〔${file.name} 的画面分析（${images.size} 帧，每 10 秒一张）〕\n${text.trim()}"
+        } finally {
+            runCatching { work.deleteRecursively() }
+        }
+    }
 
     /** 这个角色要用的 (供应商, 模型)；`null` = 不启用（未启用 / 跟随 / 供应商没了）。 */
     suspend fun target(
