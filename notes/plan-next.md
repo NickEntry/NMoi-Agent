@@ -559,3 +559,25 @@ key 走 Vault）+ 一次 multipart，`RoleRunner.transcribeAudio` 优先用它�
 **再下一步（第 4 步）**：视频两条替代路——`MediaMetadataRetriever` 抽帧（默认 6 帧，
 10 秒一帧）、`MediaExtractor` 抽音轨转写；两条都失败就说"只看到元数据"。
 抽帧那一步顺带把 `duration_ms` 填上，视频的 token 估算就从"按字节猜"换成"按时长算"。
+
+---
+
+## 2.30 这一轮做完的（D528，2026-12-08）
+
+**ASR 落地**：`AsrRepository`（`files/asr.json` + `Vault(asr-key)`、地址规整、上传名按 mime 补、
+multipart 手写、回复认 json 与裸文本）+ `AsrClient`（`HttpURLConnection`，25 MB 上限）+
+`AsrPanel`（「＋」面板里那一行，四家预置 / 语言 chip / 测一下发静音 wav）。
+`RoleRunner.transcribeAudio` 改成**先走转写、没配才退回模型自己听**；ASR 失败**不降级**
+（免得一段录音悄悄变成一次昂贵的多模态请求）。
+
+验证：`android-check` 48032714172（Kotlin 编译 + 单测 17 条）、`ci` 48032713977
+（APK **22,467,346** / `40afa916`，JNI 102，快照 4612 条 / `2026-12-08T09:45:52Z`）。
+中途红了三轮：`asrSummary` 的可空类型、Kotlin 测试函数名带空格与全角括号、
+`org.json` 在 JVM 单测里是桩。
+**未实测**：V249 七条（真端点转写、失败时音频照原样发下去、清掉之后回到老路）。
+
+**下一步（D524 第 4 步）**：视频的两条替代路——
+`MediaMetadataRetriever` 抽帧（默认 6 帧、10 秒一帧，当图片发）、
+`MediaExtractor` 抽音轨后走上面那条转写；两条都失败就说"这段视频我只看到了元数据"。
+抽帧那一步顺带把 `duration_ms` 填进 `ContextImage`，视频的 token 估算就从"按字节猜"
+换成"按时长算"。

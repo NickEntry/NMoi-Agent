@@ -9396,3 +9396,58 @@ D524 五步里的第 2 步。上一轮结束时这条链只走了一半：`View-
   `2026-12-07T22:59:17Z`）。
 - **未实测**（`verification-sheet.md` V248）：Gemini 上拉一段 10 秒 mp4 真的答得出画面、
   只收图的模型拉 mp4 时那句拒绝、面板占用把媒体算进去之后两条压缩线提前触发。
+
+## D528 ASR 落地：一套 OpenAI 兼容的转写端点，发音频先转写（2026-12-08）
+
+D523 定的方案，这次写成代码。一句话：**配了 ASR 就先转写，没配才退回"让模型自己听"**。
+
+### 为什么是 Kotlin 侧，而不是 core
+
+D523 写的是"`RoleRunner.transcribeAudio` 优先用它"——而 `RoleRunner` 在 Kotlin 侧。
+跟着落点走，不另起一条 native 的路：多模态那三个端口的发送已经在 core 里了（D527），
+但**转写不是发对话**，它是一次 multipart 上传，形状与 `ChatRequest` 没有一处相同。
+硬塞进 core 等于在 `runtime` 里长出一条只跑一次的支线。
+
+### 落点
+
+- **`AsrRepository`**（纯逻辑 + 落盘）：
+  - 配置在 `files/asr.json`（`base_url` / `model` / `language` / `prompt` / `last_ok_at` /
+    `last_error`），**key 在 `Vault`**（id `asr-key`），与 `search.json` 同一条规矩。
+  - 地址规整：粘到 `/v1` 行，粘整条 `/audio/transcriptions` 也行；**不猜**它是不是少了 `/v1`
+    （有的服务根本没有那一段）。
+  - 上传文件名：有扩展名就用，没有就按 mime 补一个。whisper 那边靠扩展名判容器，
+    `audio.mp4` 与 `audio.m4a` 是两种处理，名字错了就是 400 且原因含糊。
+  - multipart **手写**：只有四个字段，为它引一个库等于多一条要核的许可与体积。
+    字节部分直接拼，不做 base64——转写接口要的就是原始字节。
+  - 回复两种形状都认：`{"text": …}` 与裸文本；`segments` 那种也拼得出来。
+- **`AsrClient`**：`HttpURLConnection` 发一次，失败收敛成 `Result`。25 MB 上限（OpenAI 那一档）。
+  超时 20 s 连接 / 120 s 读——一段 25 MB 的音频在慢网上就是这个量级。
+- **`RoleRunner.transcribeAudio`**：先看 `AsrRepository.configured`，配了走 ASR；
+  没配才看 `ModelRole::Audio`。**ASR 失败不降级**到模型自己听：那会把一段 30 秒录音悄悄
+  变成一次昂贵的多模态请求，而用户以为只是转写挂了。失败就返回 `null`，音频原样发下去。
+- **界面**：「＋」面板加「语音转写」一行（右边写模型名或「还没配」）→ `AsrPanel`：
+  四家预置（OpenAI / Groq / SiliconFlow / 本机 whisper，只是省打字，都能改）、
+  语言 chip（自动 / 中文 / 英文 / 日文）、提示词、key（可留空——本机服务不需要）、
+  「测一下」发一段 0.2 秒的静音 wav（HTTP 200 就算通，对面回空串是正常的）。
+  发送前那一步的提示语也跟着分叉：「语音转写：正在处理 N 段音频…」与原来的「听觉覆盖：正在听…」。
+
+### 走过的三个坑（都在 CI 日志里）
+
+1. **`asrSummary(context)` 返回 `String?`**，直接塞进 `asrLabel: String` 编译不过。
+   顺手把"配没配"那个布尔删了——两个状态迟早对不上，只留一个 `asrLabel`。
+2. **Kotlin 测试函数名不能带空格与全角括号**：`fun 没有扩展名就按 mime 补一个()` 被解析成
+   `fun 没有扩展名就按` + 后面一串语法错。改成下划线。
+3. **`org.json` 在 JVM 单测里是桩**（每个方法抛 "not mocked"）：`textOf` 里随手
+   `JSONObject(trimmed)` 就让三条判据只能在真机上跑。改成"不像 JSON 就直接返回"，
+   那一条路径不碰 `JSONObject`；认 JSON 的那两条判据挪到 V249 真机验。
+
+### 验证
+
+- 单测：`AsrRepositoryTest` 17 条（地址四种写法、地址与模型名的毛病要点名、
+  文件名四种补法、空 key 不发头部、空语言/空提示词不发字段、文件段是原始字节、
+  结尾边界、裸文本）。
+- CI：`android-check` **48032714172** 绿（Kotlin 编译 + 单测），`ci` **48032713977** 绿
+  （APK **22,467,346** / sha256 前 32 `40afa9162a48893fb25c39ae2f7ba96c`，JNI 仍 102，
+  包内快照 4612 条 / `2026-12-08T09:45:52Z`）。
+- **未实测**（`verification-sheet.md` V249）：真机上配一条真端点、录一段转写出来、
+  失败时音频仍然照原样发下去。
