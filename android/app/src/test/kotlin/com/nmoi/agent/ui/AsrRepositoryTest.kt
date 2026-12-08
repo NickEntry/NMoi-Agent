@@ -76,7 +76,7 @@ class AsrRepositoryTest {
     }
 
     @Test
-    fun 没有扩展名就按 mime 补一个() {
+    fun 没有扩展名就按_mime_补一个() {
         assertEquals("录音.m4a", AsrRepository.uploadName("录音", "audio/mp4"))
         assertEquals("录音.wav", AsrRepository.uploadName("录音", "audio/wav"))
         assertEquals("录音.mp3", AsrRepository.uploadName("录音", "audio/mpeg"))
@@ -108,13 +108,13 @@ class AsrRepositoryTest {
     }
 
     @Test
-    fun 空 key 一个头部都不发() {
+    fun 空_key_一个头部都不发() {
         val request = AsrRepository.requestOf(settings, "", "a.m4a", "audio/mp4", byteArrayOf(1))!!
         assertTrue("本机服务不需要鉴权", request.headers.isEmpty())
     }
 
     @Test
-    fun 有 key 就发 Bearer() {
+    fun 有_key_就发_Bearer() {
         val request = AsrRepository.requestOf(settings, " sk-123 ", "a.m4a", "audio/mp4", byteArrayOf(1))!!
         assertEquals(listOf("Authorization" to "Bearer sk-123"), request.headers)
     }
