@@ -394,13 +394,11 @@ internal fun ChatScreen(
     /** 「语音转写」那一层（D528）：配一套 OpenAI 兼容的 /audio/transcriptions。 */
     var asrOpen by remember { mutableStateOf(false) }
     /** 转写配齐了没有。那颗麦克风旁边的小圆点与读屏文案靠它。 */
-    // 初值现读一次：只挂 `LaunchedEffect(asrOpen)` 的话，面板没开过之前「＋」里那一行
-    // 永远写「还没配」——而它其实早就配好了。
-    var asrReady by remember {
-        mutableStateOf(runCatching { AsrRepository.configured(context) }.getOrDefault(false))
-    }
+    // 「＋」里那一行右边写什么：配了就是模型名，没配是「还没配」。
+    // 用 `asrSummary` 现读，不另存一份布尔——存了就有两个答案，而它们迟早对不上。
+    var asrLabel by remember { mutableStateOf(asrSummary(context)) }
     LaunchedEffect(asrOpen) {
-        asrReady = withContext(Dispatchers.IO) { AsrRepository.configured(context) }
+        asrLabel = withContext(Dispatchers.IO) { asrSummary(context) }
     }
 
     /** 「＋」面板（D208）：附件入口在这里，不再靠一句"待接"。 */
@@ -2410,7 +2408,7 @@ internal fun ChatScreen(
                 onHint = { notice = it },
                 // 语音转写（D528）：录完发出去之前「先转成文字还是让模型整段听」由这一层定。
                 // 放在「＋」里而不是设置深处：用户是在这里按的录音，配置就该在这一层够得着。
-                asrLabel = if (asrReady) asrSummary(context) else "还没配",
+                asrLabel = asrLabel ?: "还没配",
                 onAsr = {
                     plusMenu = false
                     asrOpen = true
@@ -2856,7 +2854,7 @@ internal fun ChatScreen(
         if (asrOpen) {
             AsrPanel(
                 onDismiss = { asrOpen = false },
-                onChanged = { asrReady = AsrRepository.configured(context) },
+                onChanged = { asrLabel = asrSummary(context) },
             )
         }
 
