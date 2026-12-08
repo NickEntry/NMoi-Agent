@@ -8,24 +8,27 @@ class ToolGroupsTest {
     private val all = listOf(
         "read_file", "write_file", "edit_file", "list_dir", "find_files", "search",
         "System-Shell", "View-Media", "WorkSpace-EnvirShell", "edit_unit",
-        "Session-Files", "Voice-Caps", "Speak", "Media-Frames",
+        "Session-Files", "Voice-Caps", "Speak", "Media-Frames", "Media-Inspect",
     )
 
     @Test
-    fun 十四个工具分成读写在语音命令四组() {
+    fun 十五个工具分成读写在语音命令四组() {
         val groups = toolGroups(all)
         assertEquals(listOf("读", "写", "语音", "命令"), groups.map { it.title })
-        // 「读」里多了 `Media-Frames`（D529）：它读的是附件目录里的视频，与 `View-Media` 同一档
-        assertEquals(listOf(6, 3, 2, 3), groups.map { it.names.size })
-        assertEquals(14, groups.sumOf { it.names.size })
+        // 「读」里多了 `Media-Frames`（D529）与 `Media-Inspect`（D531）：
+        // 两个都是读附件目录里的视频，与 `View-Media` 同一档
+        assertEquals(listOf(7, 3, 2, 3), groups.map { it.names.size })
+        assertEquals(15, groups.sumOf { it.names.size })
     }
 
     @Test
-    fun 抽帧工具在读那一组且有自己的显示名() {
+    fun 抽帧与看帧都在读那一组且各有自己的显示名() {
         val read = toolGroups(all).first()
         assertEquals("读", read.title)
         assertTrue("Media-Frames" in read.names)
+        assertTrue("Media-Inspect" in read.names)
         assertEquals("视频抽帧", toolDisplayName("Media-Frames"))
+        assertEquals("查看帧范围", toolDisplayName("Media-Inspect"))
     }
 
     @Test

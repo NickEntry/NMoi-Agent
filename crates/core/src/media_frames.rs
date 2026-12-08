@@ -17,6 +17,21 @@
 //! 这几张会在下一次请求时出现在上下文里"——与 `View-Media` 那句"同一条回答里的
 //! 下一次请求就会带上它"是同一种说法，因为它们是同一种事实。
 //!
+//! # 三个动作，一个工具（D531）
+//!
+//! 用户 2026-12-08 的要求：「像是抽帧，列出时刻表这种功能可以通过这个工具的特殊参数单独触发」，
+//! 并且「即使是模型支持视频输入的情况下也可以用这种方法进行更高精度的 review」。
+//!
+//! 于是 `action` 决定走哪一支：
+//!
+//! - `info`：这个会话里有哪些视频、多长、抽了几张；
+//! - `timeline`：逐帧时刻表（可带 `from` / `to` 只列一段，超 40 行截断并给 `next_from`）；
+//! - 不写：抽帧（可带 `add_to_context: false` → 只写盘、不占上下文）。
+//!
+//! 「模型能看视频」与「按秒核对」是两件事：整段发过去是一次粗略的看，而
+//! 「第 12 秒那个弹窗写了什么」只有抽帧答得准。所以这一层**不看模型能力位**——
+//! 任何模型都调得到。
+//!
 //! # 路径
 //!
 //! 只认会话自己的目录：`/images/<文件名>`（用户发来的、工具产出的都在这一层）。
@@ -31,7 +46,7 @@ use serde_json::{json, Value};
 use crate::images::{self, ContextImage};
 use crate::message::MediaKind;
 use crate::policy::Capability;
-use crate::tools::{required_str, Lane, Tool, ToolContext, ToolOutcome};
+use crate::tools::{Lane, Tool, ToolContext, ToolOutcome};
 
 /// 一次最多抽几帧。6 帧覆盖 1 分钟（10 秒一帧），够回答"这段视频里有什么"；
 /// 再多就是拿上下文换分辨率，而用户要的通常不是那个。
@@ -229,19 +244,26 @@ impl Tool for MediaFramesTool {
 
     fn description(&self) -> &str {
         concat!(
-            "把一段视频抽成几张图，加进**这一轮的上下文**——下一次请求你就能看到它们。\n",
-            "什么时候用：模型收不了视频（`View-Media` 会直接告诉你），但你想知道画面里有什么；\n",
-            "或者一段视频太长，整段发进去太贵。\n",
+            "视频这一层的**一个**工具，三个动作（`action` 决定用哪个）：\n",
+            "  · `action: \"info\"`——这个会话里有哪些视频、各自多长、抽了几张。不用 path 就是全部；\n",
+            "  · `action: \"timeline\"`——逐帧时刻表：每张帧覆盖哪一段、哪一段还空着。\n",
+            "    可以带 `from` / `to`（秒）只列这一段；一次最多列 40 行，截断时会给出 `next_from` 接着看；\n",
+            "  · 不写 `action`（默认）——**抽帧**，加进这一轮的上下文，下一次请求就能看到。\n",
+            "    配 `add_to_context: false` 就只把帧写到盘上、**不占上下文**：\n",
+            "    模型自己能看到视频、只想按秒核对时用这个，别让帧把上下文填满。\n",
+            "推荐的顺序：`info` → `timeline`（必要时按范围筛）→ 抽帧 → 看画面；\n",
+            "看够了就停，别为了「看全」把整段逐帧列一遍。\n",
+            "**模型自己能收视频时也该用这条路**：整段发过去是一次粗略的看，\n",
+            "而「第 12 秒那个弹窗写了什么」这种问题，只有按秒抽帧才答得准。\n",
             "path 是会话附件目录里的视频文件名（`/images/xxx.mp4` 或只写 `xxx.mp4`）。\n",
             "**抽哪几帧由你定**（单位都是秒）：\n",
             "  · `at`：点名，例如 `[12, 45, 90]`——知道该看哪一段时用它；\n",
             "  · `from` + `every`：从某一秒起每隔几秒一张，例如 `from=60, every=5, count=6`；\n",
             "  · `every` + `count`：从 0 秒起（默认每 10 秒、6 张）；\n",
             "  · 三个都不给：每 10 秒 6 张。\n",
-            "回执里会写清**哪个文件抽了哪几帧**：每一帧的文件名对着它的时刻（`0:12` 那种写法），\n",
+            "抽帧的回执会写清**哪个文件抽了哪几帧**：每一帧的文件名对着它的时刻（`0:12` 那种写法），\n",
             "以及这一轮上下文里现在有哪几张。\n",
             "抽出来的帧是**图片**，走图片那条路，所有端口都收。\n",
-            "它不返回画面内容——内容给模型看，加进来之后在下一轮里就能看到。\n",
             "只抽画面，不抽音轨：要听里面说了什么，用 `View-Media`（配了转写会走转写）。"
         )
     }
@@ -250,9 +272,23 @@ impl Tool for MediaFramesTool {
         json!({
             "type": "object",
             "properties": {
+                "add_to_context": {
+                    "type": "boolean",
+                    "description": "默认 true：抽出来的帧放进这一轮的上下文（下一次请求就能看到）。设 false 就只写到盘上、不占上下文位——模型自己已经能看视频、只是想按秒核对时用它"
+                },
+                "action": {
+                    "type": "string",
+                    "enum": ["info", "timeline"],
+                    "description": "不写 = 抽帧。info = 这个会话里有哪些视频、多长、抽了几张；timeline = 逐帧时刻表（可配 from / to）"
+                },
                 "path": {
                     "type": "string",
-                    "description": "附件目录里的视频文件名，例如 clip.mp4 或 /images/clip.mp4"
+                    "description": "附件目录里的视频文件名，例如 clip.mp4 或 /images/clip.mp4。抽帧时必填；info / timeline 不写就是全部视频"
+                },
+                "to": {
+                    "type": "integer",
+                    "description": "只列这个秒之前（不含）的帧，配合 action=timeline 与 from 用",
+                    "minimum": 1
                 },
                 "at": {
                     "type": "array",
@@ -295,16 +331,85 @@ impl Tool for MediaFramesTool {
                 "这个会话没有附件目录：视频得先发进来（聊天页「＋ → 视频」）",
             );
         };
+        // 三个动作走同一个工具（D531）：`info` / `timeline` 只读，`path` 可以不给；
+        // 抽帧才需要 `path` 与会话上下文。动作先解析，读的路径再往下走。
+        // 要不要把帧放进上下文（默认要）。模型自己能看视频时常常只是"按秒核对一下"，
+        // 那时把整段视频的帧塞进上下文只会白占位——设 false 就只写盘、不登记。
+        let add_to_context = args
+            .get("add_to_context")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .map(|value| value.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let path_arg = args
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        // 这一轮**现在**挂着哪些媒体（只读动作用它标"这张在不在上下文里"）。
+        // 抽帧那条路会在这之后重新读一次——那时清单里多了刚登记的那几张。
+        let in_context_before: Vec<String> = ctx
+            .call_session
+            .map(|session| {
+                images::list(session)
+                    .into_iter()
+                    .map(|item| item.file)
+                    .collect()
+            })
+            .unwrap_or_default();
+        // `path` 先规整成文件名（两种只读动作与抽帧用的是同一个校验）。
+        let target = match path_arg {
+            Some(raw) => match file_name_of(raw) {
+                Ok(name) => Some(name),
+                Err(message) => return ToolOutcome::failed(message),
+            },
+            None => None,
+        };
+        match action.as_str() {
+            "info" => {
+                return crate::media_inspect::info_outcome(
+                    dir,
+                    &in_context_before,
+                    target.as_deref(),
+                )
+            }
+            "timeline" | "list" => {
+                let from = args
+                    .get("from")
+                    .and_then(Value::as_u64)
+                    .map(|value| value.min(24 * 3600) as u32);
+                let to = args
+                    .get("to")
+                    .and_then(Value::as_u64)
+                    .map(|value| value.min(24 * 3600) as u32);
+                return crate::media_inspect::timeline_outcome(
+                    dir,
+                    &in_context_before,
+                    target.as_deref(),
+                    from,
+                    to,
+                );
+            }
+            "" => {}
+            other => {
+                return ToolOutcome::failed(format!(
+                    "不认的 action：`{other}`——只有 `info`（视频信息）与 `timeline`（时刻表），\
+                     不写 `action` 就是抽帧"
+                ))
+            }
+        }
         let Some(session) = ctx.call_session else {
             return ToolOutcome::failed("没有会话上下文：没法登记这些帧（内部错误，不是参数问题）");
         };
-        let raw = match required_str(args, "path") {
-            Ok(raw) => raw,
-            Err(outcome) => return outcome,
-        };
-        let name = match file_name_of(&raw) {
-            Ok(name) => name,
-            Err(message) => return ToolOutcome::failed(message),
+        // 抽帧要 path。上面的 `target` 已经规整过一遍，这里直接用——
+        // 再调一次 `file_name_of` 只会有第二份同样的错话。
+        let Some(name) = target else {
+            return ToolOutcome::failed(
+                "抽帧要指定 path：这个会话附件目录里的视频文件名（不知道有哪些就先 `action: \"info\"`）",
+            );
         };
         // 先看它是不是**媒体**，再看是不是视频。两步分开的理由：`a.png` 这种一眼能认出
         // "你拿错了东西"的，要说清下一步走哪条路；而 `a.zip` 那种才是"格式不认"。
@@ -359,6 +464,8 @@ impl Tool for MediaFramesTool {
         let wait = wait_for_frames(dir, stem, plan.at.len() as u32, ctx);
         let mut dropped: Vec<String> = Vec::new();
         let mut registered: Vec<String> = Vec::new();
+        // `add_to_context: false` 时抽出来但没登记的那些（只写到盘上）。
+        let mut on_disk: Vec<String> = Vec::new();
         // 每一帧：文件名 + 时刻 + 字节数。回执里就按这一份逐条写。
         let mut frames: Vec<Value> = Vec::new();
         let mut at = 0usize;
@@ -384,29 +491,55 @@ impl Tool for MediaFramesTool {
                 .rsplit_once('.')
                 .map(|(s, _)| s)
                 .unwrap_or(&frame_name);
-            let (position, gone) = images::add(
-                session,
-                ContextImage {
-                    id: id.to_string(),
-                    file: frame_name.clone(),
-                    mime: "image/jpeg".to_string(),
-                    bytes: frame_meta.len(),
-                    kind: MediaKind::Image,
-                    duration_ms: None,
-                },
-                limits,
-                room,
-            );
-            at = position;
-            frames.push(json!({
+            let mut row = json!({
                 "file": frame_name,
                 "at": mmss(*seconds),
                 "seconds": seconds,
                 "bytes": frame_meta.len(),
-            }));
-            registered.push(frame_name);
-            for item in gone {
-                dropped.push(item.file);
+            });
+            if add_to_context {
+                let (position, gone) = images::add(
+                    session,
+                    ContextImage {
+                        id: id.to_string(),
+                        file: frame_name.clone(),
+                        mime: "image/jpeg".to_string(),
+                        bytes: frame_meta.len(),
+                        kind: MediaKind::Image,
+                        duration_ms: None,
+                    },
+                    limits,
+                    room,
+                );
+                at = position;
+                row["in_context"] = json!(true);
+                registered.push(frame_name);
+                for item in gone {
+                    dropped.push(item.file);
+                }
+            } else {
+                // 只写盘：能按文件名再要回来（`View-Media` 或下一次带 add_to_context=true）。
+                row["in_context"] = json!(false);
+                on_disk.push(frame_name);
+            }
+            frames.push(row);
+        }
+
+        // 时刻表落一份（D531）：帧名是序号，序号不含时刻，而 `Media-Inspect` 要按序号
+        // 报"这一帧覆盖哪一段"。不写这一份，下一轮就只能说"不知道哪张是哪一秒"。
+        // 判据是"盘上真有帧"（`registered + on_disk`），不是"登记进上下文了"：
+        // `add_to_context: false` 时帧只在盘上，可 `timeline` 一样要按时刻读它们。
+        if !frames.is_empty() {
+            let plan_row = json!({
+                "at": plan.at,
+                "mode": plan.mode.as_str(),
+            });
+            if let Err(error) = std::fs::write(
+                dir.join(crate::media_inspect::plan_file(stem)),
+                plan_row.to_string(),
+            ) {
+                // 写不进去不拦这一轮：帧已经进上下文了，缺的只是"以后再来看"的那一份索引。
+                eprintln!("[media] 时刻表没写成：{error}");
             }
         }
 
@@ -424,6 +557,8 @@ impl Tool for MediaFramesTool {
             "asked": plan.at.iter().map(|seconds| mmss(*seconds)).collect::<Vec<_>>(),
             "frames": frames,
             "registered": registered,
+            "on_disk": on_disk,
+            "add_to_context": add_to_context,
             "already": existing,
             "in_context": at,
             "in_context_files": in_context,
@@ -433,7 +568,7 @@ impl Tool for MediaFramesTool {
         if !dropped.is_empty() {
             value["dropped"] = json!(dropped);
         }
-        if registered.is_empty() {
+        if frames.is_empty() {
             // 一张都没抽到：原因照实说（解码器不支持这个编码 / 没有画面 / 超时）。
             // 别让它以为成功了——它会把"看过了"写进正文，而画面它其实一眼也没看到。
             let reason = wait.reason.unwrap_or_else(|| {
@@ -459,9 +594,8 @@ impl Tool for MediaFramesTool {
                 })
                 .collect();
             let mut note = format!(
-                "`{name}` 抽了 {} 帧（{}），已经加进这一轮的上下文：\n{}\n\
-                 **同一条回答里的下一次请求**就会带上它们。",
-                registered.len(),
+                "`{name}` 抽了 {} 帧（{}）：\n{}\n{}",
+                frames.len(),
                 match (plan.mode, gap_of(&plan)) {
                     (PlanMode::Points, _) => "按你点名的时刻".to_string(),
                     (_, 0) => "只抽了 1 张".to_string(),
@@ -473,13 +607,27 @@ impl Tool for MediaFramesTool {
                     (PlanMode::Span, gap) => format!("每 {gap} 秒一张，从头开始"),
                     (PlanMode::Default, gap) => format!("默认每 {gap} 秒一张，从头开始"),
                 },
-                lines.join("\n")
+                lines.join("\n"),
+                if add_to_context {
+                    "已经加进这一轮的上下文：**同一条回答里的下一次请求**就会带上它们。"
+                } else {
+                    "**没有放进上下文**（`add_to_context: false`）：它们只在盘上。\n\
+                     要看某一张就再调一次带 `at` 且 `add_to_context: true`，\
+                     或者用 `View-Media` 按文件名拉单张——别为了看一眼把整段都塞进上下文。"
+                }
             );
-            note.push_str(&format!(
-                "\n现在这一轮上下文里的媒体一共 {} 份：{}",
-                in_context.len(),
-                in_context.join("、")
-            ));
+            if add_to_context {
+                note.push_str(&format!(
+                    "\n现在这一轮上下文里的媒体一共 {} 份：{}",
+                    in_context.len(),
+                    in_context.join("、")
+                ));
+            } else if !on_disk.is_empty() {
+                note.push_str(&format!(
+                    "\n盘上这几张（不进上下文）：{}",
+                    on_disk.join("、")
+                ));
+            }
             if !dropped.is_empty() {
                 note.push_str(&format!(
                     "（满了，挤掉了：{}）",
@@ -584,7 +732,7 @@ fn wait_for_frames(dir: &Path, stem: &str, want: u32, ctx: &ToolContext<'_>) -> 
 }
 
 /// 已经登记在清单里的、属于这段视频的帧（按加入顺序）。重复调用时让模型知道"这些你看过了"。
-fn frames_of(session: &str, stem: &str) -> Vec<String> {
+pub(crate) fn frames_of(session: &str, stem: &str) -> Vec<String> {
     let prefix = format!("{stem}-f");
     images::list(session)
         .into_iter()
@@ -594,7 +742,7 @@ fn frames_of(session: &str, stem: &str) -> Vec<String> {
 }
 
 /// `/images/a.mp4`、`/chat/images/a.mp4` 与 `a.mp4` 都收；带目录的、带 `..` 的一律拒。
-fn file_name_of(raw: &str) -> Result<String, String> {
+pub(crate) fn file_name_of(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("path 是空的".into());
@@ -618,7 +766,7 @@ fn file_name_of(raw: &str) -> Result<String, String> {
 /// - `a.zip`：认不出 → 说"格式不认"。
 ///
 /// 另一种做法是只认视频扩展名，把图片也归进"格式不认"——那会让模型拿着图来试第二次。
-fn media_mime_of(name: &str) -> Option<&'static str> {
+pub(crate) fn media_mime_of(name: &str) -> Option<&'static str> {
     let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
         // 视频
@@ -886,6 +1034,74 @@ mod tests {
         assert_eq!(mmss(12), "0:12");
         assert_eq!(mmss(90), "1:30");
         assert_eq!(mmss(3600), "60:00");
+    }
+
+    #[test]
+    fn add_to_context_false_writes_frames_but_leaves_the_list_alone() {
+        fast();
+        let dir = std::env::temp_dir().join("nmoi-frames-test-dry");
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("clip.mp4"), vec![0u8; 2048]).unwrap();
+        // 界面那一侧抽好的两张（真机上由 `FrameQueue` 写）
+        std::fs::write(dir.join("clip-f01.jpg"), vec![1u8; 512]).unwrap();
+        std::fs::write(dir.join("clip-f02.jpg"), vec![2u8; 512]).unwrap();
+        done(&dir, "clip", "");
+        let session = "s-frames-dry";
+        let _ = images::clear(session);
+        let policy = policy();
+        let ctx = ToolContext::new(&policy, None);
+        let ctx = ToolContext {
+            chat_images: Some(&dir),
+            call_session: Some(session),
+            ..ctx
+        };
+        let outcome = tool().invoke(
+            &json!({"path": "clip.mp4", "at": [0, 10], "add_to_context": false}),
+            &ctx,
+        );
+        let text = outcome.text();
+        // 帧确实抽到了（回执里列出文件名与时刻）
+        assert!(text.contains("clip-f01.jpg"), "{text}");
+        assert!(text.contains("0:00"), "{text}");
+        // 但清单里一张都没多
+        assert!(images::list(session).is_empty(), "不该登记进上下文");
+        // 而且要说清楚"没放进上下文"，不然它会以为看过了
+        assert!(text.contains("没有放进上下文"), "{text}");
+        assert!(
+            text.contains("add_to_context"),
+            "要给出再要一次的办法: {text}"
+        );
+        // 时刻表照写：盘上有帧，timeline 才读得出"哪一张是哪一秒"
+        assert!(crate::media_inspect::read_plan(&dir, "clip").is_some());
+        let _ = images::clear(session);
+    }
+
+    #[test]
+    fn add_to_context_defaults_to_true_and_registers() {
+        fast();
+        let dir = std::env::temp_dir().join("nmoi-frames-test-register");
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("clip.mp4"), vec![0u8; 2048]).unwrap();
+        std::fs::write(dir.join("clip-f01.jpg"), vec![1u8; 512]).unwrap();
+        done(&dir, "clip", "");
+        let session = "s-frames-register";
+        let _ = images::clear(session);
+        let policy = policy();
+        let ctx = ToolContext::new(&policy, None);
+        let ctx = ToolContext {
+            chat_images: Some(&dir),
+            call_session: Some(session),
+            ..ctx
+        };
+        // 不给 add_to_context：默认进上下文
+        let outcome = tool().invoke(&json!({"path": "clip.mp4", "at": [0]}), &ctx);
+        assert!(
+            outcome.text().contains("已经加进这一轮的上下文"),
+            "{}",
+            outcome.text()
+        );
+        assert_eq!(images::list(session).len(), 1);
+        let _ = images::clear(session);
     }
 
     #[test]

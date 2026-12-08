@@ -66,6 +66,9 @@ internal object FrameQueue {
         return when (outcome) {
             is VideoFrames.FrameResult.Done -> {
                 marker.writeText("")
+                // 时长落一份（D531）：帧的"时间范围"要拿总长才算得出最后一段覆盖到哪儿，
+                // 而解码器在平台这边——core 读这一份就不必再开一次解码器。
+                writeMeta(dir, video, outcome.durationMs)
                 NLog.i(
                     "Frames",
                     "${video} 抽出 ${outcome.frames.size} 帧（时长 ${outcome.durationMs} ms）",
@@ -77,6 +80,26 @@ internal object FrameQueue {
                 NLog.w("Frames", "${video} 没抽出来：${outcome.message}")
                 true
             }
+        }
+    }
+
+    /** 时长那一份的文件名：与 core 的 `media_inspect::meta_file` 是同一个拼法。 */
+    fun metaName(video: String): String =
+        "${video.substringBeforeLast('.', video)}-meta.json"
+
+    /**
+     * 视频的时长写盘（`<视频名>-meta.json`）。与 core 的 `media_inspect::meta_file` 同一个拼法。
+     *
+     * 只写时长：宽高现在没人用，多写一列就多一处会过期的东西。
+     * 写不进去不报错——它是"下次来看更方便"，不是这一轮的必要条件。
+     */
+    fun writeMeta(dir: File, video: String, durationMs: Long) {
+        if (durationMs <= 0L) return
+        val file = File(dir, metaName(video))
+        runCatching {
+            file.writeText(org.json.JSONObject().put("duration_ms", durationMs).toString())
+        }.onFailure {
+            NLog.w("Frames", "${video} 的时长没写下来：${it.message}")
         }
     }
 

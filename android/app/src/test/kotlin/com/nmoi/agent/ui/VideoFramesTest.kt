@@ -79,6 +79,19 @@ class VideoFramesTest {
         assertEquals(600, plan[1] - plan[0])
     }
 
+    // ---- 查看帧范围（D531）：时长与时刻表两份旁注的名字，core 那边按同一个拼法读 ----
+
+    @Test
+    fun 时长那一份与核心同一个名字() {
+        // core 侧是 `media_inspect::meta_file(stem)`，拼法必须一致：对不上就等于没有时长
+        assertEquals("clip-meta.json", FrameQueue.metaName("clip.mp4"))
+        assertEquals("a.b-meta.json", FrameQueue.metaName("a.b.webm"))
+        assertEquals("clip-meta.json", FrameQueue.metaName("clip"))
+        // 三份旁注互不撞名：帧 .jpg / 完成标记 -frames.txt / 时长 -meta.json
+        assertTrue(FrameQueue.metaName("clip.mp4") != FrameQueue.markerName("clip.mp4"))
+        assertTrue(!FrameQueue.metaName("clip.mp4").endsWith(".jpg"))
+    }
+
     @Test
     fun 上限与核心那边同一个数() {
         // core 的 `media_frames::MAX_FRAMES` 是 12；两边对不上会让"要 12 张"变成静默少抽
