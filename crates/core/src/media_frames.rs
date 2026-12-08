@@ -525,7 +525,7 @@ impl Tool for MediaFramesTool {
             frames.push(row);
         }
 
-        // 时刻表落一份（D531）：帧名是序号，序号不含时刻，而 `Media-Inspect` 要按序号
+        // 时刻表落一份（D531）：帧名是序号，序号不含时刻，而 `action: "timeline"` 要按序号
         // 报"这一帧覆盖哪一段"。不写这一份，下一轮就只能说"不知道哪张是哪一秒"。
         // 判据是"盘上真有帧"（`registered + on_disk`），不是"登记进上下文了"：
         // `add_to_context: false` 时帧只在盘上，可 `timeline` 一样要按时刻读它们。

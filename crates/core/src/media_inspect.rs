@@ -39,7 +39,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use crate::images;
-use crate::media_frames::{file_name_of, media_mime_of, mmss, MAX_FRAMES};
+use crate::media_frames::{media_mime_of, mmss, MAX_FRAMES};
 use crate::tools::ToolOutcome;
 
 /// 平台写的那一份：`<视频名>-meta.json`，`{"duration_ms": 92000, "width": …, "height": …}`。

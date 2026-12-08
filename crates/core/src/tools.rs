@@ -470,8 +470,8 @@ impl ToolRegistry {
         // 把一段视频抽成几帧当图片（D529）：模型收不了视频时的替代路。
         // 抽帧本身由界面那一侧做（解码器在平台那边），这一层只认路径、报清单、登记。
         registry.register(Box::new(crate::media_frames::MediaFramesTool));
-        // 看这一段视频抽了哪些帧、各自覆盖哪一段时间（D531）：只读，不抽帧、不花 token。
-        registry.register(Box::new(crate::media_inspect::MediaInspectTool));
+        // 「看这一段视频抽了哪些帧、各自覆盖哪一段」不是独立工具（D531）：它是
+        // `Media-Frames` 的 `action: "info" / "timeline"` —— 一个工具三个动作。
         // 容器里的命令（D172）：由 `Capability::ContainerExec` 门控，同样默认不出现。
         registry.register(Box::new(crate::shell::EnvirShellTool));
         // 模型改消息（D177 / 0.14y）：与 `edit_file` 同档能力，但改的是会话不是磁盘。
@@ -2765,13 +2765,12 @@ mod tests {
         // + 模型改消息（`edit_unit` D177 / `edit_message` D431）+ 找消息与读报告（D431）
         // + 把图拉进上下文（`View-Media` D248）+ 把视频抽成帧（`Media-Frames` D529）。
         // 两把 shell 的**声明**另有门控，这里只验"注册表里有、描述齐全"。
-        assert_eq!(names.len(), 18, "{names:?}");
+        assert_eq!(names.len(), 17, "{names:?}");
         for name in [
             "System-Shell",
             "WorkSpace-EnvirShell",
             "View-Media",
             "Media-Frames",
-            "Media-Inspect",
             "Voice-Caps",
             "Speak",
             "edit_unit",
@@ -2792,7 +2791,7 @@ mod tests {
             assert!(names.contains(&name), "缺少 {name}");
         }
         let specs = registry.specs();
-        assert_eq!(specs.len(), 18);
+        assert_eq!(specs.len(), 17);
         assert!(specs.iter().all(|spec| spec.description.is_some()));
         assert_eq!(specs[0].parameters["type"], json!("object"));
     }
