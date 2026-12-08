@@ -63,6 +63,10 @@ const MAX_AT_POINTS: usize = MAX_FRAMES as usize;
 /// 抽一张帧的上限：与图片同一档（Anthropic 的 5 MB，最弱的那家）。
 const MAX_FRAME_BYTES: u64 = 5 * 1024 * 1024;
 
+/// 整段视频进上下文的上限：与 `View-Media` 的文件附件那一档一致（16 MB）。
+/// 来源不同，判据必须同一个——否则同一个文件走两条路会一个过一个不过。
+const MAX_VIDEO_BYTES: u64 = 16 * 1024 * 1024;
+
 /// 等界面那一侧抽帧的上限（毫秒）。
 ///
 /// 20 秒是权衡：一段 1 分钟的视频抽 6 帧在手机上大约 1–3 秒；给到 20 秒是为了
@@ -230,6 +234,115 @@ pub fn gap_of(plan: &FramePlan) -> u32 {
     }
 }
 
+/// `action: "raw"`：把**视频本身**加进上下文（D532）。
+///
+/// 与 `View-Media` 拉视频是同一条路、同一份清单、同一档上限。区别只在入口：
+/// 模型在这一层已经把"看视频"的三种粒度摆在一起了（信息 / 时刻表 / 整段），
+/// 要它自己判断哪个够用——而 `View-Media` 那边是"盲拉"，拉完才知道贵。
+///
+/// 能力位必判：模型不收视频时**明确报错并给替代做法**，不登记。
+/// 登记了发不出去，用户会以为它看过了（与 `View-Media` 同一条规矩，D524 第 1 步）。
+fn raw_outcome(dir: &Path, name: String, ctx: &ToolContext<'_>) -> ToolOutcome {
+    let Some(media) = media_mime_of(&name) else {
+        return ToolOutcome::failed(format!(
+            "`{name}` 不是认得的媒体格式：视频收 mp4 / webm / mov / mkv / m4v / 3gp"
+        ));
+    };
+    if !media.starts_with("video/") {
+        return ToolOutcome::failed(format!(
+            "`{name}` 是 {media}，不是视频——图片与音频直接 `View-Media`"
+        ));
+    }
+    let Some(session) = ctx.call_session else {
+        return ToolOutcome::failed("没有会话上下文：没法登记这段视频（内部错误，不是参数问题）");
+    };
+    let path = dir.join(&name);
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) => {
+            return ToolOutcome::failed(format!(
+                "读不到 `{}`：{error}。先调一次 `action: \"info\"` 看看有哪些视频",
+                path.display()
+            ))
+        }
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return ToolOutcome::failed(format!("`{name}` 不是文件或者是空文件"));
+    }
+    if meta.len() > MAX_VIDEO_BYTES {
+        return ToolOutcome::failed(format!(
+            "这份视频 {} MB，超过 {} MB 的上限——整段发不出去。\
+             改用抽帧（`at` / `every`）：几十 KB 一张，看得一样清",
+            meta.len() / 1024 / 1024,
+            MAX_VIDEO_BYTES / 1024 / 1024
+        ));
+    }
+    // 能力位：模型不收视频就别登记（登记了发不出去，而"登记成功"会让它以为看过了）。
+    if let Some(caps) = ctx.media {
+        if !caps.video {
+            return ToolOutcome::failed(format!(
+                "这个模型收不了视频，所以我没有把 `{name}` 加进上下文（加了也发不出去）。\n\
+                 要它的内容：① `action` 不写，按秒抽几帧当图（最省，也最准）；\n\
+                 ② `action: \"timeline\"` 先看已有帧覆盖到哪；\n\
+                 ③ 换 Gemini 那一类收视频的模型。"
+            ));
+        }
+    }
+    let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&name);
+    let duration_ms = crate::media_inspect::read_meta(dir, stem).map(|meta| meta.duration_ms);
+    let limits = ctx.media_limits;
+    let room = images::room_of(ctx.image_temp_limit);
+    let (at, gone) = images::add(
+        session,
+        ContextImage {
+            id: stem.to_string(),
+            file: name.clone(),
+            mime: media.to_string(),
+            bytes: meta.len(),
+            kind: MediaKind::Video,
+            // 有真时长就带上：预算那一层按它算，不必再拿字节猜。
+            duration_ms,
+        },
+        limits,
+        room,
+    );
+    let estimated =
+        crate::media_tokens::tokens_of_kind_with(MediaKind::Video, meta.len(), duration_ms);
+    let mut value = json!({
+        "file": name,
+        "mime": media,
+        "bytes": meta.len(),
+        "duration": duration_ms
+            .map(|ms| mmss((ms / 1000) as u32)),
+        "with": "video",
+        "in_context": at,
+        "limit": limits.video,
+        "estimated_tokens": estimated,
+    });
+    if !gone.is_empty() {
+        value["dropped"] = json!(gone
+            .iter()
+            .map(|item| item.file.clone())
+            .collect::<Vec<_>>());
+    }
+    value["note"] = json!(format!(
+        "整段视频已经加进上下文（视频类第 {at} 份，上限 {}）。\n\
+         代价说清楚：约 {estimated} token{}——同样这段片子抽 6 帧大约 {} token。\n\
+         只在确实要它自己连着看时才这么用；要按秒核对就抽帧（`at`），\
+         要帧写到盘上不占上下文就 `add_to_context: false`。",
+        limits.video,
+        match duration_ms {
+            Some(ms) => format!("（{}）", mmss((ms / 1000) as u32)),
+            None => String::new(),
+        },
+        crate::media_tokens::tokens_of_kind(MediaKind::Image, 600 * 1024) * 6,
+    ));
+    ToolOutcome::Ok {
+        text: value.to_string(),
+        truncated: false,
+    }
+}
+
 pub struct MediaFramesTool;
 
 impl Tool for MediaFramesTool {
@@ -244,10 +357,13 @@ impl Tool for MediaFramesTool {
 
     fn description(&self) -> &str {
         concat!(
-            "视频这一层的**一个**工具，三个动作（`action` 决定用哪个）：\n",
+            "视频这一层的**一个**工具，四个用法（`action` 决定用哪个）：\n",
             "  · `action: \"info\"`——这个会话里有哪些视频、各自多长、抽了几张。不用 path 就是全部；\n",
             "  · `action: \"timeline\"`——逐帧时刻表：每张帧覆盖哪一段、哪一段还空着。\n",
             "    可以带 `from` / `to`（秒）只列这一段；一次最多列 40 行，截断时会给出 `next_from` 接着看；\n",
+            "  · `action: \"raw\"`——**原始查看**：把这段视频本身加进上下文（整段发给模型）。\n",
+            "    只有模型收视频时才成立（收不了会直接报错并说替代做法）；1 分钟就是 6k–18k token，\n",
+            "    比抽帧贵一个量级，只在确实要它自己连着看时才用；\n",
             "  · 不写 `action`（默认）——**抽帧**，加进这一轮的上下文，下一次请求就能看到。\n",
             "    配 `add_to_context: false` 就只把帧写到盘上、**不占上下文**：\n",
             "    模型自己能看到视频、只想按秒核对时用这个，别让帧把上下文填满。\n",
@@ -278,8 +394,8 @@ impl Tool for MediaFramesTool {
                 },
                 "action": {
                     "type": "string",
-                    "enum": ["info", "timeline"],
-                    "description": "不写 = 抽帧。info = 这个会话里有哪些视频、多长、抽了几张；timeline = 逐帧时刻表（可配 from / to）"
+                    "enum": ["info", "timeline", "raw"],
+                    "description": "不写 = 抽帧。info = 这个会话里有哪些视频、多长、抽了几张；timeline = 逐帧时刻表（可配 from / to）；raw = 把视频本身加进上下文（要求模型收视频）"
                 },
                 "path": {
                     "type": "string",
@@ -376,6 +492,14 @@ impl Tool for MediaFramesTool {
                     target.as_deref(),
                 )
             }
+            "raw" => {
+                let Some(name) = target else {
+                    return ToolOutcome::failed(
+                        "原始查看要指定 path：这个会话附件目录里的视频文件名（不知道有哪些就先 `action: \"info\"`）",
+                    );
+                };
+                return raw_outcome(dir, name, ctx);
+            }
             "timeline" | "list" => {
                 let from = args
                     .get("from")
@@ -396,8 +520,8 @@ impl Tool for MediaFramesTool {
             "" => {}
             other => {
                 return ToolOutcome::failed(format!(
-                    "不认的 action：`{other}`——只有 `info`（视频信息）与 `timeline`（时刻表），\
-                     不写 `action` 就是抽帧"
+                    "不认的 action：`{other}`。这一层只有四种用法：\
+                     不写（抽帧）/ `info`（视频信息）/ `timeline`（时刻表）/ `raw`（整段视频进上下文）"
                 ))
             }
         }
@@ -1102,6 +1226,115 @@ mod tests {
         );
         assert_eq!(images::list(session).len(), 1);
         let _ = images::clear(session);
+    }
+
+    /// `action: "raw"` 在**收视频的模型**上：登记进清单，带上时长与 token 估算。
+    #[test]
+    fn raw_adds_the_video_when_the_model_takes_video() {
+        fast();
+        let dir = std::env::temp_dir().join("nmoi-frames-test-raw-ok");
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("clip.mp4"), vec![0u8; 4096]).unwrap();
+        // 平台抽过一次帧，顺手记下了时长
+        std::fs::write(
+            dir.join(crate::media_inspect::meta_file("clip")),
+            r#"{"duration_ms":92000}"#,
+        )
+        .unwrap();
+        let session = "s-frames-raw-ok";
+        let _ = images::clear(session);
+        let policy = policy();
+        let mut caps = crate::provider::ProviderCapabilities::conservative();
+        caps.video = true;
+        let ctx = ToolContext::new(&policy, None);
+        let ctx = ToolContext {
+            chat_images: Some(&dir),
+            call_session: Some(session),
+            media: Some(&caps),
+            ..ctx
+        };
+        let outcome = tool().invoke(&json!({"path": "clip.mp4", "action": "raw"}), &ctx);
+        let text = outcome.text();
+        assert!(text.contains("整段视频已经加进上下文"), "{text}");
+        // 时长与 token 估算都要写出来：用户要拿它跟"抽 6 帧"比
+        assert!(text.contains("1:32"), "{text}");
+        assert!(text.contains("estimated_tokens"), "{text}");
+        let listed = images::list(session);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].kind, MediaKind::Video);
+        // 时长跟着进清单：预算那一层按它算，不必拿字节猜
+        assert_eq!(listed[0].duration_ms, Some(92_000));
+        let _ = images::clear(session);
+    }
+
+    /// 模型不收视频：报错并给替代做法，**不登记**。
+    #[test]
+    fn raw_refuses_when_the_model_cannot_take_video() {
+        fast();
+        let dir = std::env::temp_dir().join("nmoi-frames-test-raw-refuse");
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("clip.mp4"), vec![0u8; 4096]).unwrap();
+        let session = "s-frames-raw-refuse";
+        let _ = images::clear(session);
+        let policy = policy();
+        let caps = crate::provider::ProviderCapabilities::openai_like();
+        assert!(!caps.video, "前提：这一档不收视频");
+        let ctx = ToolContext::new(&policy, None);
+        let ctx = ToolContext {
+            chat_images: Some(&dir),
+            call_session: Some(session),
+            media: Some(&caps),
+            ..ctx
+        };
+        let outcome = tool().invoke(&json!({"path": "clip.mp4", "action": "raw"}), &ctx);
+        let text = outcome.text();
+        assert!(text.contains("收不了视频"), "{text}");
+        assert!(text.contains("抽几帧"), "要给出替代做法: {text}");
+        assert!(text.contains("Gemini"), "要点名换哪一类模型: {text}");
+        assert!(
+            images::list(session).is_empty(),
+            "收不了就不该登记——登记了发不出去，用户会以为它看过了"
+        );
+    }
+
+    #[test]
+    fn raw_requires_a_path_and_a_video() {
+        fast();
+        let dir = std::env::temp_dir().join("nmoi-frames-test-raw-arg");
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("a.png"), b"x").unwrap();
+        let policy = policy();
+        let ctx = ToolContext::new(&policy, None);
+        let ctx = ToolContext {
+            chat_images: Some(&dir),
+            call_session: Some("s-frames-raw-arg"),
+            ..ctx
+        };
+        // 没有 path
+        let outcome = tool().invoke(&json!({"action": "raw"}), &ctx);
+        assert!(outcome.text().contains("要指定 path"), "{}", outcome.text());
+        // 拿图片来当视频
+        let outcome = tool().invoke(&json!({"path": "a.png", "action": "raw"}), &ctx);
+        assert!(outcome.text().contains("不是视频"), "{}", outcome.text());
+    }
+
+    #[test]
+    fn an_unknown_action_names_the_four_usages() {
+        fast();
+        let dir = std::env::temp_dir().join("nmoi-frames-test-action");
+        let _ = std::fs::create_dir_all(&dir);
+        let policy = policy();
+        let ctx = ToolContext::new(&policy, None);
+        let ctx = ToolContext {
+            chat_images: Some(&dir),
+            call_session: Some("s-frames-action"),
+            ..ctx
+        };
+        let outcome = tool().invoke(&json!({"action": "preview", "path": "clip.mp4"}), &ctx);
+        let text = outcome.text();
+        assert!(text.contains("info"), "{text}");
+        assert!(text.contains("timeline"), "{text}");
+        assert!(text.contains("raw"), "{text}");
     }
 
     #[test]
