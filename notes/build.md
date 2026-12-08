@@ -72,24 +72,26 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      22,495,366
-sha256    3714d07d8362cfb01c4f3d5408561242（前 32）
-commit   D530（抽哪几帧由模型定：at / from+every；回执逐帧写清文件与时刻）
-CI run   48136047662（ci：android 一个 job；verify 48136047732 全绿，core **1072**）
+字节      22,520,114
+sha256    6f839c527ba3c2daaf1ba0150804ad7b（前 32）
+commit   D531（一个工具三个动作：info / timeline / 抽帧；add_to_context 开关）
+CI run   48148487858（ci：android 一个 job；verify 48148487952 全绿，core **1087**；
+          android-check 48145903771 绿）
 schema   v22（未变）
 四样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
-          lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致（22,495,366 / 3714d07d）
-          .so 从 14,481,688 再长一点：时刻表在 native 那一侧算
+          lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致（22,520,114 / 6f839c52）
+          .so 到 **14,522,480**：时刻表与三份旁注（plan / meta / 完成标记）都在这一侧
 快照      assets/model-data/models.snapshot.json 在包里：**构建期现抓**（D525），
-          这一版 4620 条、fetched_at 2026-12-08T18:56:03Z（就是这次构建那一刻）
+          这一版 4620 条、fetched_at 2026-12-08T19:59:30Z（就是这次构建那一刻）
 词表      assets/tokenizers/builtin-1017.json 在包里，解压后 **6,367,257 字节**、
           sha256 前 32 = c90dfa01249db1be4245780a052ede75（与仓库里那份逐字节相同）
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里
-JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **102**（抽帧仍走既有轮询）
+JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **102**（仍不加 FFI 面）
 权限      清单里有 RECORD_AUDIO 与 microphone(required=false)，**没有** CAMERA（D518/D519）
           装之前确认目标不是目录；装之后 `cmp` 一次
 
-上一份      22,486,754 / c15594e890dc473495f63de34c76edc5 / D529（run 48110463970，视频抽帧工具）
+上一份      22,495,366 / 3714d07d8362cfb01c4f3d5408561242 / D530（run 48136047662，可按时刻表抽帧）
+再上一份    22,486,754 / c15594e890dc473495f63de34c76edc5 / D529（run 48110463970，视频抽帧工具）
 再上一份    22,467,346 / 40afa9162a48893fb25c39ae2f7ba96c / D528（run 48032713977，ASR 落地）
 再上一份    22,434,546 / d4e4d04de7b366fe6cc41b8f02b0225b / c7bfa22（run 47939755834，D524 第 2 步）
 再上一份    22,427,474 / 1dea1e30fec657ab357c8a6804d3d864 / e4dcce3（run 47875586623，D526）
