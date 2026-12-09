@@ -72,24 +72,24 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      22,527,198
-sha256    769a62b35258f0a60443be4bfff07534（前 32）
-commit   D534（手动压缩不再被保留预算拦住）；含 D533（视觉覆盖读视频）
-CI run   48253405091（ci：android 一个 job；verify 48253405021 全绿，core **1093**）
+字节      22,529,686
+sha256    97a71d3207a89cc5dbb85175371aab28（前 32）
+commit   D535（「＋ → 视频」真能选，芯片写时长与大小）
+CI run   48307265087（ci：android 一个 job；android-check 48307265372 绿）
 schema   v22（未变）
 四样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
-          lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致（22,527,198 / 769a62b3）
-          .so 到 **14,538,016**：手动切点 + 视频画面分析都在这一侧
+          lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致（22,529,686 / 97a71d32）
 快照      assets/model-data/models.snapshot.json 在包里：**构建期现抓**（D525），
-          这一版 4620 条、fetched_at 2026-12-09T07:36:32Z（就是这次构建那一刻）
+          这一版 4621 条、fetched_at 2026-12-09T12:58:58Z（就是这次构建那一刻）
 词表      assets/tokenizers/builtin-1017.json 在包里，解压后 **6,367,257 字节**、
           sha256 前 32 = c90dfa01249db1be4245780a052ede75（与仓库里那份逐字节相同）
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里
-JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **102**（仍不加 FFI 面）
+JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **102**（这一轮只动界面）
 权限      清单里有 RECORD_AUDIO 与 microphone(required=false)，**没有** CAMERA（D518/D519）
           装之前确认目标不是目录；装之后 `cmp` 一次
 
-上一份      22,520,114 / 6f839c527ba3c2daaf1ba0150804ad7b / D531（run 48148487858，一个工具三个动作）
+上一份      22,527,198 / 769a62b35258f0a60443be4bfff07534 / D534（run 48253405091，手动压缩）
+再上一份    22,520,114 / 6f839c527ba3c2daaf1ba0150804ad7b / D531（run 48148487858，一个工具三个动作）
 再上一份    22,495,366 / 3714d07d8362cfb01c4f3d5408561242 / D530（run 48136047662，可按时刻表抽帧）
 再上一份    22,486,754 / c15594e890dc473495f63de34c76edc5 / D529（run 48110463970，视频抽帧工具）
 再上一份    22,467,346 / 40afa9162a48893fb25c39ae2f7ba96c / D528（run 48032713977，ASR 落地）
