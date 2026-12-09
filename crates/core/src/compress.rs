@@ -829,6 +829,22 @@ impl CompressionJob {
         keep_recent_tokens: u32,
         now: i64,
         limits: CompressionLimits,
+    ) -> Result<Self, CompressError> {
+        // 老路（不带估算器）按库里存着的 L0 值算——与 `start` 那条老路同一个口径。
+        let cost = |unit: &AtomicUnit| u64::from(unit.token_total());
+        Self::start_manual_with(session, units, keep_recent_tokens, now, limits, &cost)
+    }
+
+    /// 带估算器的版本（与 [`Self::start_with`] 对称）：切点按真词表算。
+    ///
+    /// `cost` 手动这一档其实用不上（切点固定在倒数第二条之后），但**调用点必须与自动那条
+    /// 同形**——两处签名不一样，下一次改判据时就会有人只改一边。
+    pub fn start_manual_with(
+        session: SessionId,
+        units: &[AtomicUnit],
+        keep_recent_tokens: u32,
+        now: i64,
+        limits: CompressionLimits,
         cost: &dyn Fn(&AtomicUnit) -> u64,
     ) -> Result<Self, CompressError> {
         Self::start_with_mode(

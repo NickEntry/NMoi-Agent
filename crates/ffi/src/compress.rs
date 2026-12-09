@@ -97,9 +97,7 @@ fn build_job(
         // 旧客户端只给了会话：按库里存着的 `tokens` 算（L0）。这条路留着，
         // 但界面上那条路已经会带 `model`——两条路算出来的切点可以不一样（D494）。
         let job = if manual {
-            CompressionJob::start_manual(session, units, keep, now, limits, &|unit| {
-                u64::from(unit.token_total())
-            })
+            CompressionJob::start_manual(session, units, keep, now, limits)
         } else {
             CompressionJob::start(session, units, keep, now, limits)
         };
@@ -123,7 +121,7 @@ fn build_job(
     // 长度闸（摘要上限 / 摘录 / 文件节 / 兜底列表）跟着同一份词表（D500）：
     // 切点按词表算、摘要上限按字符近似算的话，"留多少"和"摘要能多长"是两把尺子。
     let job = if manual {
-        CompressionJob::start_manual(session, units, keep, now, limits, &cost)
+        CompressionJob::start_manual_with(session, units, keep, now, limits, &cost)
     } else {
         CompressionJob::start_with(session, units, keep, now, limits, &cost)
     };
