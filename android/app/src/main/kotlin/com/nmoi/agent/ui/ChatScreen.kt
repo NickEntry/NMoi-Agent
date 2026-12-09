@@ -6550,6 +6550,8 @@ private fun Composer(
     suggestions: List<String> = emptyList(),
     onRemoveFile: (Int) -> Unit = {},
     onPickFiles: () -> Unit = {},
+    /** 「＋ → 视频」选完之后走这条（D535）：与「上传文件」分开，因为视频要量时长。 */
+    onPickVideo: () -> Unit = {},
     /** 「工具」面板（D271）：这一条会话绑哪个工作区。 */
     onTools: () -> Unit = {},
     /** 「对话文件」面板（D393）：附件 / 输出 / 工作区。 */
