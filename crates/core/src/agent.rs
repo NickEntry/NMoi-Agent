@@ -1710,10 +1710,9 @@ mod tests {
         let (_dir, workspace, policy) = setup();
         let ctx = ToolContext::new(&policy, Some(&workspace));
         let transport = Scripted::new(vec![
-            text_body(
-                "我读一下\\n<tool name=\\\"read_file\\\">{\\\"path\\\":\\\"a.txt\\\"}</tool>",
-            ),
-            text_body("<tool name=\\\"read_file\\\">{\\\"path\\\":\\\"a.txt\\\"}</tool>"),
+            text_body("我读一下\\n<tool name=\"read_file\">{\"path\":\"a.txt\"}</tool>"),
+            // 收尾轮：**真的能认出来**的写法，这才证明是"不认"而不是"认不出"。
+            text_body("再读一次\\n<tool name=\"read_file\">{\"path\":\"a.txt\"}</tool>"),
         ]);
         let client = ChatClient::new(transport.clone());
         let registry = ToolRegistry::workspace_defaults();
@@ -1741,7 +1740,9 @@ mod tests {
             report.tool_calls.len(),
             "只有第一轮那次该执行：{report:?}"
         );
-        assert!(!report.finished, "收尾轮还在调工具，这一轮不算做完");
+        // 收尾轮没认出调用 → 这一轮就"说完了"，直接收尾（`finished = true`）。
+        // 要防的是另一件事：认出来就又会执行一轮工具，`max_rounds: 1` 就永远到不了头。
+        assert!(report.finished, "{report:?}");
         assert!(
             report.text.contains("<tool"),
             "没被认走的调用要原样留在正文里：{:?}",
