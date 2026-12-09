@@ -599,6 +599,33 @@ internal fun ChatScreen(
     var suggestFor by remember(sessionId) { mutableStateOf(-1) }
     var translateFor by remember { mutableStateOf<TranslateResult?>(null) }
     var translating by remember { mutableStateOf(false) }
+    val pickFiles = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetMultipleContents(),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val room = FileAttach.MAX_FILES - pendingFiles.size
+        if (room <= 0) {
+            notice = "一轮最多带 ${FileAttach.MAX_FILES} 个文件"
+            return@rememberLauncherForActivityResult
+        }
+        val take = uris.take(room)
+        scope.launch {
+            val loaded = ArrayList<PendingFile>()
+            var failure: String? = null
+            for (uri in take) {
+                FileAttach.read(context, uri)
+                    .onSuccess { loaded.add(it) }
+                    .onFailure { failure = it.message }
+            }
+            if (loaded.isNotEmpty()) pendingFiles = pendingFiles + loaded
+            notice = when {
+                loaded.isEmpty() -> failure ?: "没有读得出来的文件"
+                failure != null -> "已加 ${loaded.size} 个，有 ${take.size - loaded.size} 个没收下：$failure"
+                else -> "已加 ${loaded.size} 个（这一轮共 ${pendingFiles.size + loaded.size} 个）"
+            }
+        }
+    }
+
     // 视频（D535）：单独一个选择器，`GetMultipleContents("video/*")`。
     //
     // 为什么不复用「上传文件」那一格：那一格是 `*/*`，用户在里面翻半天才找得到视频；
@@ -626,33 +653,6 @@ internal fun ChatScreen(
                 loaded.isEmpty() -> failure ?: "没有读得出来的视频"
                 failure != null -> "已加 ${loaded.size} 段，有 ${take.size - loaded.size} 段没收下：$failure"
                 else -> "已加 ${loaded.size} 段视频（这一轮共 ${pendingFiles.size + loaded.size} 个附件）"
-            }
-        }
-    }
-
-    val pickFiles = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetMultipleContents(),
-    ) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        val room = FileAttach.MAX_FILES - pendingFiles.size
-        if (room <= 0) {
-            notice = "一轮最多带 ${FileAttach.MAX_FILES} 个文件"
-            return@rememberLauncherForActivityResult
-        }
-        val take = uris.take(room)
-        scope.launch {
-            val loaded = ArrayList<PendingFile>()
-            var failure: String? = null
-            for (uri in take) {
-                FileAttach.read(context, uri)
-                    .onSuccess { loaded.add(it) }
-                    .onFailure { failure = it.message }
-            }
-            if (loaded.isNotEmpty()) pendingFiles = pendingFiles + loaded
-            notice = when {
-                loaded.isEmpty() -> failure ?: "没有读得出来的文件"
-                failure != null -> "已加 ${loaded.size} 个，有 ${take.size - loaded.size} 个没收下：$failure"
-                else -> "已加 ${loaded.size} 个（这一轮共 ${pendingFiles.size + loaded.size} 个）"
             }
         }
     }
@@ -2392,10 +2392,10 @@ internal fun ChatScreen(
                         pendingFiles = pendingFiles.filterIndexed { i, _ -> i != index }
                     },
                     onPickFiles = { pickFiles.launch("*/*") },
-                onPickVideo = {
-                    plusMenu = false
-                    pickVideo.launch("video/*")
-                },
+                    onPickVideo = {
+                        plusMenu = false
+                        pickVideo.launch("video/*")
+                    },
                     onPlus = { plusMenu = true },
                     onSearch = { searchOpen = true },
                     searchReady = searchReady,
