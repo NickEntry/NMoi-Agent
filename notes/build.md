@@ -72,23 +72,25 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      22,529,686
-sha256    97a71d3207a89cc5dbb85175371aab28（前 32）
-commit   D535（「＋ → 视频」真能选，芯片写时长与大小）
-CI run   48307265087（ci：android 一个 job；android-check 48307265372 绿）
+字节      22,536,734
+sha256    21322389fc14e0b2208d7e79d1e1b9ab（前 32）
+commit   D536（内置册工具说明的「保持默认」开关）
+CI run   48388761754（ci；verify 48388761968 / android-check 48388761793 同 commit 全绿）
 schema   v22（未变）
-四样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
-          lib/arm64-v8a/libnmoi_ffi.so 都在；`cmp` 与下载件一致（22,529,686 / 97a71d32）
-快照      assets/model-data/models.snapshot.json 在包里：**构建期现抓**（D525），
-          这一版 4621 条、fetched_at 2026-12-09T12:58:58Z（就是这次构建那一刻）
-词表      assets/tokenizers/builtin-1017.json 在包里，解压后 **6,367,257 字节**、
-          sha256 前 32 = c90dfa01249db1be4245780a052ede75（与仓库里那份逐字节相同）
+七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
+          assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
+          assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
+          `cmp` 与下载件一致（22,536,734 / 21322389）
+快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525），
+          这一版 **4624** 条、fetched_at 2026-12-09T19:41:04Z（就是这次构建那一刻）
+词表      assets/tokenizers/builtin-1017.json 在包里，解压后 **6,367,257 字节**
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里
-JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **102**（这一轮只动界面）
-权限      清单里有 RECORD_AUDIO 与 microphone(required=false)，**没有** CAMERA（D518/D519）
-          装之前确认目标不是目录；装之后 `cmp` 一次
+JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **103**（这一轮 +1：toolSpecsJson）
+权限      **这一版没重新验**（本机没有 aapt2/aapt），manifest 这一轮一个字没动；
+          上一版验过是 RECORD_AUDIO + microphone(required=false)、没有 CAMERA（D518/D519）
 
-上一份      22,527,198 / 769a62b35258f0a60443be4bfff07534 / D534（run 48253405091，手动压缩）
+上一份（D535）  22,529,686 / 97a71d3207a89cc5dbb85175371aab28 / run 48307265087
+再上一份        22,527,198 / 769a62b35258f0a60443be4bfff07534 / D534（run 48253405091，手动压缩）
 再上一份    22,520,114 / 6f839c527ba3c2daaf1ba0150804ad7b / D531（run 48148487858，一个工具三个动作）
 再上一份    22,495,366 / 3714d07d8362cfb01c4f3d5408561242 / D530（run 48136047662，可按时刻表抽帧）
 再上一份    22,486,754 / c15594e890dc473495f63de34c76edc5 / D529（run 48110463970，视频抽帧工具）
