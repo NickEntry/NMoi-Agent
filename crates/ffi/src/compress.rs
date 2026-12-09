@@ -83,6 +83,9 @@ fn build_job(
 ) -> Result<CompressionJob, FfiError> {
     let now = now_ms();
     let keep = keep_recent(root);
+    // 手动压缩（D534）：界面上按下「开始压缩」时带 `manual`。这一档**不看保留预算**——
+    // 用户点的是"压"，不是"看看该不该压"。自动那条线（不带这个字段）照旧按预算挑切点。
+    let manual = root.get("manual").and_then(Value::as_bool).unwrap_or(false);
     let limits = CompressionLimits::default();
     let model = root
         .get("model")
@@ -93,8 +96,14 @@ fn build_job(
     if model.is_empty() {
         // 旧客户端只给了会话：按库里存着的 `tokens` 算（L0）。这条路留着，
         // 但界面上那条路已经会带 `model`——两条路算出来的切点可以不一样（D494）。
-        return CompressionJob::start(session, units, keep, now, limits)
-            .map_err(|error| FfiError::new("compress", error.to_string()));
+        let job = if manual {
+            CompressionJob::start_manual(session, units, keep, now, limits, &|unit| {
+                u64::from(unit.token_total())
+            })
+        } else {
+            CompressionJob::start(session, units, keep, now, limits)
+        };
+        return job.map_err(|error| FfiError::new("compress", error.to_string()));
     }
     let calibrations = storage
         .calibrations(&model, now)
@@ -113,8 +122,12 @@ fn build_job(
     };
     // 长度闸（摘要上限 / 摘录 / 文件节 / 兜底列表）跟着同一份词表（D500）：
     // 切点按词表算、摘要上限按字符近似算的话，"留多少"和"摘要能多长"是两把尺子。
-    CompressionJob::start_with(session, units, keep, now, limits, &cost)
-        .map(|job| job.with_count(nmoi_core::tokens::Count::new(tokenizer)))
+    let job = if manual {
+        CompressionJob::start_manual(session, units, keep, now, limits, &cost)
+    } else {
+        CompressionJob::start_with(session, units, keep, now, limits, &cost)
+    };
+    job.map(|job| job.with_count(nmoi_core::tokens::Count::new(tokenizer)))
         .map_err(|error| FfiError::new("compress", error.to_string()))
 }
 

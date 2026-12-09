@@ -679,6 +679,18 @@ impl CompressionOutcome {
     }
 }
 
+/// 切点怎么选（D534）。
+///
+/// 两档不是"参数不同"，是**判据不同**：自动那条线要问"该不该压"（窗口没满就别动），
+/// 手动那条线不问（用户已经说了要压）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CutMode {
+    /// 自动：按保留预算 + 窗口形状挑切点；装得下就报 `NothingToCompress`。
+    Budget,
+    /// 手动：保留最后一条单元，其余全部移走。
+    KeepLast,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CompressError {
     #[error("全部内容都在保留预算内，不需要压缩")]
@@ -790,6 +802,56 @@ impl CompressionJob {
         limits: CompressionLimits,
         cost: &dyn Fn(&AtomicUnit) -> u64,
     ) -> Result<Self, CompressError> {
+        Self::start_with_mode(
+            session,
+            units,
+            keep_recent_tokens,
+            now,
+            limits,
+            cost,
+            CutMode::Budget,
+        )
+    }
+
+    /// 手动压缩：**不看保留预算**（D534）。
+    ///
+    /// 用户点的是"压"，不是"看看该不该压"。保留预算那套判据是给**自动**那条线用的
+    /// （窗口还没满、内容都装得进 `keep_recent` 时不该动），拿它去拦一个明确的手动请求，
+    /// 结果就是截图上那句"全部内容都在保留预算内，不需要压缩"——用户按了按钮，什么也没发生。
+    ///
+    /// 手动这一档的切点：**保留最后一条**（当前这一轮的用户消息），其余全部移走。
+    /// 一条都不留是不行的：摘要要有一个"放回窗口最前面"的位置，而窗口后面总得接着现在。
+    /// 只有一条单元时也没得压（那是"这一轮刚开始"），仍然报 `NothingToCompress`——
+    /// 那才是真的没东西可压。
+    pub fn start_manual(
+        session: SessionId,
+        units: &[AtomicUnit],
+        keep_recent_tokens: u32,
+        now: i64,
+        limits: CompressionLimits,
+        cost: &dyn Fn(&AtomicUnit) -> u64,
+    ) -> Result<Self, CompressError> {
+        Self::start_with_mode(
+            session,
+            units,
+            keep_recent_tokens,
+            now,
+            limits,
+            cost,
+            CutMode::KeepLast,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_with_mode(
+        session: SessionId,
+        units: &[AtomicUnit],
+        keep_recent_tokens: u32,
+        now: i64,
+        limits: CompressionLimits,
+        cost: &dyn Fn(&AtomicUnit) -> u64,
+        mode: CutMode,
+    ) -> Result<Self, CompressError> {
         if let Some(first) = units.first() {
             let owner = first.first_message().id.session();
             if owner != session {
@@ -799,12 +861,19 @@ impl CompressionJob {
                 });
             }
         }
-        let cut = divider::choose_cut_for_window_shape_with(
-            units,
-            keep_recent_tokens,
-            MIN_HIDDEN_TURNS,
-            cost,
-        )
+        let cut = match mode {
+            CutMode::Budget => divider::choose_cut_for_window_shape_with(
+                units,
+                keep_recent_tokens,
+                MIN_HIDDEN_TURNS,
+                cost,
+            ),
+            // 手动：切在**倒数第二条**之后，也就是只留最后一条单元。
+            CutMode::KeepLast => units
+                .len()
+                .checked_sub(2)
+                .map(|index| units[index].last_message().id.seq()),
+        }
         .ok_or(CompressError::NothingToCompress)?;
         divider::validate_position(units, cut)?;
         let above: Vec<AtomicUnit> = divider::units_above(units, cut).to_vec();
@@ -1325,6 +1394,50 @@ mod tests {
             ),
         ];
         (session, units)
+    }
+
+    /// 手动压缩（D534）：**不看保留预算**。
+    ///
+    /// 四条单元每条约 200 token，`keep_recent = 8192` 全都装得下——自动那条线会报
+    /// `NothingToCompress`（那是它的判据：窗口没满就别动）。手动那条线不该被它拦住：
+    /// 用户按了按钮，就该压。
+    #[test]
+    fn manual_compression_ignores_the_keep_budget() {
+        let (session, units) = history();
+        assert_eq!(units.len(), 4);
+        // 自动：装得下，不压
+        assert_eq!(
+            CompressionJob::start(session, &units, 8_192, 10, CompressionLimits::default())
+                .unwrap_err(),
+            CompressError::NothingToCompress
+        );
+        // 手动：压，并且**只留最后一条**
+        let job =
+            CompressionJob::start_manual(session, &units, 8_192, 10, CompressionLimits::default())
+                .unwrap();
+        assert_eq!(job.above().len(), 3, "前三条移走");
+        // `below` 没有访问器——用"总数减掉移走的"算出留了几条，判据一样硬。
+        assert_eq!(units.len() - job.above().len(), 1, "留最后一条");
+        assert_eq!(job.cut_after_seq(), units[2].last_message().id.seq());
+    }
+
+    /// 手动也有一条底线：只有一条单元时没得压（那是"这一轮刚开始"）。
+    #[test]
+    fn manual_compression_still_needs_something_to_move() {
+        let session = SessionId::new();
+        let units = vec![turn(
+            session,
+            1,
+            Role::User,
+            SourceTag::History,
+            "只有一句话",
+            200,
+        )];
+        assert_eq!(
+            CompressionJob::start_manual(session, &units, 8_192, 10, CompressionLimits::default())
+                .unwrap_err(),
+            CompressError::NothingToCompress
+        );
     }
 
     #[test]

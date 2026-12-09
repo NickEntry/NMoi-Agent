@@ -27,6 +27,10 @@ internal object CompressRunner {
                 .put("storage", handle)
                 .put("session", sessionId)
                 .put("keep_recent", KEEP_RECENT)
+                // 手动压缩（D534）：这一档**不看保留预算**。用户点的是"压"，
+                // 不是"看看该不该压"——以前这里不带这个字段，于是窗口还没满时
+                // 界面上会回一句"全部内容都在保留预算内，不需要压缩"，而按钮就在那儿。
+                .put("manual", true)
             // 切点与判据必须用同一档口径（D494）：带上模型与词表，core 才能按
             // 与上下文面板、绝对线同一个估算器算 `keep_recent`。不带的话它退回
             // 库里存着的 L0 数，用户看到的"留 8192"与实际留下的不是一个量。
@@ -56,6 +60,9 @@ internal object CompressRunner {
             .put("storage", handle)
             .put("session", sessionId)
             .put("keep_recent", keepRecent)
+            // 同一个开关（D534）：`plan` 与 `run` 必须算同一个切点，否则
+            // 用户看见的"移走 3 条"与真的移走的不是同一批。
+            .put("manual", true)
             .put("model", modelId)
             .put(
                 "provider",
