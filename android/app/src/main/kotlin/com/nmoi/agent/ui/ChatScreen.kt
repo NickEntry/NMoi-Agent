@@ -2432,6 +2432,10 @@ internal fun ChatScreen(
                     plusMenu = false
                     pickFiles.launch("*/*")
                 },
+                onPickVideo = {
+                    plusMenu = false
+                    pickVideo.launch("video/*")
+                },
                 onPickImages = {
                     plusMenu = false
                     if (imageCapability == false) {
