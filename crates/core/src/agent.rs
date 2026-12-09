@@ -493,9 +493,13 @@ pub fn run_turn<T: Transport>(
         let inline = crate::thinkparse::split(&completion.text);
         // 正文里的工具调用（D212）：端点没给结构化 `tool_calls` 时才认，
         // 认不出就原样留在正文里（见 `toolparse` 的文档）。
+        //
+        // 收尾那一轮（`wrap_up`）**不认**（D537）：结构化那一支靠"`tools` 是空的"拦住，
+        // 而文本协议下说明还在提示词里——模型照样会写出 `<tool …>`。认了就会执行，
+        // 于是"再来一轮把话说完"变成"再跑一轮工具"，永远收不了尾。
         let mut visible = inline.text.clone();
         let mut inline_calls = Vec::new();
-        if completion.tool_calls.is_empty() {
+        if !wrap_up && completion.tool_calls.is_empty() {
             let (rest, calls) = crate::toolparse::extract(&visible);
             if !calls.is_empty() {
                 visible = rest;
@@ -1694,6 +1698,55 @@ mod tests {
         assert!(!report.tool_calls[0].ok);
         assert!(report.tool_calls[0].outcome.contains("未知工具"));
         assert!(report.tool_calls[0].outcome.contains("read_file"));
+    }
+
+    /// 收尾那一轮**不认**正文里的工具调用（D537）。
+    ///
+    /// 结构化那一支靠"`tools` 是空的"就拦住了；文本协议下说明还在提示词里，
+    /// 模型照样会写出 `<tool …>`。认了就会执行——"再来一轮把话说完"于是变成
+    /// "再跑一轮工具"，永远收不了尾。
+    #[test]
+    fn a_wrap_up_round_does_not_run_inline_tool_calls() {
+        let (_dir, workspace, policy) = setup();
+        let ctx = ToolContext::new(&policy, Some(&workspace));
+        let transport = Scripted::new(vec![
+            text_body(
+                "我读一下\\n<tool name=\\\"read_file\\\">{\\\"path\\\":\\\"a.txt\\\"}</tool>",
+            ),
+            text_body("<tool name=\\\"read_file\\\">{\\\"path\\\":\\\"a.txt\\\"}</tool>"),
+        ]);
+        let client = ChatClient::new(transport.clone());
+        let registry = ToolRegistry::workspace_defaults();
+        let mut base = base_request();
+        base.text_tools = true;
+        let config = TurnConfig {
+            max_rounds: 1,
+            ..TurnConfig::default()
+        };
+
+        let report = run_turn(
+            &client,
+            &base,
+            &history(),
+            &registry,
+            &ctx,
+            &config,
+            &NeverCancel,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            1,
+            report.tool_calls.len(),
+            "只有第一轮那次该执行：{report:?}"
+        );
+        assert!(!report.finished, "收尾轮还在调工具，这一轮不算做完");
+        assert!(
+            report.text.contains("<tool"),
+            "没被认走的调用要原样留在正文里：{:?}",
+            report.text
+        );
     }
 
     /// 到上限之后再给**一轮不带工具**的收尾（D244）：那一轮把话说完就算完成。

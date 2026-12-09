@@ -144,18 +144,19 @@ impl TurnPlan {
     ///
     /// 只有文本协议那几件（`tools.text`）——`declared` 在那种模型上是空的。
     /// 返回空串 = 这一轮没有工具可用，调用方不必往提示词里加东西。
-    pub fn tool_instructions(&self, registry: &ToolRegistry) -> String {
+    ///
+    /// `overrides` 就是世界书里 `tool_call_*` 那几条（D537）：**文本协议也要吃覆写**。
+    /// 以前这里没有这个参数，于是用户在内置册改的工具说明只在结构化那一支生效，
+    /// 换个不支持工具调用的模型就整段不认——而界面上看不出区别。
+    pub fn tool_instructions(
+        &self,
+        registry: &ToolRegistry,
+        overrides: &[crate::tooldefs::ToolOverride],
+    ) -> String {
         if self.tools.text.is_empty() {
             return String::new();
         }
-        let specs = registry.specs_named(&self.tools.text);
-        let mut out = crate::tooldefs::render_text(&specs);
-        if out.is_empty() {
-            return out;
-        }
-        out.push('\n');
-        out.push_str(crate::toolparse::FORMAT_HINT);
-        out
+        crate::tooldefs::instructions(registry.specs_named(&self.tools.text), overrides)
     }
 
     /// 声明表里有没有 MCP 工具——压缩、标题这些旁路调用要据此决定带不带工具声明。
@@ -334,15 +335,68 @@ mod tests {
 
         let mut frozen = plan(None);
         // 没有文本工具：一个字都不加。
-        assert!(frozen.tool_instructions(&registry).is_empty());
+        assert!(frozen.tool_instructions(&registry, &[]).is_empty());
 
         // 文本协议那一栏由 `plan_tools` 填；这里直接给（冻结之后不再重算）。
         frozen.tools.text = vec!["web_search".to_string()];
-        let text = frozen.tool_instructions(&registry);
+        let text = frozen.tool_instructions(&registry, &[]);
         assert!(text.contains("web_search"), "{text}");
         assert!(text.contains("搜网页"), "{text}");
         assert!(text.contains("\"query\""), "参数 schema 要在里面：{text}");
         // 格式说明来自 `toolparse`，与解析器同一份。
         assert!(text.contains(crate::toolparse::FORMAT_HINT), "{text}");
+    }
+
+    /// D537：文本协议这一支**也要吃世界书里的覆写**。
+    ///
+    /// 判据就是用户能看见的那一件事：在内置册里改一条工具说明，换成一个不支持
+    /// 工具调用的模型，提示词里出现的必须是他改过的那一句。
+    #[test]
+    fn text_protocol_instructions_take_the_lorebook_override() {
+        use crate::tools::{Tool, ToolContext, ToolOutcome};
+        use serde_json::json;
+
+        struct Fake;
+        impl Tool for Fake {
+            fn name(&self) -> &str {
+                "web_search"
+            }
+            fn description(&self) -> &str {
+                "搜网页"
+            }
+            fn schema(&self) -> serde_json::Value {
+                json!({"type": "object", "properties": {"query": {"type": "string"}}})
+            }
+            fn capability(&self) -> crate::policy::Capability {
+                crate::policy::Capability::Network
+            }
+            fn invoke(&self, _args: &serde_json::Value, _ctx: &ToolContext<'_>) -> ToolOutcome {
+                ToolOutcome::ok("ok")
+            }
+        }
+
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(Fake));
+        let mut frozen = plan(None);
+        frozen.tools.text = vec!["web_search".to_string()];
+
+        let overrides = vec![crate::tooldefs::ToolOverride {
+            tool: "web_search".to_string(),
+            description: Some("只在需要查证时说一句再查".to_string()),
+            parameters: None,
+        }];
+        let text = frozen.tool_instructions(&registry, &overrides);
+        assert!(text.contains("只在需要查证时"), "{text}");
+        assert!(!text.contains("搜网页"), "默认说明要被顶掉：{text}");
+
+        // 名字对不上的覆写不影响这一条
+        let other = vec![crate::tooldefs::ToolOverride {
+            tool: "read_file".to_string(),
+            description: Some("别的工具".to_string()),
+            parameters: None,
+        }];
+        let text = frozen.tool_instructions(&registry, &other);
+        assert!(text.contains("搜网页"), "{text}");
+        assert!(!text.contains("别的工具"), "{text}");
     }
 }

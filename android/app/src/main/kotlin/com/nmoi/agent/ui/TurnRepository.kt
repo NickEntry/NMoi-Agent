@@ -440,6 +440,12 @@ internal object TurnRepository {
                     )
                     // 速度（D402）：空 = 一个字段都不注。写进去的 wire 值由 FFI 按端口再判一次。
                     .put("speed", assistant.speed)
+                    // 结构化工具声明（D537）：模型编辑页「工具」那一格。
+                    //
+                    // 三态原样递过去：`null`（没数据）**不发字段**，core 按老路发 `tools`。
+                    // 只有用户明确填了"不支持"，core 才把工具说明渲染进提示词、不发 `tools`。
+                    // 这里把 `null` 也塞进去的话，等于替用户回答了一次他还没回答的问题。
+                    .also { row -> model.tools?.let { row.put("supports_tools", it) } }
                     .also { row ->
                         envir?.let { row.put("envir", EnvirConfig.json(context, it, sessionId)) }
                     }

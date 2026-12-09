@@ -303,6 +303,12 @@ struct TurnInput {
     sing: bool,
     /// 面板上被关掉的工具（0.17e）：这一轮不声明它们。空 = 一个都没关。
     tools_off: Vec<String>,
+    /// 这个模型支不支持**结构化**工具声明（D537）。三态，`None` = 没数据。
+    ///
+    /// 只有明确 `false` 才换文本协议：`None` 是"不知道"，不知道就按老路发 `tools`——
+    /// 擅自换成文本，等于把对方可能认的结构化声明撤掉，而"撤掉"不会报错，只会变成
+    /// "模型这次不调工具了"，没人能追回来。
+    supports_tools: Option<bool>,
     /// 技能根目录（D379）：`/skills` 前缀映射到它，可写。`None` = 这一轮没装技能。
     skills_root: Option<PathBuf>,
     /// 语音现状（0.17c）：选中的 TTS / ASR 与唱歌能不能用。
@@ -657,6 +663,7 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
         sing: optional_bool(&root, "sing")?.unwrap_or(false),
         voice: parse_voice(&root)?,
         tools_off: parse_str_list(&root, "tools_off")?,
+        supports_tools: optional_bool(&root, "supports_tools")?,
         skills_root: match root.get("skills_root") {
             None | Some(Value::Null) => None,
             Some(_) => Some(PathBuf::from(envir_path(&root, "skills_root")?)),
@@ -1435,6 +1442,45 @@ fn registry_with_mcp(root: &Value) -> Result<ToolRegistry, FfiError> {
     Ok(registry)
 }
 
+/// 文本协议（D522 / D537）：模型不收结构化工具声明时，把工具说明拼进系统提示词。
+///
+/// 出参 `(新的 system, 要不要按文本协议发)`。
+///
+/// **判据只有一位**：`supports_tools == Some(false)`。`true` 与 `None`（没数据）都走老路
+/// ——不知道就别擅自换协议，换了不会报错，只会表现为"模型这次不调工具了"。
+///
+/// 说明来源与结构化那一支同一处：`specs_excluding` 按能力与面板开关过滤，再套
+/// `tooldefs::instructions`（里面吃世界书的 `tool_call_*` 覆写）。两处各拼一遍的话，
+/// "改了内置册、换模型就失效"这种事会再发生一次——搬到这里就是为了不再有第二份。
+///
+/// 一个工具都没有时仍然按文本协议发（`text_tools = true`）：那是"这个模型收不了 `tools`
+/// 字段"这件事，与"这一轮有没有工具"无关。给不认这个字段的上游发一个空数组，有的会 400。
+fn text_protocol_system(
+    system: Option<String>,
+    input: &TurnInput,
+    registry: &ToolRegistry,
+    policy: &AssistantPolicy,
+) -> (Option<String>, bool) {
+    if input.supports_tools != Some(false) {
+        return (system, false);
+    }
+    let specs = registry.specs_excluding(policy, &input.tools_off);
+    let overrides = input
+        .lorebook
+        .as_ref()
+        .map(nmoi_core::tooldefs::overrides_from)
+        .unwrap_or_default();
+    let instructions = nmoi_core::tooldefs::instructions(specs, &overrides);
+    if instructions.is_empty() {
+        return (system, true);
+    }
+    let next = match system {
+        Some(base) if !base.trim().is_empty() => format!("{base}\n\n{instructions}"),
+        _ => instructions,
+    };
+    (Some(next), true)
+}
+
 /// 跑一轮会话。**同步阻塞**——在 UI 的工作线程上调，别在主线程。
 ///
 /// 返回体里有 `report.cancelled` / `report.finished`：
@@ -1515,12 +1561,15 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
                 None => preset_text,
             })
         };
+        // 文本协议（D537）：这一位决定"要不要发 tools 字段"，与 system 拼在一起定。
+        let (system, text_tools) = text_protocol_system(system, &input, &registry, &policy);
         let mut request = match system.as_deref() {
             Some(system) => {
                 ChatRequest::from_turns(provider, &input.model, &[(Role::System, system)])
             }
             None => ChatRequest::new(provider, &input.model),
         };
+        request.text_tools = text_tools;
         if let Some(key) = input.api_key.as_deref() {
             if !key.trim().is_empty() {
                 request = request.api_key(key);
@@ -1894,12 +1943,15 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
                 None => preset_text,
             })
         };
+        // 文本协议（D537）：与 `turn_run` 同一条判据，重试不该换协议。
+        let (system, text_tools) = text_protocol_system(system, &input, &registry, &policy);
         let mut request = match system.as_deref() {
             Some(system) => {
                 ChatRequest::from_turns(provider, &input.model, &[(Role::System, system)])
             }
             None => ChatRequest::new(provider, &input.model),
         };
+        request.text_tools = text_tools;
         if let Some(key) = input.api_key.as_deref() {
             if !key.trim().is_empty() {
                 request = request.api_key(key);

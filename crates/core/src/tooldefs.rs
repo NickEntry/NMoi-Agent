@@ -56,6 +56,24 @@ pub fn render_text(specs: &[ToolSpec]) -> String {
     out
 }
 
+/// 文本协议那一整段：**覆写之后的**工具说明 + 格式提示（D522 / D537）。
+///
+/// 为什么要有这一层而不是让调用方自己拼 `apply` + `render_text` + `FORMAT_HINT`：
+/// 三条链（`TurnPlan` / `turn_run` / `regen`）各拼一遍的话，覆写会在其中一条上被漏掉
+/// ——上一轮就是这样：结构化那一支套了覆写，文本那一支没有，而两边看起来都在"用工具"。
+///
+/// 返回空串 = 这一轮没有工具，调用方一个字都不该加。
+pub fn instructions(specs: Vec<ToolSpec>, overrides: &[ToolOverride]) -> String {
+    let specs = apply(specs, overrides);
+    let mut out = render_text(&specs);
+    if out.is_empty() {
+        return out;
+    }
+    out.push('\n');
+    out.push_str(crate::toolparse::FORMAT_HINT);
+    out
+}
+
 /// 从一册（已合并的）世界书里取出所有工具覆写。
 ///
 /// 同一个工具写了多条时用**第一条**：它们是并列的条目，后写一条不该悄悄盖掉前一条。
@@ -269,5 +287,25 @@ mod tests {
         // 带前缀但名字为空也不行
         let book = book_of(vec![entry("tool_call_", "x", true)]);
         assert!(overrides_from(&book).is_empty());
+    }
+
+    /// D537：文本协议那一整段——覆写要进去，格式提示也在，没工具时一个字都不加。
+    #[test]
+    fn instructions_render_the_overridden_text_for_the_text_protocol() {
+        let overrides = overrides_from(&book_of(vec![entry(
+            "tool_call_read_file",
+            "只在需要取证时读文件",
+            true,
+        )]));
+        let text = instructions(specs(), &overrides);
+        assert!(text.contains("read_file"), "{text}");
+        assert!(text.contains("只在需要取证时读文件"), "{text}");
+        assert!(!text.contains("读一个文件"), "默认说明要被顶掉：{text}");
+        // 没被覆写的那一条照旧
+        assert!(text.contains("Get the current local date"), "{text}");
+        // 格式提示与解析器同一份
+        assert!(text.contains(crate::toolparse::FORMAT_HINT), "{text}");
+        // 一个工具都没有 = 空串（调用方据此一个字都不加）
+        assert!(instructions(Vec::new(), &overrides).is_empty());
     }
 }
