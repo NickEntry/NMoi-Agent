@@ -481,6 +481,9 @@ internal object NativeBridge {
     /** 注册表里的全部工具名（0.17e）：面板上的逐项开关按它渲染。 */
     external fun toolNamesJson(): String
 
+    /** 每个工具的默认说明（D536）：内置册「保持默认」开着时显示的就是这一份。 */
+    external fun toolSpecsJson(): String
+
     /**
      * 按块列库里的问题（D451）：`{blocks:[{key,label,issues,repairable}], issues:[…], total}`。
      *

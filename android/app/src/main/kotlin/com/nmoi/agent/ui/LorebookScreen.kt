@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -87,6 +88,9 @@ internal fun LorebookScreen(context: Context, databasePath: String, onBack: () -
     var toolEdit by remember { mutableStateOf<String?>(null) }
     // 工具定义覆写（`tool_call_*`）按工具表生成：名字从原生层现读，别在 Kotlin 里抄一份。
     var tools by remember { mutableStateOf<List<String>>(emptyList()) }
+    // 每个工具的**应用默认说明**（D536）：内置册「保持默认」开着时显示的就是这一份。
+    // 与上面那份名字同一次读出来——两份都来自注册表，别在 Kotlin 里抄第三份。
+    var toolDefaults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     LaunchedEffect(databasePath) {
         tools = withContext(Dispatchers.IO) {
             val names = NmoiFfi.toolNames().getOrNull()?.optJSONArray("names")
@@ -95,6 +99,18 @@ internal fun LorebookScreen(context: Context, databasePath: String, onBack: () -
                     for (index in 0 until names.length()) {
                         val name = names.optString(index, "").trim()
                         if (name.isNotEmpty()) add(name)
+                    }
+                }
+            }
+        }
+        toolDefaults = withContext(Dispatchers.IO) {
+            val specs = NmoiFfi.toolSpecs().getOrNull()?.optJSONArray("specs")
+            buildMap {
+                if (specs != null) {
+                    for (index in 0 until specs.length()) {
+                        val spec = specs.optJSONObject(index) ?: continue
+                        val name = spec.optString("name", "").trim()
+                        if (name.isNotEmpty()) put(name, spec.optString("description", ""))
                     }
                 }
             }
@@ -646,22 +662,44 @@ internal fun LorebookScreen(context: Context, databasePath: String, onBack: () -
         }
 
         toolEdit?.let { tool ->
-            val current = LorebookStore.toolContent(root, tool).orEmpty()
+            // 「保持默认」开着时，这一层读的是**应用默认**，与内置册里那条 `tool_call_*` 无关，
+            // 也不落盘；关掉才读写内置册。两种状态是两个页面，互不干扰（D536）。
+            var keepDefault by remember(tool) { mutableStateOf(true) }
+            val stored = LorebookStore.toolContent(root, tool).orEmpty()
+            val fallback = toolDefaults[tool].orEmpty()
             BodySheet(
                 title = "工具定义 · $tool",
-                hint = "正文覆写请求体里这一条工具的说明：纯文本换 description，JSON 可以带 parameters。" +
-                    "空着 = 用应用默认。",
-                initial = current,
-                canReset = current.isNotEmpty(),
+                hint = if (keepDefault) {
+                    "现在显示的是应用默认说明，只读。关掉「保持默认」才能改写这一条。"
+                } else {
+                    "正文覆写请求体里这一条工具的说明：纯文本换 description，JSON 可以带 parameters。" +
+                        "空着 = 用应用默认。"
+                },
+                placeholder = if (keepDefault) "留空 = 用应用默认" else "正文",
+                initial = if (keepDefault) fallback else stored,
+                readOnly = keepDefault,
+                defaultText = if (keepDefault) null else fallback,
+                canReset = !keepDefault && stored.isNotEmpty(),
+                switchLabel = "保持默认",
+                switchOn = keepDefault,
+                onSwitch = { keepDefault = it },
                 onSave = { text ->
-                    commit { LorebookStore.setToolEntry(it, tool, text) }
-                    notice = if (text.isBlank()) "已清空：$tool 回到应用默认" else "已保存：$tool 的定义"
-                    toolEdit = null
+                    if (!keepDefault) {
+                        commit { LorebookStore.setToolEntry(it, tool, text) }
+                        notice = if (text.isBlank()) {
+                            "已清空：$tool 回到应用默认"
+                        } else {
+                            "已保存：$tool 的定义"
+                        }
+                        toolEdit = null
+                    }
                 },
                 onReset = {
-                    commit { LorebookStore.removeToolEntry(it, tool) }
-                    notice = "已恢复默认：$tool"
-                    toolEdit = null
+                    if (!keepDefault) {
+                        commit { LorebookStore.removeToolEntry(it, tool) }
+                        notice = "已恢复默认：$tool"
+                        toolEdit = null
+                    }
                 },
                 onDismiss = { toolEdit = null },
             )
@@ -1765,6 +1803,12 @@ private fun BodySheet(
     onSave: (String) -> Unit,
     onReset: () -> Unit,
     onDismiss: () -> Unit,
+    placeholder: String = "正文",
+    defaultText: String? = null,
+    readOnly: Boolean = false,
+    switchLabel: String? = null,
+    switchOn: Boolean = false,
+    onSwitch: ((Boolean) -> Unit)? = null,
 ) {
     var text by remember(initial) { mutableStateOf(initial) }
     SheetFrame(title = title, onDismiss = onDismiss) {
@@ -1775,31 +1819,94 @@ private fun BodySheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
         ) {
+            if (switchLabel != null && onSwitch != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = switchLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(checked = switchOn, onCheckedChange = onSwitch)
+                }
+            }
             Text(
                 text = hint,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
-            LoreField(
-                value = text,
-                onChange = { text = it },
-                placeholder = "正文",
-                singleLine = false,
-                minHeight = 120.dp,
-            )
+            if (readOnly) {
+                ReadOnlyBody(text = text, placeholder = placeholder)
+            } else {
+                LoreField(
+                    value = text,
+                    onChange = { text = it },
+                    placeholder = placeholder,
+                    singleLine = false,
+                    minHeight = 120.dp,
+                )
+            }
+            if (!readOnly && defaultText != null) {
+                Text(
+                    text = "应用默认（只读）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 14.dp),
+                )
+                ReadOnlyBody(text = defaultText, placeholder = "（这一条没有默认说明）")
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ChipButton("填入默认值", primary = false, onClick = { text = defaultText })
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (canReset) {
+                if (canReset && !readOnly) {
                     ChipButton("恢复默认", primary = false, onClick = onReset)
                 }
                 Spacer(Modifier.weight(1f))
                 ChipButton("关闭", primary = false, onClick = onDismiss)
-                Spacer(Modifier.width(8.dp))
-                ChipButton("保存", primary = true, onClick = { onSave(text) })
+                if (!readOnly) {
+                    Spacer(Modifier.width(8.dp))
+                    ChipButton("保存", primary = true, onClick = { onSave(text) })
+                }
             }
+        }
+    }
+}
+
+/**
+ * 只读的一段正文（D536）。
+ *
+ * 包在 `SelectionContainer` 里而不是 `Text` 上直接 `selectionContainer`：要的是
+ * **能选、能复制、不能改**——不是"灰掉的输入框"。灰输入框看着像坏了，而且一碰就可能
+ * 弹键盘（不同机型表现不一样）。
+ */
+@Composable
+private fun ReadOnlyBody(text: String, placeholder: String) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
+    ) {
+        SelectionContainer {
+            Text(
+                text = text.ifBlank { placeholder },
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (text.isBlank()) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            )
         }
     }
 }

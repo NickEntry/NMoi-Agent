@@ -499,6 +499,9 @@ internal object NmoiFfi {
     /** 注册表里的全部工具名（0.17e）。面板按它渲染，不在 Kotlin 里另列一份。 */
     suspend fun toolNames(): Result<JSONObject> = call("tool_names") { NativeBridge.toolNamesJson() }
 
+    /** 每个工具的默认说明（D536）：`{specs:[{name, description, parameters}], count}`。 */
+    suspend fun toolSpecs(): Result<JSONObject> = call("tool_specs") { NativeBridge.toolSpecsJson() }
+
     /** 按块列库里的问题（D451）。 */
     suspend fun storageIssues(
         handle: Long,

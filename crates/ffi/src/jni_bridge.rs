@@ -1912,6 +1912,19 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_toolNamesJson<'local>
     to_jstring(&mut env, text)
 }
 
+/// `NativeBridge.toolSpecsJson()`：注册表里每个工具的默认说明（D536）。
+///
+/// 内置册的「工具说明」那一层要用它显示「应用默认」。这里传 `0, 0`——不绑工作区、
+/// 不过滤：界面要展示的是**应用默认**，与当前有没有绑工作区、是不是只读无关。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_toolSpecsJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+) -> jstring {
+    let text = guarded(|| take_json(crate::tools::nmoi_tool_specs_json(0, 0)));
+    to_jstring(&mut env, text)
+}
+
 /// `NativeBridge.presetsJson(handle, assets)`：预设列表 + 四态（D178 / 0.14t）。
 ///
 /// `assets` 是平台侧从 APK 的 `assets/presets/` 读出来拼好的 JSON——
