@@ -8762,7 +8762,6 @@ private fun AddSheet(
     onCompress: () -> Unit,
     onPickFiles: () -> Unit,
     onPickImages: () -> Unit,
-    /** 选视频（D535）：`GetMultipleContents("video/*")`，选完量时长。 */
     onPickVideo: () -> Unit,
     /** 拍一张（D518）：走系统相机，不需要相机权限。 */
     onTakePhoto: () -> Unit,
