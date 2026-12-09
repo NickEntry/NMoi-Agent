@@ -1839,7 +1839,7 @@ private fun BodySheet(
                 modifier = Modifier.padding(bottom = 8.dp),
             )
             if (readOnly) {
-                ReadOnlyBody(text = text, placeholder = placeholder)
+                ReadOnlyBody(text = text, placeholder = "（注册表里没有这个工具的默认说明）")
             } else {
                 LoreField(
                     value = text,
