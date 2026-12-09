@@ -599,6 +599,37 @@ internal fun ChatScreen(
     var suggestFor by remember(sessionId) { mutableStateOf(-1) }
     var translateFor by remember { mutableStateOf<TranslateResult?>(null) }
     var translating by remember { mutableStateOf(false) }
+    // 视频（D535）：单独一个选择器，`GetMultipleContents("video/*")`。
+    //
+    // 为什么不复用「上传文件」那一格：那一格是 `*/*`，用户在里面翻半天才找得到视频；
+    // 而且视频要额外量一次时长（芯片上要写"0:12"），走这条路才量得到。
+    val pickVideo = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetMultipleContents(),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val room = FileAttach.MAX_FILES - pendingFiles.size
+        if (room <= 0) {
+            notice = "一轮最多带 ${FileAttach.MAX_FILES} 个文件"
+            return@rememberLauncherForActivityResult
+        }
+        val take = uris.take(room)
+        scope.launch {
+            val loaded = ArrayList<PendingFile>()
+            var failure: String? = null
+            for (uri in take) {
+                FileAttach.readVideo(context, uri)
+                    .onSuccess { loaded.add(it) }
+                    .onFailure { failure = it.message }
+            }
+            if (loaded.isNotEmpty()) pendingFiles = pendingFiles + loaded
+            notice = when {
+                loaded.isEmpty() -> failure ?: "没有读得出来的视频"
+                failure != null -> "已加 ${loaded.size} 段，有 ${take.size - loaded.size} 段没收下：$failure"
+                else -> "已加 ${loaded.size} 段视频（这一轮共 ${pendingFiles.size + loaded.size} 个附件）"
+            }
+        }
+    }
+
     val pickFiles = rememberLauncherForActivityResult(
         ActivityResultContracts.GetMultipleContents(),
     ) { uris ->
@@ -2361,6 +2392,10 @@ internal fun ChatScreen(
                         pendingFiles = pendingFiles.filterIndexed { i, _ -> i != index }
                     },
                     onPickFiles = { pickFiles.launch("*/*") },
+                onPickVideo = {
+                    plusMenu = false
+                    pickVideo.launch("video/*")
+                },
                     onPlus = { plusMenu = true },
                     onSearch = { searchOpen = true },
                     searchReady = searchReady,
@@ -6616,6 +6651,23 @@ private fun Composer(
                 }
                 if (pendingFiles.isNotEmpty()) {
                     PendingFileStrip(files = pendingFiles, onRemove = onRemoveFile)
+                    // 视频那一行小字（D535）：这一轮带了几段视频、加起来多长。
+                    // 用户挑完最想知道的是"这段会不会太贵"，而芯片只有一段一段的时长，
+                    // 加起来这个数得有人替他们算。
+                    val videos = pendingFiles.filter { it.isVideo }
+                    if (videos.isNotEmpty()) {
+                        val totalMs = videos.sumOf { it.durationMs }
+                        Text(
+                            text = buildString {
+                                append("这一轮 ${videos.size} 段视频")
+                                if (totalMs > 0) append("，共 ${mmssOf(totalMs)}")
+                                append("：整段发只有 Gemini 收；其它模型会先抽帧或先转写成文字")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp),
+                        )
+                    }
                 }
                 // 上下文里已经有图（D248）：一行小字 + 入口。没有就不摆——
                 // 常驻一行"0 张"等于让人以为哪里坏了。
@@ -8708,6 +8760,8 @@ private fun AddSheet(
     onCompress: () -> Unit,
     onPickFiles: () -> Unit,
     onPickImages: () -> Unit,
+    /** 选视频（D535）：`GetMultipleContents("video/*")`，选完量时长。 */
+    onPickVideo: () -> Unit,
     /** 拍一张（D518）：走系统相机，不需要相机权限。 */
     onTakePhoto: () -> Unit,
     /** 录一段（D519）：第一次按会先要麦克风权限。 */
@@ -8727,7 +8781,7 @@ private fun AddSheet(
                 Triple(ActionIcons.Camera, "拍照") { onTakePhoto() },
                 Triple(ActionIcons.Image, "照片") { onPickImages() },
                 Triple(ActionIcons.Paperclip, "上传文件") { onPickFiles() },
-                Triple(ActionIcons.Video, "视频") { onHint("视频待接：现在只收图片") },
+                Triple(ActionIcons.Video, "视频") { onPickVideo() },
                 Triple(ActionIcons.Mic, "录一段") { onRecord() },
             )
             tiles.chunked(3).forEach { row ->
