@@ -10604,3 +10604,89 @@ AlarmManager → ScheduleReceiver.onReceive（goAsync，10 秒前台时间）
   七样齐、`cmp` 一致；词表 6,367,257；快照 4648 条 / `2026-12-10T20:37:13Z`；JNI 104 对账过。
 - **未实测**：用户说这几版都看过、没大问题，遇到再说。所以这一轮**不新增 V 条目**，
   只在 V263 里记下这一轮新增的三个可验点（多选删除、自动标签、两处文案）。
+
+---
+
+## D547 作者注释与示例消息：界面与注入（2026-12-10）
+
+`plan-next` §2.43 排的第一件。core 那边（`annotations.rs`）与 FFI 从 D472 起就完整，
+缺的一直是**助手条目那两个字段 + 一个编辑页 + `TurnRepository` 注入**。这一轮补完。
+
+### 一、三层各做了什么
+
+```text
+Annotations.kt       Kotlin 侧的形状镜像（note / examples）+ 归一化 + 解析
+AssistantRepository  settings(assistant, <id>) 里多一个 "annotations" 字段（一段 JSON 字符串）
+AssistantEditScreen  一张卡：作者注释（内容 / 位置 / 深度 / 频率 / 角色）+ 示例消息（可排序）
+TurnRepository       配了才发（`assistant.annotations.isSet`），没配一个字都不发
+```
+
+### 二、`role` 必须归一，否则整段失败
+
+这是这一轮**唯一一个真 bug**，而且是靠实测发现的，不是看出来的：
+
+```text
+$ cargo run   # 独立小工程，把 annotations.rs 抄过去跑 serde
+BAD-ROLE 整段失败：unknown variant `user`, expected one of `SYSTEM`, `USER`, `ASSISTANT`
+```
+
+core 的 `role` 是枚举（`SCREAMING_SNAKE_CASE`）。写错大小写不是"退回默认"，
+是**整段反序列化失败**——作者注释与示例消息会一起进不去请求，而界面上看起来还配着。
+所以读写两端都过 `normalizeRole`：认不出的退回 `USER`（默认值，也是三者里
+最不容易"改变权重"的一个）。
+
+### 三、深度是一基还是零基
+
+界面上写"从末尾数第几条之前"是**一基**（用户说"第 4 条"），core 的 `depth` 是**零基**。
+转换只在 `AnnotationsCard` 那一处：`digits.toIntOrNull()?.takeIf { it >= 1 }?.minus(1)`。
+写成三基的话用户会数错一条，而那种错只有对着请求体才看得出来。
+
+### 四、`depth` 优先于 `at_top`
+
+ST 的语义（core 的 `anchor()` 照抄）。两个都设了的时候用户以为选的是顶部、
+实际按深度插——所以**设了深度就把那两颗置灰并说一句**，而不是让它们看起来还能点。
+
+### 五、示例消息为什么不进消息表
+
+core 的 `annotations.rs` 头注释里写着这条理由，界面这一层照它：
+进了消息表就会在界面上长成两条真正的对话，而那正是 ST 用户最讨厌的那种错
+（示例消息变成了聊天记录）。它们只在组装请求时插进去。
+
+### 六、世界书那四个位置的提示
+
+`AN_TOP` / `AN_BOTTOM` / `EXAMPLE_TOP` / `EXAMPLE_BOTTOM` 从前写着"本应用还没有
+「作者注释」与「示例消息」"——现在有了，那句就是假的。改成说清**去哪儿配**，
+并且按 core 的 `Position::place` 分开写：
+
+- `AN_*`：跟作者注释走（同一个锚点与深度）；没配作者注释时落到系统提示之后。
+- `EXAMPLE_*`：落示例消息那一块之后；两者只差先后一位，因为示例消息是一整块、不拆。
+
+### 验证
+
+- **本机**：`AnnotationsTest` **16 条全过**（isSet 判据 / 位置文案 / depth 优先 /
+  role 归一 / 空白输入）。Kotlin 全量类型检查过；`cargo fmt --check` 过；六个脚本全过。
+- **形状实测**（这是这一轮最值钱的一条证据）：把 `annotations.rs` 抄进一个独立小工程，
+  用**与 Kotlin 输出逐字一致的 JSON** 跑 serde：
+
+  ```text
+  OK note.is_set=true at_top=true depth=Some(3) every=4 role=User
+  OK examples=2
+  OK anchor=FromEnd          ← 深度优先，与设计一致
+  OK2 depth=None every=0 anchor=Last
+  OK note_set=false all_set=true    ← 只配示例消息也算"配了"
+  ```
+
+  这一条不依赖 CI、不依赖真机，直接证明"界面写出来的 JSON，core 读得懂"。
+  跑在 `/tmp/shape`，不进仓库。
+- CI：`android-check` 48653433064 / `ci` 48653432984（第一版）；
+  `android-check` 48655631970 / `ci` 48655631930（role 归一之后）全绿。
+- APK：**22,728,266** / sha256 前 32 `28e02f0a5aa32105f8d2815a23e67bba`；
+  七样齐、`cmp` 一致；词表 6,367,257；快照 4648 条 / `2026-12-10T21:49:32Z`；JNI 104 对账过。
+- **未实测**：V264 那八条（真机）。按用户口径不新增必验项，遇到再说。
+
+### 明确不做
+
+- **不做会话级覆盖**：core 的 `ConversationSettings` 也有 `chat`，理论上能按会话覆盖。
+  但界面上没有"这个会话的作者注释"入口，做了也只有一半——留给以后真需要时再说。
+- **不做示例消息的"成对校验"**：现在允许连加两条用户消息。core 按顺序插，
+  不校验交替。硬性要求交替的话，用户删中间一条就会撞墙，而那种拦截换不来什么。

@@ -965,3 +965,31 @@ APK **22,702,766** / `bbe98c6d`。**未实测**：V262 那十条。
 1. 作者注释 / 示例消息的界面（core 与 FFI 已完整，缺助手字段 + 编辑页 + 注入，约三百行）；
 2. `/tmp` 与 `/chat` 清理（这一轮又攒了 kotlinc 与 23 个 jar，537 MB）；
 3. 多选删除之外，`SelectionTopBar` 还能加"移动 / 置顶"（抽屉里已有批量，消息这一层没有）。
+
+---
+
+## 2.44 作者注释与示例消息（D547，2026-12-10）
+
+`plan-next` §2.43 排的第一件，做完。core 与 FFI 从 D472 起就完整，缺的是界面这一层。
+
+**三层**：`Annotations.kt`（Kotlin 侧的形状镜像 + 归一化）、
+`AssistantRepository`（`settings(assistant, <id>)` 多一个 `annotations` 字段）、
+`AssistantEditScreen`（一张卡）、`TurnRepository`（配了才发）。
+
+**唯一一个真 bug 是实测发现的**：core 的 `role` 是枚举（`SCREAMING_SNAKE_CASE`），
+写错大小写不是退回默认，是**整段反序列化失败**——两样一起进不去请求，而界面上还配着。
+读写两端都过 `normalizeRole`，认不出的退回 `USER`。
+
+**这一轮补上了一条以前没有的验证手段**：把 core 的 `annotations.rs` 抄进 `/tmp/shape`
+（独立小工程，不进仓库），用与 Kotlin 输出**逐字一致**的 JSON 跑一遍 serde。
+四条全过，包括 `anchor=FromEnd`（深度优先）与 `depth=None → Last`。
+这一条不依赖 CI、不依赖真机，直接证明"界面写出来的东西 core 读得懂"。
+**凡是"两份形状要对上"的地方，都可以用这一招。**
+
+验证：`AnnotationsTest` 16 条全过；`android-check` 48655631970 / `ci` 48655631930 双绿；
+APK **22,728,266** / `28e02f0a`。**未实测**：V264 八条。
+
+**下一步**（`plan-next` §2.43 剩下的）：
+1. `/tmp` 与 `/chat` 清理——这一轮又攒了 kotlinc、23 个 jar 与 `/tmp/shape`，现在约 600 MB；
+2. `SelectionTopBar` 加"移动 / 置顶"（抽屉里已有批量，消息这一层只有删除）；
+3. `remote_images` 与 `builtin_tools` 两个模型字段还没进请求（只做一半会变假开关）。
