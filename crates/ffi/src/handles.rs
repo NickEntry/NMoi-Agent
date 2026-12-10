@@ -76,9 +76,14 @@ pub(crate) fn insert_storage_counted(storage: Storage) -> (u64, bool) {
     // 同一路径已经开着：**不新开一条**，把那个句柄的计数 +1 还回去。
     // 用路径而不是"上一次的句柄"：调用方是各自独立的，谁也不该知道别人开到哪一步。
     let existing = guard.iter_mut().find_map(|(id, entry)| match entry {
-        Entry::Storage(_, refs) if entry_path(entry).as_deref() == Some(path.as_path()) => {
-            *refs += 1;
-            Some(*id)
+        // 先取出路径再比：`entry` 那一刻是可变借用，不能再借一次去问它路径。
+        Entry::Storage(storage, refs) => {
+            if storage.path() == path.as_path() {
+                *refs += 1;
+                Some(*id)
+            } else {
+                None
+            }
         }
         _ => None,
     });
@@ -88,14 +93,6 @@ pub(crate) fn insert_storage_counted(storage: Storage) -> (u64, bool) {
     let id = next_id();
     guard.insert(id, Entry::Storage(Box::new(storage), 1));
     (id, false)
-}
-
-/// 这一格里那条连接的库路径（不是 `Storage` 就 `None`）。
-fn entry_path(entry: &Entry) -> Option<&std::path::Path> {
-    match entry {
-        Entry::Storage(storage, _) => Some(storage.path()),
-        _ => None,
-    }
 }
 
 pub(crate) fn insert_icons(packs: IconPacks) -> u64 {
