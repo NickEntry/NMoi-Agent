@@ -9863,3 +9863,53 @@ CI 每轮只报一处，因为它一遇到语法错误就停——所以一轮�
 - APK：**22,536,654** / sha256 前 32 `a995946a019a53a670820a5d85f614f9`（commit `ca03a48`）；
   包内快照 4624 条 / `2026-12-09T19:50:12Z`；词表 6,367,257 未变；七样齐、`cmp` 一致。
 - **未实测**（V255）：真机上那 7 条，尤其是第 4 条（开→关→开 不顶掉内置册）。
+
+## D537 文本协议那一支接回来了：工具说明进提示词，覆写照吃（2026-12-10）
+
+D536 那一轮查出来、没做的那件事，用户这一轮说「这个也要修的」。
+
+### 断在哪儿（三处，不是一处）
+
+1. **`tooldefs::apply` 只作用于 `request.tools`**（`agent.rs:348`）。文本协议那一支走
+   `TurnPlan::tool_instructions` → `tooldefs::render_text`，从头到尾没套过覆写。
+2. **`tool_instructions` 全仓没有调用点**——D522 那一轮就没接完。`turn.rs:147` 定义着，
+   `session.rs` / `ffi` 里没人调。
+3. **ffi 从来没把"这个模型支不支持工具调用"告诉 core**：`TurnInput` 里没有这一位，
+   `request.text_tools` 在 `turn_run` / `regen` 两条路上恒为 `false`。
+
+所以"模型不支持工具调用时，内置册里改的工具说明不生效"这句话是三层叠出来的：
+说明没进提示词、进了也不吃覆写、而且根本没人决定要走这条路。
+
+### 落点
+
+- **`tooldefs::instructions(specs, overrides)`**：覆写 + `render_text` + `FORMAT_HINT`
+  收成一处。`TurnPlan::tool_instructions` 签名多一个 `overrides`，内部改调它。
+  收成一处是有意的：三条链（`TurnPlan` / `turn_run` / `regen`）各拼一遍的话，
+  覆写会在其中一条上被漏掉——上一轮漏的正是那条。
+- **`TurnInput.supports_tools: Option<bool>`**（wire 名 `supports_tools`）：模型编辑页
+  「工具」那一格的三态原样递进来。**只有明确的 `false` 才换文本协议**；`true` 与 `None`
+  都按老路发 `tools`。不知道就别替用户回答——擅自换协议不报错，只会表现为"模型这次不调工具了"。
+- **`text_protocol_system(...)`**（ffi）：`turn_run` 与 `regen` 共用。false 时把说明拼进
+  system（在预设之后）、并置 `request.text_tools = true`。说明的来源与结构化那一支同一处：
+  `specs_excluding(policy, tools_off)` 过滤，再套覆写。
+- **一个工具都没有时仍然 `text_tools = true`**：那是"这个模型收不了 `tools` 字段"，
+  与"这一轮有没有工具"无关。给不认这个字段的上游发空数组，有的会 400。
+- **收尾那一轮不认正文里的 `<tool …>`**（`agent.rs`）：结构化那一支靠"`tools` 是空的"就拦住了；
+  文本协议下说明还在提示词里，模型照样会写。认了就会执行，"再来一轮把话说完"于是变成
+  "再跑一轮工具"，`max_rounds` 永远到不了头。
+- **Kotlin**：`TurnRepository` 把 `model.tools` 三态递进去，`null` **不发字段**
+  （替用户回答一次他还没回答的问题，比不回答更糟）。
+
+### 验证
+
+- 单测 +3：`tooldefs::instructions_render_the_overridden_text_for_the_text_protocol`、
+  `turn::text_protocol_instructions_take_the_lorebook_override`、
+  `agent::a_wrap_up_round_does_not_run_inline_tool_calls`。core **1096**。
+- CI（commit `7d31e66`）：`verify` **48399821820**（clippy 1.75 / stable / rustfmt /
+  test ubuntu+windows / leak / msrv 全绿）、`android-check`、`ci` **48399821824**。
+- APK：**22,538,258** / sha256 前 32 `82cd27738de36cbf04eec753b435f916`；
+  七样齐、`cmp` 一致、JNI 103 对账通过；包内快照 4624 条 / `2026-12-09T20:37:44Z`。
+- **这一轮红过一次**：新写的测试里 `\\n` 多转义了一层（正文里那不是换行，第一轮就没抽出调用），
+  断言还写反了（收尾轮认不出调用时是**正常收尾**，`finished = true`，要防的是"认出来又跑一轮"）。
+  教训：写"能认出来"的用例，先照抄一条**已经在绿**的写法，别手打转义。
+- **未实测**（V256）：真机上那 6 条。
