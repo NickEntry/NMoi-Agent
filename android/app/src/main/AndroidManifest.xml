@@ -25,6 +25,17 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
+    <!-- 定时任务（D545）：手机重启之后闹钟全丢，要重挂一次。
+         这条是普通权限，装上就有；没有它的话，重启后那几条任务会静默停掉——
+         而用户看到的是"开着，但再也不发了"。 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- 精确定时（D545，Android 12+）。**不申请**：它会让"闹钟与提醒"那一栏
+         变成需要用户手动去系统设置里开的东西，而这一条对定时任务只是"准时与否"。
+         没这个权限时 `setExactAndAllowWhileIdle` 抛异常，代码会退回不精确的那一种
+         （`ScheduleAlarms.resync` 里 runCatching），代价是最多晚几十分钟，
+         而界面上本来就写着"可能晚几十分钟"。 -->
     <!--
       文件权限（D502）：系统 shell 要能看见 /sdcard。
       11+ 走 MANAGE_EXTERNAL_STORAGE（"所有文件访问"），10 及以下是那两个运行时权限。
@@ -76,6 +87,29 @@
             android:name=".ui.Terminal.TerminalService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- 定时任务（D545）：闹钟响了走这里。**不导出**——只有本应用的
+             `PendingIntent` 会发这个 action，外面没有入口。 -->
+        <receiver
+            android:name=".ui.ScheduleReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.nmoi.agent.SCHEDULE_TICK" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 开机重挂（D545）：`AlarmManager` 的闹钟不过重启，不重挂就等于全停了。
+             只收 `BOOT_COMPLETED`，不收听 `QUICKBOOT_POWERON`（那几家厂商的私有广播
+             要靠 `RECEIVE_BOOT_COMPLETED` 之外的东西，收不到就算了——一次开机漏挂
+             会在用户下次打开应用时由 `ensureScheduled` 补上）。 -->
+        <receiver
+            android:name=".ui.ScheduleBootReceiver"
+            android:exported="true"
+            android:directBootAware="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <activity
             android:name=".MainActivity"

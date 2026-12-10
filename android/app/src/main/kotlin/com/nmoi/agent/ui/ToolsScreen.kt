@@ -55,6 +55,8 @@ internal fun ToolsScreen(
     onOpenWorkspace: () -> Unit,
     onOpenVoice: () -> Unit,
     onOpenMcp: () -> Unit = {},
+    /** 定时任务（D545）：这一页只放一个入口，配置在那一页里。 */
+    onOpenSchedule: () -> Unit = {},
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var nativeShell by remember { mutableStateOf(ToolingRepository.nativeShell(context)) }
@@ -312,6 +314,50 @@ internal fun ToolsScreen(
                             crossSession = next
                         },
                     )
+                }
+
+                // 定时任务（D545）：与托管同属"这个应用会自己动"。
+                // 放在这一页而不是应用设置：那一页管的是"怎么生成、怎么显示"。
+                SectionLabel("定时")
+                GroupCard {
+                    val schedules = remember { ScheduleStore.load(context) }
+                    val live = schedules.count { it.enabled }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenSchedule)
+                            .padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (schedules.isEmpty()) {
+                                    "定时任务"
+                                } else {
+                                    "定时任务（$live / ${schedules.size} 条开着）"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = when {
+                                    schedules.isEmpty() -> "到点让模型自己发一句话；还没配"
+                                    live == 0 -> "都关着，不会自己发"
+                                    else -> ScheduleAlarms.nextLabel(context)
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                        Text(
+                            text = "›",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
                 }
 
             }

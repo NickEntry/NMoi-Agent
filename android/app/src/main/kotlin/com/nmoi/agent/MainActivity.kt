@@ -59,6 +59,8 @@ import com.nmoi.agent.ui.ModelRolesScreen
 import com.nmoi.agent.ui.ProxyScreen
 import com.nmoi.agent.ui.PromptEditScreen
 import com.nmoi.agent.ui.PromptsScreen
+import com.nmoi.agent.ui.ScheduleAlarms
+import com.nmoi.agent.ui.ScheduleScreen
 import com.nmoi.agent.ui.SettingsGroup
 import com.nmoi.agent.ui.SettingsIndexScreen
 import com.nmoi.agent.ui.EnvirRepository
@@ -156,6 +158,14 @@ private sealed interface Route {
      * 与工作区那一条同一个道理：一个页面、两个入口，所以只留一个路由。
      */
     data object Mcp : Route
+
+    /**
+     * 定时任务（D545）：入口在「工具与工作区」。
+     *
+     * 放在工具那一组而不是应用设置：它跟托管、工作区是同一类事——
+     * "这个应用会自己动"，而应用设置那一页管的是"怎么生成、怎么显示"。
+     */
+    data object Schedule : Route
 
     /** 一台 MCP 服务器的编辑页（D505）：`id == null` = 新建。 */
     data class McpEdit(val id: String?) : Route
@@ -295,6 +305,13 @@ class MainActivity : ComponentActivity() {
             // 把窗口钉在屏幕的最高刷新率上（D360）：不申请的时候系统只给 60，
             // 于是"同一个列表两个帧率"。设一次，不跟着手势开关。
             PinHighRefreshRate()
+            // 定时任务重挂（D545）：`AlarmManager` 的闹钟会丢（重启、被系统清掉、
+            // 用户强停），进程每次起来都对一遍。**同步做**：它只读一次 prefs 挂一个闹钟，
+            // 几十毫秒，而"晚一点再挂"意味着这段时间里到点的那条不会响。
+            LaunchedEffect(Unit) {
+                runCatching { ScheduleAlarms.ensureScheduled(context) }
+                    .onFailure { NLog.w("Schedule", "重挂失败：${it.message}") }
+            }
             // 首帧的判据（D359）：不是"组合跑完了"，是"这一帧真的画了"。
             LaunchedEffect(Unit) {
                 androidx.compose.runtime.withFrameNanos { }
@@ -996,6 +1013,10 @@ class MainActivity : ComponentActivity() {
                             onBack = { backStack = backStack.dropLast(1) },
                         )
 
+                        Route.Schedule -> ScheduleScreen(
+                            onBack = { backStack = backStack.dropLast(1) },
+                        )
+
                         Route.Tokenizers -> TokenizerProfilesScreen(
                             onBack = { backStack = backStack.dropLast(1) },
                         )
@@ -1061,6 +1082,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenWorkspace = { backStack = backStack + Route.Workspace },
                                 onOpenVoice = { backStack = backStack + Route.Voice },
                                 onOpenMcp = { backStack = backStack + Route.Mcp },
+                                onOpenSchedule = { backStack = backStack + Route.Schedule },
                             )
 
                             // 存储只管"清"（空间都被谁占了）；备份只管"搬"（带走 / 搬回来）。
