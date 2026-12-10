@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""对着本机 litellm 的 `custom:test1/…` 验「改消息」那套提示词（D430）。
+"""对着本机 litellm 的 `local/…` 验「改消息」那套提示词（D430）。
 
 为什么要这个脚本：那一层最需要真模型验的**不是代码，是它会不会照着提示词用**——
 参数里会不会冒出 `part`/`block`，改完之后会不会凭记忆复述，会不会自己去读报告。
@@ -18,8 +18,8 @@ import sys
 import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:8790/v1/chat/completions"
-MODEL = "custom:test1/deepseek-ai/DeepSeek-V4.1-Flash-1017"
+BASE = "http://127.0.0.1:8080/v1/chat/completions"
+MODEL = "local/deepseek-ai/DeepSeek-V4.1-Flash-1017"
 
 # 这一份和随便哪条会话里的形状一样：一轮两条消息（工具那条 + 正文那条）。
 HISTORY = [

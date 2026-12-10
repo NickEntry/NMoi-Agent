@@ -153,7 +153,7 @@
 
 ---
 
-## 5. 怎么验（对着 `custom:test1`，今天剩 125 次）
+## 5. 怎么验（对着 `local`，今天剩 125 次）
 
 真机 + 那个端点，五轮：
 
@@ -173,8 +173,8 @@
 
 ## 6. 已经用 test1 验过的（2026-11-26，脚本 `tools/probe_edit_tool.py`）
 
-端点：本机 litellm `http://127.0.0.1:8790/v1`，模型
-`custom:test1/deepseek-ai/DeepSeek-V4.1-Flash-1017`。脚本直接打 HTTP，不经过 App。
+端点：本机 litellm `http://127.0.0.1:8080/v1`，模型
+`local/deepseek-ai/DeepSeek-V4.1-Flash-1017`。脚本直接打 HTTP，不经过 App。
 
 三个场景，**断言而不是眼看**（每条的判据都写在 `check` 里）：
 

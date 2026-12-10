@@ -34,7 +34,7 @@ pub const COMPRESS_DRAFT: &str = "\
 2. 写错了用 compress_draft_edit 改（只接受唯一匹配）；拿不准先用 compress_draft_read 读回来。
 3. 必须留住：任务目标、做过的决定和理由、改过的文件路径与命令、失败的尝试及原因、还没做完的事。\
 用户明确要求记住的内容照抄，不要改写。
-3.1 **地址和端口是一件事的两半**：`127.0.0.1:8790` 与 `0.0.0.0:8790` 不是同一个东西，\
+3.1 **地址和端口是一件事的两半**：`127.0.0.1:8080` 与 `0.0.0.0:8080` 不是同一个东西，\
 一个只听本机、一个对外。两半一起抄，别只留端口；`localhost`、`::1`、具体网段同理。
 3.2 **话题换了，环境事实不跟着走**：服务在哪个地址、库在哪个路径、端口是多少，\
 这些是「接下来要用的」，不是「刚才聊的」。下一步那件事要真做起来需不需要这个字——需要就留着。
@@ -109,7 +109,7 @@ mod tests {
         assert_eq!(default_body(COMPRESS_DRAFT_ID), Some(COMPRESS_DRAFT));
         assert_eq!(label_of(COMPRESS_DRAFT_ID), Some("压缩脚手架（L0 多步）"));
         // 正文里那几条判据是压缩质量的地基，删一条就等于偷偷改了行为。
-        for marker in ["第一人称", "127.0.0.1:8790", "compress_draft_done"] {
+        for marker in ["第一人称", "127.0.0.1:8080", "compress_draft_done"] {
             assert!(
                 COMPRESS_DRAFT.contains(marker),
                 "默认正文里少了「{marker}」"

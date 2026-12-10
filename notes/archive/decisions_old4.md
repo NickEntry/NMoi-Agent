@@ -589,7 +589,7 @@ storage 108 等）；`cargo fmt --check` 与 `clippy -D warnings` 干净；
    校验三条，都在保存那一下：值必须是合法 JSON 字面量（字符串要带引号）、
    `messages`/`model`/`stream`/`tools` 不许填（核心自己写）、只填值不填名直接拦。
    FFI 契约不变（它收的仍是字符串），Kotlin 这边把行拼成对象再发。
-4. **助手列表的「当前」写的是供应商 id**（`pmvtgpg6c / raccoon/...`，看不出是哪家）：
+4. **助手列表的「当前」写的是供应商 id**（`pmvtgpg6c / relay-c/...`，看不出是哪家）：
    列表页顺带读一次供应商表，写成「供应商名 / 模型 id」，读不到才退回 id。
 5. **思考档位能选到模型不支持的**：`ChatScreen` 的「思考」表现在按当前模型过滤——
    `efforts` 空（没数据）**全列**；`off` 只在「允许关闭」不是 `false` 时出现；
@@ -617,7 +617,7 @@ storage 108 等）；`cargo fmt --check` 与 `clippy -D warnings` 干净；
    `VendorLatest`（同一厂商最新）。
    **后两档是猜的**（`MatchHow.guessed`）：只显示、不写，卡片上给一颗「用这条」，
    用户点了才进 `write`。用户举的三个名字在真快照上跑出来的结果：
-   `raccoon/sn-deepseek-v4-1-flash-1017` → `Stripped` → `deepseek-v4-1-flash-1017`；
+   `relay-c/deepseek-flash-1017` → `Stripped` → `deepseek-v4-1-flash-1017`；
    `deepseek-v41-flash` → `DigitsJoined` → `deepseek-v4-1-flash`；
    `deepseek-flash` → `Exact` → `deepseek-flash`；乱名 → `null`。
    - **id 比别名权威**：真快照里 `deepseek-1017` 与 `deepseek-v4-1-flash-1017` 都挂别名

@@ -52,7 +52,7 @@ internal fun AssistantScreen(
     var list by remember { mutableStateOf<AssistantList?>(null) }
     /**
      * 供应商 id → 名字。列表行里写「当前 · **供应商名** / 模型 id」，
-     * 不写 `p1x9...` 这种内部 id（真机截图里那一行就是 `pmvtgpg6c / raccoon/...`，
+     * 不写 `p1x9...` 这种内部 id（真机截图里那一行就是 `p1x9abcd / relay-c/...`，
      * 用户看不出那是哪一家）。读不到就退回 id，不留空。
      */
     var providerNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }

@@ -29,7 +29,7 @@ internal data class SnapshotEntry(
      */
     val inputModalities: List<String>? = null,
     val outputModalities: List<String>? = null,
-    /** 别名（上游自己给的对应关系）：`raccoon/sn-deepseek-...` 这类写法常在别名里。 */
+    /** 别名（上游自己给的对应关系）：`relay-c/deepseek-...` 这类写法常在别名里。 */
     val aliases: List<String> = emptyList(),
     val inputPerMillion: Double?,
     val outputPerMillion: Double?,
@@ -119,7 +119,7 @@ internal class SnapshotIndex(
     /**
      * 五档匹配，**先严后松**。返回 `null` = 快照里没有（界面要说"没有"，不许猜一个）。
      *
-     * 用户 2026-10-31 的原话给了三个例子：`sn-deepseek-v4-1-flash-1017`、
+     * 用户 2026-10-31 的原话给了三个例子：`deepseek-flash-1017`、
      * `deepseek-v41-flash`、`deepseek-flash`——分别对应"去装饰"、"数字合写"、
      * "家族/厂商最新"三档。设计成阶梯而不是一个模糊分，是为了**能把'这是猜的'说出来**。
      */
@@ -340,7 +340,7 @@ internal object ModelSnapshot {
     /**
      * 同一个名字的几种写法，**从原样到越来越宽**。
      *
-     * 顺序就是匹配的顺序：先按原样查，再逐级去装饰——先去供应商前缀（`raccoon/sn-…` → `sn-…`），
+     * 顺序就是匹配的顺序：先按原样查，再逐级去装饰——先去供应商前缀（`relay-c/sn-…` → `sn-…`），
      * 再去 `sn-` 这种短前缀，最后去尾部的日期/序号（`-1017`、`-20250219`）。
      * 这样"同一个名字"先命中，宽松写法只在必要时才用，不会把 A 的条目安到 B 头上。
      */

@@ -109,7 +109,7 @@ internal fun AssistantEditScreen(
     var modelSheet by remember(assistantId) { mutableStateOf(false) }
     /**
      * 供应商 id → 名字。这一页以前写的是 `供应商 id / 模型 id`，
-     * 真机上那一行是 `pmvtgpg6c / raccoon/...` —— 用户看不出是哪一家（2026-10-31 报的）。
+     * 真机上那一行是 `p1x9abcd / relay-c/...` —— 用户看不出是哪一家（2026-10-31 报的）。
      */
     var providerNames by remember(assistantId) { mutableStateOf<Map<String, String>>(emptyMap()) }
 

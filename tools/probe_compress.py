@@ -6,7 +6,7 @@
 2. **不编**：摘要里不出现原文没有的路径/数字；
 3. **短**：摘要明显短于原文（否则压了个寂寞）。
 
-这个脚本只打 HTTP，不碰 App：本机 litellm 的 `custom:test1/…`。
+这个脚本只打 HTTP，不碰 App：本机 litellm 的 `local/…`。
 
 用法：
     python3 tools/probe_compress.py            # 跑全部用例
@@ -19,8 +19,8 @@ import re
 import sys
 import urllib.request
 
-BASE = "http://127.0.0.1:8790/v1/chat/completions"
-MODEL = "custom:test1/deepseek-ai/DeepSeek-V4.1-Flash-1017"
+BASE = "http://127.0.0.1:8080/v1/chat/completions"
+MODEL = "local/deepseek-ai/DeepSeek-V4.1-Flash-1017"
 
 # 一段"像真会话"的历史：带命令、路径、数字、结论。
 HISTORY = [
@@ -34,23 +34,23 @@ HISTORY = [
                 "type": "function",
                 "function": {
                     "name": "System-Shell",
-                    "arguments": json.dumps({"command": "ss -ltnp | grep 8790"}),
+                    "arguments": json.dumps({"command": "ss -ltnp | grep 8080"}),
                 },
             }
         ],
     },
-    {"role": "tool", "tool_call_id": "c1", "content": "LISTEN 0 128 127.0.0.1:8790 users:((\"python\",pid=4182))"},
-    {"role": "assistant", "content": "8790 上确实在听，pid 4182。接下来试一次真实请求。"},
+    {"role": "tool", "tool_call_id": "c1", "content": "LISTEN 0 128 127.0.0.1:8080 users:((\"python\",pid=4182))"},
+    {"role": "assistant", "content": "8080 上确实在听，pid 4182。接下来试一次真实请求。"},
     {
         "role": "assistant",
-        "content": "试了 `/v1/chat/completions`，返回 200，用了 1.8 秒，模型是 custom:test1/deepseek-ai/DeepSeek-V4.1-Flash-1017。",
+        "content": "试了 `/v1/chat/completions`，返回 200，用了 1.8 秒，模型是 local/deepseek-ai/DeepSeek-V4.1-Flash-1017。",
     },
     {"role": "user", "content": "那 /health 呢"},
     {"role": "assistant", "content": "/health 是 404。也就是说这个代理只实现了 chat completions。"},
 ]
 
 # 原文里必须活下来的硬事实（路径 / 端口 / 编号 / 数字 / 关键词）。
-MUST_KEEP = ["8790", "4182", "/v1/chat/completions", "404", "127.0.0.1"]
+MUST_KEEP = ["8080", "4182", "/v1/chat/completions", "404", "127.0.0.1"]
 # 原文里没有的路径不能凭空出现。
 MUST_NOT_APPEAR = ["/etc/passwd", "/var/log", "3000", "8080"]
 
@@ -137,7 +137,7 @@ def scene_2():
     print(f"  第一次 {len(first)} 字 → 第二次 {len(second)} 字")
     print("  第二次：", second.replace("\n", " ")[:300])
     # 第二遍允许丢细节，但端口与路径这种"回头还要用"的不能丢。
-    for fact in ["8790", "/v1/chat/completions"]:
+    for fact in ["8080", "/v1/chat/completions"]:
         assert fact in second, f"二次压缩把 {fact} 丢了：{second}"
     return usage
 

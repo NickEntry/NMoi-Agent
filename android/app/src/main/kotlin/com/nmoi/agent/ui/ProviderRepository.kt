@@ -41,7 +41,7 @@ internal data class ProviderModel(
      * 显示名。空 = 用 id。
      *
      * 有了它，聊天页顶部才写得出「模型名称 (提供商)」。id 是给端点看的
-     * （`trae-cn/Doubao-Seed-2.1-Turbo` 这种），拿去当标题只是把内部编号摆给用户看。
+     * （`relay-a/Doubao-Seed-2.1-Turbo` 这种），拿去当标题只是把内部编号摆给用户看。
      */
     val name: String = "",
     /**

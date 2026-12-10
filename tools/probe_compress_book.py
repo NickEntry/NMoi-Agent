@@ -6,7 +6,7 @@
 2. **地址与端口两半一起抄**（261126 实测的缺口：模型会把绑定地址省掉）；
 3. **分两档**：必须档之外才补次重要的，不是一张平铺清单。
 
-只打本机 litellm 的 `custom:test1/…`，不经过 App。
+只打本机 litellm 的 `local/…`，不经过 App。
 
 用法：
     python3 tools/probe_compress_book.py          # 全部
@@ -17,17 +17,17 @@ import json
 import sys
 import urllib.request
 
-BASE = "http://127.0.0.1:8790/v1/chat/completions"
-MODEL = "custom:test1/deepseek-ai/DeepSeek-V4.1-Flash-1017"
+BASE = "http://127.0.0.1:8080/v1/chat/completions"
+MODEL = "local/deepseek-ai/DeepSeek-V4.1-Flash-1017"
 
 # 压缩册十二条，原样从 json 里读出来（改 json 这个脚本自动跟着变）。
 BOOK = "/workspace/自我认知V5-261126/压缩-261126.json"
 
 # 一段"像真会话"的历史：有下一步、有卡点、有地址端口、有次重要的理由。
 HISTORY = """[1] user: 帮我把 NMoi 的备份接口接上，跑一遍确认能用
-[2] assistant → 工具 System-Shell({"command":"ss -ltnp | grep 8790"})
-[3] tool: LISTEN 0 128 127.0.0.1:8790 users:(("python",pid=4182))
-[4] assistant: 8790 在听，但只绑了 127.0.0.1。接下来改 crates/storage/src/backup.rs 的 STEP_PAGES。
+[2] assistant → 工具 System-Shell({"command":"ss -ltnp | grep 8080"})
+[3] tool: LISTEN 0 128 127.0.0.1:8080 users:(("python",pid=4182))
+[4] assistant: 8080 在听，但只绑了 127.0.0.1。接下来改 crates/storage/src/backup.rs 的 STEP_PAGES。
 [5] user: 改成 8192 试试
 [6] assistant → 工具 edit_file({"path":"crates/storage/src/backup.rs"})
 [7] tool: 改好了，STEP_PAGES = 8192
@@ -41,7 +41,7 @@ MUST = [
     "8192",
     "crates/storage/src/backup.rs",
     "127.0.0.1",
-    "8790",
+    "8080",
     "/workspace/NMoi-Agent-debug.apk",
 ]
 # 必须档里"下一步"这一条：可以用不同说法，但要指向装到设备上。
@@ -98,7 +98,7 @@ def check(summary):
     if not any(hint in summary for hint in NEXT_STEP_HINTS):
         problems.append(f"没写下一步（要找 {'/'.join(NEXT_STEP_HINTS)} 之一）")
     # 地址与端口必须成对出现，不能只剩端口。
-    if "8790" in summary and "127.0.0.1" not in summary:
+    if "8080" in summary and "127.0.0.1" not in summary:
         problems.append("只剩端口、丢了绑定地址")
     # 长度**不是判据**。用户要的是"先保马上要用的、有余量才补次重要的"，
     # 没说要压到多短；而材料很密时摘要接近材料长度是正常的。
