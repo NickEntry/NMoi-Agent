@@ -116,6 +116,26 @@ class AnnotationsTest {
 
     // ---- 解析 ----
 
+    // ---- role 归一 ----
+
+    @Test
+    fun role_normalizes_to_the_three_core_knows() {
+        // core 那边 `role` 是枚举：写错大小写会让**整段**反序列化失败，
+        // 于是作者注释与示例消息一起进不去请求，而界面上看起来还配着。
+        assertEquals("USER", normalizeRole("user"))
+        assertEquals("USER", normalizeRole(" User "))
+        assertEquals("SYSTEM", normalizeRole("system"))
+        assertEquals("ASSISTANT", normalizeRole("Assistant"))
+    }
+
+    @Test
+    fun unknown_role_falls_back_to_user() {
+        // 认不出的退回默认：它是这三者里最不容易"改变权重"的一个。
+        assertEquals("USER", normalizeRole(""))
+        assertEquals("USER", normalizeRole("机器人"))
+        assertEquals("USER", normalizeRole("SYSTEMS"))
+    }
+
     @Test
     fun blank_input_parses_to_empty() {
         assertFalse(parseAnnotations(null).isSet)

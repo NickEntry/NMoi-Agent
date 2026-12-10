@@ -71,6 +71,10 @@ internal data class AuthorNote(
     /**
      * `role`：伪装成哪个角色。wire 值是 `SYSTEM` / `USER` / `ASSISTANT`
      * （core 的 `InjectionRole` 是 `SCREAMING_SNAKE_CASE`）。
+     *
+     * **大小写必须对**：core 那边 `role` 是枚举，`"user"` 会让**整段**反序列化失败
+     * （`unknown variant \`user\``）——作者注释与示例消息会一起进不去请求，
+     * 而界面上看起来还配着。所以读写两端都过 [normalizeRole]。
      */
     val role: String = "USER",
 ) {
@@ -95,6 +99,20 @@ internal data class AuthorNote(
         .put("depth", depth ?: JSONObject.NULL)
         .put("frequency", JSONObject().put("every", every.coerceAtLeast(0)))
         .put("role", role)
+}
+
+/**
+ * 把任意来源的 `role` 归一成 core 认的那三个。
+ *
+ * 为什么要归一而不是照抄：这一份 JSON 可能是**手改过的导出文件**、或者是更早版本写的。
+ * core 那边是枚举，认不出就整段失败——`unknown variant \`user\`` 会让作者注释与示例消息
+ * 一起进不去请求，而界面上一切正常。**认不出的退回 `USER`**：那是默认值，
+ * 也是这三者里最不容易"改变权重"的一个。
+ */
+internal fun normalizeRole(raw: String): String = when (raw.trim().uppercase()) {
+    "SYSTEM" -> "SYSTEM"
+    "ASSISTANT" -> "ASSISTANT"
+    else -> "USER"
 }
 
 /** 示例消息里的一条（对应 core 的 `ExampleMessage`）。 */
@@ -129,7 +147,7 @@ internal fun parseAnnotations(raw: String?): Annotations {
                 },
                 every = row.optJSONObject("frequency")
                     ?.optInt("every", 0)?.coerceAtLeast(0) ?: 0,
-                role = row.optString("role", "USER").ifBlank { "USER" },
+                role = normalizeRole(row.optString("role", "USER")),
             )
         } ?: AuthorNote()
         val examples = root.optJSONObject("examples")
