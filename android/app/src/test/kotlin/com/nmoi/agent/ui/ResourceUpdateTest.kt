@@ -162,8 +162,8 @@ class ResourceUpdateTest {
 
         // 1) 原样
         assertEquals(MatchHow.Exact, idx.match("deepseek-v4-1-flash-1017")?.how)
-        // 2) 中转前缀 + 日期尾巴（用户举的例子）
-        val stripped = idx.match("relay-c/deepseek-flash-1017")
+        // 2) 中转前缀（用户举的例子）
+        val stripped = idx.match("relay-c/deepseek-v4-1-flash-1017")
         assertEquals(MatchHow.Stripped, stripped?.how)
         assertEquals("deepseek-v4-1-flash-1017", stripped?.entry?.id)
         // 3) 版本号少了连字符

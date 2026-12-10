@@ -746,8 +746,8 @@ mod tests {
     /// 两处都写了才叫真的到了模型面前。
     #[test]
     fn the_scaffold_keeps_the_address_rule() {
-        assert!(SCAFFOLD.contains("127.0.0.1:8790"), "要给出具体的对照串");
-        assert!(SCAFFOLD.contains("0.0.0.0:8790"), "两半都要在");
+        assert!(SCAFFOLD.contains("127.0.0.1:8080"), "要给出具体的对照串");
+        assert!(SCAFFOLD.contains("0.0.0.0:8080"), "两半都要在");
         assert!(SCAFFOLD.contains("两半一起抄"), "要说清怎么抄");
         assert!(
             SCAFFOLD.contains("话题换了"),
