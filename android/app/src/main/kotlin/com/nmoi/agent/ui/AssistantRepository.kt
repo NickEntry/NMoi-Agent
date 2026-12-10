@@ -51,6 +51,16 @@ internal data class AssistantEntry(
      * 空串 = 这一层不加东西（老行为一字不变）。
      */
     val system: String = "",
+    /**
+     * 作者注释与示例消息（D547）。
+     *
+     * 挂在**助手**上而不是全局：它跟着角色与场景走。全局一份的话，换个角色就忘了改，
+     * 而那一段话会一直跟着每个对话（core 的 `annotations.rs` 头注释里写的是同一条理由）。
+     *
+     * 存成一段 JSON 字符串（`settings(assistant, <id>)` 里的 `annotations` 字段），
+     * 形状见 [Annotations]。空 = 没配，`TurnRepository` 那时一个字都不发。
+     */
+    val annotations: Annotations = Annotations(),
 ) {
     val isRunnable: Boolean get() = providerId.isNotBlank() && modelId.isNotBlank()
 }
@@ -257,6 +267,14 @@ internal object AssistantRepository {
         .put("workspace_id", entry.workspaceId.ifBlank { WorkspaceRepository.DEFAULT_ID })
         .put("lorebooks", org.json.JSONArray(entry.lorebooks))
         .put("system", entry.system)
+        // 作者注释与示例消息（D547）：只在真配了的时候写。
+        // 空着也写一份 `{"note":{…},"examples":{…}}` 的话，导出/备份里会多出一堆
+        // "有这一段但其实什么都没配"的文档，而那种东西只能靠人眼分辨。
+        .also { row ->
+            if (entry.annotations.isSet) {
+                row.put("annotations", entry.annotations.toJson())
+            }
+        }
         .also { row ->
             entry.temperature?.let { row.put("temperature", it) }
             entry.maxTokens?.let { row.put("max_tokens", it) }
@@ -411,6 +429,7 @@ internal object AssistantRepository {
                 }
             }.orEmpty(),
             system = safe.optString("system", ""),
+            annotations = parseAnnotations(safe.optString("annotations", "")),
         )
     }
 

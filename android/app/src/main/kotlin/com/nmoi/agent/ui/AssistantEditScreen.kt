@@ -92,6 +92,11 @@ internal fun AssistantEditScreen(
      * 三层里的最后一层（全局 → 这一段），发请求前与全局那段拼起来。空 = 这一层不加东西。
      */
     var systemPrompt by remember(assistantId) { mutableStateOf("") }
+    /**
+     * 作者注释与示例消息（D547）。整份一起存，所以这里是一个对象不是几个散字段：
+     * 它们总是同时进出请求，拆开之后"改了一半崩掉"会留下一个只配了一半的状态。
+     */
+    var annotations by remember(assistantId) { mutableStateOf(Annotations()) }
     var temperature by remember(assistantId) { mutableStateOf("") }
     var maxOutput by remember(assistantId) { mutableStateOf("") }
     /** 读完了没有：没读完不许自动落库，否则空表单会盖掉库里那一份。 */
@@ -178,6 +183,7 @@ internal fun AssistantEditScreen(
         speed = loaded.speed
         books = loaded.lorebooks
         systemPrompt = loaded.system
+        annotations = loaded.annotations
         temperature = numberText(loaded.temperature) ?: ""
         maxOutput = loaded.maxTokens?.toString().orEmpty()
         loadedOnce = true
@@ -194,6 +200,7 @@ internal fun AssistantEditScreen(
         speed = speed,
         lorebooks = books,
         system = systemPrompt,
+        annotations = annotations,
         temperature = temperature.trim().toDoubleOrNull()?.takeIf { it >= 0.0 },
         maxTokens = maxOutput.trim().toIntOrNull()?.takeIf { it > 0 },
         subAgent = SubAgentSpec(
@@ -253,7 +260,8 @@ internal fun AssistantEditScreen(
     }
 
     LaunchedEffect(
-        name, streamOn, workspaceId, thinking, speed, books, systemPrompt, temperature, maxOutput,
+        name, streamOn, workspaceId, thinking, speed, books, systemPrompt, annotations,
+        temperature, maxOutput,
         subEnabled, subId, subDescription, subSession, subProviderId, subModelId, loadedOnce,
     ) {
         val base = entry ?: return@LaunchedEffect
@@ -488,6 +496,16 @@ internal fun AssistantEditScreen(
                         onChange = { systemPrompt = it },
                     )
                 }
+
+                // —— 作者注释与示例消息（D547）——
+                //
+                // 这两样在世界书里有四个位置（`AN_TOP` / `AN_BOTTOM` / `EXAMPLE_TOP` /
+                // `EXAMPLE_BOTTOM`），从前一律落到「系统提示之后」并标一句"本应用还没有"。
+                // core 那边（`annotations.rs`）与 FFI 早就完整，缺的一直是这一块界面。
+                AnnotationsCard(
+                    value = annotations,
+                    onChange = { annotations = it },
+                )
 
                 // —— 采样（D314）——
                 Card {
@@ -1008,4 +1026,240 @@ private fun numberText(value: Double?): String? = when {
     value == null -> null
     value == value.toLong().toDouble() -> value.toLong().toString()
     else -> value.toString()
+}
+
+/**
+ * 作者注释与示例消息（D547）。
+ *
+ * # 为什么两样放在同一张卡里
+ *
+ * 它们在世界书里各占两个位置、注入时总是一起算（core 的 `Annotations` 就是一个结构体）。
+ * 分成两张卡会让"只配了一半"看起来像两件事都做了，而请求里那半截照样不生效。
+ *
+ * # 为什么作者注释没有开关
+ *
+ * 清空内容就是关掉——与 core 同一个判断（`AuthorNote::is_set` 看的是 trim 之后非空）。
+ * 多一个开关就多一个"关着但内容还在"的状态，而那种状态在请求里到底进不进，
+ * 用户只能靠猜。
+ *
+ * # 位置那三颗
+ *
+ * `depth` 优先于 `at_top`（ST 的语义，core 的 `anchor()` 照抄）。两个都设了的时候
+ * 用户以为选的是顶部、实际按深度插——所以**设了深度就把那两颗置灰并说一句**，
+ * 而不是让它们看起来还能点。
+ */
+@Composable
+private fun AnnotationsCard(
+    value: Annotations,
+    onChange: (Annotations) -> Unit,
+) {
+    Card {
+        Text(
+            text = "作者注释",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = "一段跟着角色走的旁白。清空内容就是关掉。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+        )
+        AssistantPromptField(
+            value = value.note.content,
+            onChange = { text -> onChange(value.copy(note = value.note.copy(content = text))) },
+        )
+
+        val note = value.note
+        Label("插在哪儿")
+        Row {
+            Chip(
+                label = "系统提示之后",
+                primary = note.depth == null && note.atTop,
+                enabled = note.depth == null,
+            ) {
+                onChange(value.copy(note = note.copy(atTop = true)))
+            }
+            Spacer(Modifier.width(6.dp))
+            Chip(
+                label = "最后面",
+                primary = note.depth == null && !note.atTop,
+                enabled = note.depth == null,
+            ) {
+                onChange(value.copy(note = note.copy(atTop = false)))
+            }
+        }
+
+        Label("从末尾数第几条之前（留空 = 不按深度插）")
+        Input(
+            value = note.depth?.let { (it + 1).toString() }.orEmpty(),
+            hint = "例如 4",
+            onChange = { text ->
+                val digits = text.filter { it.isDigit() }.take(3)
+                // 界面上一基、core 里零基：用户说"第 4 条之前"，`depth` 是 3。
+                val depth = digits.toIntOrNull()?.takeIf { it >= 1 }?.minus(1)
+                onChange(value.copy(note = note.copy(depth = depth)))
+            },
+        )
+        if (note.depth != null) {
+            Text(
+                text = "设了深度就按深度插，上面那两颗不生效。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+
+        Label("重复")
+        Row {
+            Chip(label = "只插一次", primary = note.every == 0) {
+                onChange(value.copy(note = note.copy(every = 0)))
+            }
+            Spacer(Modifier.width(6.dp))
+            for (count in listOf(2, 4, 8)) {
+                Chip(label = "每 $count 条", primary = note.every == count) {
+                    onChange(value.copy(note = note.copy(every = count)))
+                }
+                Spacer(Modifier.width(6.dp))
+            }
+        }
+
+        Label("伪装成")
+        Row {
+            for ((wire, label) in listOf("SYSTEM" to "系统", "USER" to "用户", "ASSISTANT" to "助手")) {
+                Chip(label = label, primary = note.role == wire) {
+                    onChange(value.copy(note = note.copy(role = wire)))
+                }
+                Spacer(Modifier.width(6.dp))
+            }
+        }
+        Text(
+            text = "「用户」是最常见的：大多数作者注释是\"以用户口吻塞进去的一段设定\"。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+
+        // —— 示例消息 ——
+        Label("示例消息")
+        Text(
+            text = "一串「用户 → 助手」的示范对话。**不会进聊天记录**，只在组装请求时插进去。" +
+                "顺序就是这里从上到下的顺序。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 6.dp),
+        )
+        value.examples.forEachIndexed { index, line ->
+            ExampleRow(
+                index = index,
+                line = line,
+                canUp = index > 0,
+                canDown = index < value.examples.size - 1,
+                onText = { text ->
+                    onChange(
+                        value.copy(
+                            examples = value.examples.mapIndexed { at, row ->
+                                if (at == index) row.copy(text = text) else row
+                            },
+                        ),
+                    )
+                },
+                onFlip = {
+                    onChange(
+                        value.copy(
+                            examples = value.examples.mapIndexed { at, row ->
+                                if (at == index) row.copy(fromUser = !row.fromUser) else row
+                            },
+                        ),
+                    )
+                },
+                onUp = {
+                    onChange(value.copy(examples = value.examples.swapped(index, index - 1)))
+                },
+                onDown = {
+                    onChange(value.copy(examples = value.examples.swapped(index, index + 1)))
+                },
+                onRemove = {
+                    onChange(
+                        value.copy(
+                            examples = value.examples.filterIndexed { at, _ -> at != index },
+                        ),
+                    )
+                },
+            )
+        }
+        Row(modifier = Modifier.padding(top = 6.dp)) {
+            Chip(label = "＋ 加一条", primary = false) {
+                // 新的一条默认是「用户」：一对对话从用户开口开始，比从助手开口自然。
+                onChange(value.copy(examples = value.examples + ExampleLine(fromUser = true)))
+            }
+        }
+    }
+}
+
+/** 交换两条示例消息。越界的索引原样返回——调用点已经按 `canUp` / `canDown` 挡过。 */
+private fun List<ExampleLine>.swapped(from: Int, to: Int): List<ExampleLine> {
+    if (from !in indices || to !in indices) return this
+    val out = toMutableList()
+    val hold = out[from]
+    out[from] = out[to]
+    out[to] = hold
+    return out
+}
+
+/**
+ * 一条示例消息。
+ *
+ * 左右两个动作（↑ ↓）与一个删除：这三样是"排顺序"的全部操作。
+ * 那个「用户 / 助手」的胶囊点一下翻面——它比下拉省一次点击，而这条只有两种取值。
+ */
+@Composable
+private fun ExampleRow(
+    index: Int,
+    line: ExampleLine,
+    canUp: Boolean,
+    canDown: Boolean,
+    onText: (String) -> Unit,
+    onFlip: () -> Unit,
+    onUp: () -> Unit,
+    onDown: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    Column(modifier = Modifier.padding(bottom = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "${index + 1}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.width(18.dp),
+            )
+            Chip(label = line.sideLabel, primary = line.fromUser, onClick = onFlip)
+            Spacer(Modifier.weight(1f))
+            IconActionButton(
+                image = ActionIcons.ChevronUp,
+                description = "往上一条",
+                compact = true,
+                enabled = canUp,
+                onClick = onUp,
+            )
+            IconActionButton(
+                image = ActionIcons.ChevronDown,
+                description = "往下一条",
+                compact = true,
+                enabled = canDown,
+                onClick = onDown,
+            )
+            IconActionButton(
+                image = ActionIcons.Close,
+                description = "删掉这一条",
+                compact = true,
+                onClick = onRemove,
+            )
+        }
+        Input(
+            value = line.text,
+            hint = if (line.fromUser) "用户会说的话" else "助手会怎么答",
+            onChange = onText,
+        )
+    }
 }

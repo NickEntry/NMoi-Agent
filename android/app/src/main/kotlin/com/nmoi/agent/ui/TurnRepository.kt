@@ -611,6 +611,17 @@ internal object TurnRepository {
                         row.put("lorebook", filtered.toString())
                     }
                 }
+                // 作者注释与示例消息（D547）：整段 JSON 递进去，core 那边决定插在哪儿。
+                //
+                // 为什么是整段而不是拆成几个字段：core 的 `Annotations` 是一个结构体，
+                // 拆开发等于把"这两样总是一起算"这件事在协议层抹掉，而调用点会有一半
+                // 传默认值。没配就一个字都不发——core 那边 `None` 与"空内容"是同一个意思，
+                // 但少发一次解析、也少一个能填错的字段。
+                .also { row ->
+                    if (assistant.annotations.isSet) {
+                        row.put("annotations", assistant.annotations.toJson())
+                    }
+                }
                 // 索引摘要（D322）：降级过的块要写一行索引，走「摘要」这个角色指定的模型。
                 // 没指定就不发这一块——那时标记只是一行标记，原文照样在 /archive 里（D317）。
                 .also { row -> summaryJson(context, databasePath)?.let { row.put("summary", it) } }

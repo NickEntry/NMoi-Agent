@@ -1444,12 +1444,23 @@ private fun EntrySheet(
 
             SheetLabel("位置")
             ChipRows(LorebookStore.POSITIONS, position) { position = it }
-            // 这一句是"不假装对上了"（D459）：这四种位置本应用还没有真实落点，
-            // 它们会插在系统提示之后。不写的话用户会以为自己选错了。
+            // 这四种位置（D459 起叫"没有落点"）现在**有落点了**（D547）：
+            // 作者注释与示例消息在助手编辑页里配，`AN_TOP` / `AN_BOTTOM` /
+            // `EXAMPLE_TOP` / `EXAMPLE_BOTTOM` 按它插。所以这一句改成说清"去哪儿配"——
+            // 而不是继续写"本应用还没有"，那是假的。
             if (position.uppercase() in LorebookStore.POSITIONS_WITHOUT_PLACE) {
+                // 这四位的落点是**跟着作者注释 / 示例消息走**（core 的 `Position::place`）：
+                // `AN_*` 用作者注释的锚点与深度，`EXAMPLE_*` 落系统提示之后（示例消息是一整块）。
+                // 所以提示要分开写，不能一律说"按这个位置插"。
                 Hint(
-                    "本应用还没有「作者注释」与「示例消息」，这一条会插在系统提示之后。" +
-                        "位置的原值会原样保留，导出时带得回去。",
+                    if (position.uppercase().startsWith("AN_")) {
+                        "这一条跟「作者注释」走：内容在助手编辑页的「作者注释」里配，" +
+                            "这一条落在同一个位置（含深度）。没配作者注释时落到系统提示之后。"
+                    } else {
+                        "这一条落在「示例消息」那一块之后（示例消息在助手编辑页里配）。" +
+                            "`EXAMPLE_TOP` 与 `EXAMPLE_BOTTOM` 的差别只在先后一位——" +
+                            "示例消息本身是一整块，不拆。"
+                    },
                 )
             }
             if (position.uppercase() == "OUTLET") {

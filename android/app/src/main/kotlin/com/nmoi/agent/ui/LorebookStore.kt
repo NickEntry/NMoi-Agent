@@ -66,6 +66,12 @@ internal object LorebookStore {
      *
      * 不标的话，用户选了"作者注释顶"却发现内容在别处——而他会以为是自己选错了。
      */
+    /**
+     * 这四种位置**要另一样东西配合**（D459 起叫"没有落点"，D547 之后有了）。
+     *
+     * 名字没改：改它要动 `LorebookScreen` 与单测两处，而"哪一种位置需要别的概念配合"
+     * 这件事本身没变——变的是那两样东西现在真的存在了（助手编辑页里能配）。
+     */
     val POSITIONS_WITHOUT_PLACE = setOf("AN_TOP", "AN_BOTTOM", "EXAMPLE_TOP", "EXAMPLE_BOTTOM")
 
     /** 哪些位置需要「深度」那一个输入框。 */
