@@ -138,10 +138,8 @@ class WatchTest {
             todoTouched = true, queued = 0,
         )
         assertTrue("该暂停：$decision", decision is Watch.Decision.Pause)
-        assertTrue(
-            decision.why,
-            (decision as Watch.Decision.Pause).why.contains("轮数"),
-        )
+        val paused = decision as Watch.Decision.Pause
+        assertTrue(paused.why, paused.why.contains("轮数"))
     }
 
     /** 队列里有用户消息：先发那些，托管等下一轮再判。 */
@@ -158,8 +156,9 @@ class WatchTest {
             outcome(), task(fired = 8, maxFires = 8), pending = 3, todoTouched = true, queued = 0,
         )
         assertTrue("该暂停：$decision", decision is Watch.Decision.Pause)
-        assertTrue(decision.why, (decision as Watch.Decision.Pause).why.contains("触发次数"))
-        assertEquals(Watch.PausedKind.Budget, decision.kind)
+        val paused = decision as Watch.Decision.Pause
+        assertTrue(paused.why, paused.why.contains("触发次数"))
+        assertEquals(Watch.PausedKind.Budget, paused.kind)
     }
 
     /** 无限托管不看清单，但**看 token 预算**（用户 2026-12-10 要求）。 */
@@ -176,8 +175,9 @@ class WatchTest {
             pending = 0, todoTouched = false, queued = 0,
         )
         assertTrue("该暂停：$spent", spent is Watch.Decision.Pause)
-        assertTrue(spent.why, (spent as Watch.Decision.Pause).why.contains("token"))
-        assertEquals(Watch.PausedKind.Budget, (spent as Watch.Decision.Pause).kind)
+        val paused = spent as Watch.Decision.Pause
+        assertTrue(paused.why, paused.why.contains("token"))
+        assertEquals(Watch.PausedKind.Budget, paused.kind)
     }
 
     /** 没开托管：什么都不做，也不该报"暂停"。 */
