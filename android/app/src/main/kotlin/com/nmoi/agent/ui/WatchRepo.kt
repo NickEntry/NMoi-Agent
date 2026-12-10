@@ -144,7 +144,14 @@ internal object WatchRepo {
         return if (save(databasePath, sessionId, next)) next else current
     }
 
-    /** 触发了一次之后把这一轮烧掉的 token 累加进去（D542）。 */
+    /**
+     * 触发了一次之后把这一轮烧掉的 token 累加进去（D542），返回记账之后的会话。
+     *
+     * 从前这里有两个函数：`spend`（返回会话）与 `addTokens`（返回布尔），函数体一模一样。
+     * `addTokens` 是 D542 那次"它从来没被调用过"的那个函数——当时补上了调用点，
+     * 后来 `spend` 又照着写了一遍，于是 `addTokens` 第二次变成零引用（D544）。
+     * 只留一个：判据要用记账后的会话往下走，所以留返回 `Watch.Session` 的这个。
+     */
     suspend fun spend(
         databasePath: String,
         sessionId: String,
@@ -163,17 +170,6 @@ internal object WatchRepo {
             databasePath,
             sessionId,
             current.copy(fired = current.fired + 1, lastReason = reason, pausedWhy = ""),
-        )
-    }
-
-    /** 累加这一轮烧掉的 token（无限托管的预算靠它）。 */
-    suspend fun addTokens(databasePath: String, sessionId: String, tokens: Long): Boolean {
-        if (tokens <= 0) return false
-        val current = load(databasePath, sessionId) ?: return false
-        return save(
-            databasePath,
-            sessionId,
-            current.copy(tokensUsed = current.tokensUsed + tokens),
         )
     }
 
