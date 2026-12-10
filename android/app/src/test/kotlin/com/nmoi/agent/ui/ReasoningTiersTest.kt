@@ -62,7 +62,7 @@ class ReasoningTiersTest {
             assertEquals(kind.label, ReasoningTiers.label(kind.key))
             assertNull(
                 "示例本身得是合法的：${kind.key}",
-                ReasoningTiers.problem(kind.example(kind.key)),
+                ReasoningTiers.problem(kind.example),
             )
         }
         // 认不出的键原样回显，不崩

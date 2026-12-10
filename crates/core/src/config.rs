@@ -707,8 +707,11 @@ mod tests {
 
         // 换一个**有档位**的 profile：上面那个只有开关，选具体档位会被 `emission` 裁掉，
         // 裁掉之后 `tier_for` 根本轮不到——那样测的是裁剪，不是这一格。
+        // 这个 profile 要**真的支持 none 这一档**：`supported_efforts` 里没有它时，
+        // `emission` 会判成"这一档不支持"而整个裁掉——那是对的，只是测不到 `tier_for`。
         let mut leveled = profile();
         leveled.supports_toggle = false;
+        leveled.supported_efforts.push(ThinkingEffort::None);
         overrides.thinking_effort.set_by_user(
             ThinkingChoice::Level(ThinkingEffort::None),
             &ThinkingChoice::Auto,
