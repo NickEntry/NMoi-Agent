@@ -19,7 +19,7 @@
 use serde_json::{json, Value};
 
 use crate::policy::Capability;
-use crate::todo::{TodoList, TodoState};
+use crate::todo::TodoState;
 use crate::tools::{Tool, ToolContext, ToolOutcome};
 
 /// 一条待办最多多长。太长的清单在提醒消息里会把上下文吃掉一大块，
@@ -134,7 +134,7 @@ impl Tool for TodoTool {
                         out.push(' ');
                         out.push_str(&item.text);
                         if let Some(note) = &item.note {
-                            out.push_str("（");
+                            out.push('（');
                             out.push_str(note);
                             out.push('）');
                         }
@@ -280,6 +280,7 @@ mod tests {
     use std::sync::Mutex;
 
     use crate::policy::AssistantPolicy;
+    use crate::todo::TodoList;
 
     fn run(list: &Mutex<TodoList>, touched: &AtomicBool, args: Value) -> (String, bool) {
         let policy = AssistantPolicy::locked_down();
