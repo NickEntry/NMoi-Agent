@@ -2172,6 +2172,10 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
             todo_touched: Some(&todo_touched),
             watch: Some(&watch_stop),
             watch_running,
+            // 重试 / 续话这条路**不发新用户消息**（走 `up_to` 前缀重发），
+            // 所以没有"程序替用户说"这回事——即使它是托管触发的重试也一样，
+            // 那一条用户消息在更早那一轮就落过了，来源不该被改写。
+            programmatic_user: false,
             retry: retry.as_ref(),
             allow_new_version,
             suppress_compression: false,
