@@ -91,7 +91,7 @@ class WatchTest {
             todoTouched = true,
             queued = 0,
         )
-        assertTrue(decision, decision is Watch.Decision.Stop)
+        assertTrue("该停掉：$decision", decision is Watch.Decision.Stop)
     }
 
     /**
@@ -116,7 +116,7 @@ class WatchTest {
                 outcome(finished = false), task(), pending = 3, todoTouched = true, queued = 0,
             ),
         )) {
-            assertTrue(name, result is Watch.Decision.Pause)
+            assertTrue("$name 该暂停：$result", result is Watch.Decision.Pause)
             assertEquals(
                 name,
                 Watch.PausedKind.Blocked,
@@ -137,10 +137,10 @@ class WatchTest {
             outcome(finished = false, exhausted = true), task(), pending = 3,
             todoTouched = true, queued = 0,
         )
-        assertTrue(decision, decision is Watch.Decision.Pause)
+        assertTrue("该暂停：$decision", decision is Watch.Decision.Pause)
         assertTrue(
-            (decision as Watch.Decision.Pause).why.contains("轮数"),
             decision.why,
+            (decision as Watch.Decision.Pause).why.contains("轮数"),
         )
     }
 
@@ -157,8 +157,8 @@ class WatchTest {
         val decision = Watch.decide(
             outcome(), task(fired = 8, maxFires = 8), pending = 3, todoTouched = true, queued = 0,
         )
-        assertTrue(decision, decision is Watch.Decision.Pause)
-        assertTrue((decision as Watch.Decision.Pause).why.contains("触发次数"), decision.why)
+        assertTrue("该暂停：$decision", decision is Watch.Decision.Pause)
+        assertTrue(decision.why, (decision as Watch.Decision.Pause).why.contains("触发次数"))
         assertEquals(Watch.PausedKind.Budget, decision.kind)
     }
 
@@ -175,8 +175,8 @@ class WatchTest {
             outcome(), forever(tokenBudget = 1_000, tokensUsed = 1_000),
             pending = 0, todoTouched = false, queued = 0,
         )
-        assertTrue(spent, spent is Watch.Decision.Pause)
-        assertTrue((spent as Watch.Decision.Pause).why.contains("token"), spent.why)
+        assertTrue("该暂停：$spent", spent is Watch.Decision.Pause)
+        assertTrue(spent.why, (spent as Watch.Decision.Pause).why.contains("token"))
         assertEquals(Watch.PausedKind.Budget, (spent as Watch.Decision.Pause).kind)
     }
 
@@ -195,7 +195,7 @@ class WatchTest {
     @Test
     fun `暂停类别决定界面给哪几个按钮`() {
         val done = Watch.decide(outcome(), task(), pending = 0, todoTouched = true, queued = 0)
-        assertTrue(done, done is Watch.Decision.Stop)
+        assertTrue("该停：$done", done is Watch.Decision.Stop)
 
         val blocked = Watch.decide(null, task(), pending = 3, todoTouched = true, queued = 0)
         assertEquals(Watch.PausedKind.Blocked, (blocked as Watch.Decision.Pause).kind)
@@ -216,14 +216,14 @@ class WatchTest {
     fun `两个会话的托管互不影响`() {
         val a = Watch.decide(outcome(), task(), pending = 2, todoTouched = true, queued = 0)
         val b = Watch.decide(outcome(), task(), pending = 0, todoTouched = true, queued = 0)
-        assertTrue(a, a is Watch.Decision.Fire)
-        assertTrue(b, b is Watch.Decision.Stop)
+        assertTrue("A 该继续：$a", a is Watch.Decision.Fire)
+        assertTrue("B 该停：$b", b is Watch.Decision.Stop)
 
         // A 那一轮失败了，B 不该受影响
         val aFailed = Watch.decide(null, task(), pending = 2, todoTouched = false, queued = 0)
         assertEquals(Watch.PausedKind.Blocked, (aFailed as Watch.Decision.Pause).kind)
         val bAgain = Watch.decide(outcome(), task(), pending = 1, todoTouched = true, queued = 0)
-        assertTrue(bAgain, bAgain is Watch.Decision.Fire)
+        assertTrue("B 该继续：$bAgain", bAgain is Watch.Decision.Fire)
     }
 
     /**
@@ -235,7 +235,7 @@ class WatchTest {
     @Test
     fun `队列非空时托管让位`() {
         val decision = Watch.decide(outcome(), task(), pending = 3, todoTouched = true, queued = 1)
-        assertTrue(decision, decision is Watch.Decision.Skip)
+        assertTrue("该让位：$decision", decision is Watch.Decision.Skip)
     }
 
     /** `paused` 只看那一句在不在：空串 = 还在跑。 */
@@ -257,7 +257,7 @@ class WatchTest {
             outcome(), forever(tokenBudget = 0, tokensUsed = 9_999_999),
             pending = 0, todoTouched = false, queued = 0,
         )
-        assertTrue(decision, decision is Watch.Decision.Fire)
+        assertTrue("该继续：$decision", decision is Watch.Decision.Fire)
     }
 
     @Test
