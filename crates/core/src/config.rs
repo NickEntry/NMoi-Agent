@@ -665,16 +665,22 @@ mod tests {
         assert_eq!(body["reasoning_effort"], json!("none"));
         assert_eq!(body["thinking"]["type"], json!("disabled"));
 
-        // 没配覆盖的档：一个字都不多
-        overrides.thinking_effort.set_by_user(
-            ThinkingChoice::Level(ThinkingEffort::High),
-            &ThinkingChoice::Auto,
-        );
+        // 没配覆盖的档：一个字都不多。
+        //
+        // 这里换成 `Auto` 而不是某个具体档位：`profile()` 是 `supports_toggle = true`
+        // （只有开关、没有档位的那一类），选具体档位会被 `emission` 裁成"不发"——
+        // 那样测的就不是"这一档没有覆盖"，而是"这一档被裁了"，两件事。
+        overrides
+            .thinking_effort
+            .set_by_user(ThinkingChoice::Auto, &ThinkingChoice::Off);
         let (_, setting, _) = overrides.effective(&model);
         let mut body = json!({"model": "m"});
         setting.apply(&mut body);
-        assert_eq!(body["reasoning_effort"], json!("high"));
         assert!(body.get("thinking").is_none(), "别的档不该被带上：{body}");
+        assert!(
+            body.get("reasoning_effort").is_none(),
+            "`auto` 是一个字段都不注：{body}"
+        );
     }
 
     /// `off` 与 `none` 是两个格子（D540）：用户在界面上点的是两件不同的事。
@@ -699,11 +705,15 @@ mod tests {
         setting.apply(&mut body);
         assert_eq!(body["a"], json!(1), "点「关闭」时该用 off 那一格");
 
+        // 换一个**有档位**的 profile：上面那个只有开关，选具体档位会被 `emission` 裁掉，
+        // 裁掉之后 `tier_for` 根本轮不到——那样测的是裁剪，不是这一格。
+        let mut leveled = profile();
+        leveled.supports_toggle = false;
         overrides.thinking_effort.set_by_user(
             ThinkingChoice::Level(ThinkingEffort::None),
             &ThinkingChoice::Auto,
         );
-        let (_, setting, _) = overrides.effective(&model);
+        let (_, setting, _) = overrides.effective(&leveled);
         let mut body = json!({});
         setting.apply(&mut body);
         assert_eq!(body["a"], json!(2), "选「none 这一档」时该用 none 那一格");

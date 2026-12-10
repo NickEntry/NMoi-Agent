@@ -1403,8 +1403,6 @@ private fun SearchRow(value: String, onChange: (String) -> Unit, placeholder: St
     }
 }
 
-/** 一行输入。自绘：系统 `TextField` 的内边距与圆角跟这套页面里其它控件对不上。 */
-@Composable
 /**
  * 每一档思考强度的 JSON（D540）。
  *
@@ -1420,23 +1418,22 @@ private fun ReasoningTiersBlock(
     onChange: (String, String) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        for (key in ReasoningTiers.ALL) {
-            val body = tiers[key].orEmpty()
-            val bad = body.isNotBlank() && ReasoningTiers.problem(body) != null
+        for (kind in ReasoningTiers.ALL) {
+            val body = tiers[kind.key].orEmpty()
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = ReasoningTiers.label(key),
+                    text = kind.label,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.width(88.dp),
                 )
                 ProviderField(
                     value = body,
-                    onChange = { onChange(key, it) },
-                    placeholder = ReasoningTiers.example(key),
+                    onChange = { onChange(kind.key, it) },
+                    placeholder = kind.example,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -1448,11 +1445,12 @@ private fun ReasoningTiersBlock(
                     modifier = Modifier.padding(start = 96.dp, top = 2.dp, bottom = 2.dp),
                 )
             }
-            if (bad) Spacer(Modifier.height(2.dp))
         }
     }
 }
 
+/** 一行输入。自绘：系统 `TextField` 的内边距与圆角跟这套页面里其它控件对不上。 */
+@Composable
 private fun ProviderField(
     value: String,
     onChange: (String) -> Unit,
