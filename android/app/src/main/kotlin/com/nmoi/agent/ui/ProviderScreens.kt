@@ -1405,6 +1405,54 @@ private fun SearchRow(value: String, onChange: (String) -> Unit, placeholder: St
 
 /** 一行输入。自绘：系统 `TextField` 的内边距与圆角跟这套页面里其它控件对不上。 */
 @Composable
+/**
+ * 每一档思考强度的 JSON（D540）。
+ *
+ * 只画**真的会用到的那几档**：`off` / `auto` 两条，加上用户在「支持的级别」里勾了的那些。
+ * 全档位摆出来会让这一块变成二十行——而其中大半这一家模型根本不接受。
+ *
+ * 每格当场校验：不是 JSON 对象就把边描红并说一句。**不拦保存**（用户可能正在写），
+ * 但发请求前 core 还会再校验一次——那一道才是真闸，这里只是让他早点知道。
+ */
+@Composable
+private fun ReasoningTiers(
+    tiers: Map<String, String>,
+    onChange: (String, String) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        for (key in ReasoningTiers.Keys.ALL) {
+            val body = tiers[key].orEmpty()
+            val bad = body.isNotBlank() && ReasoningTiers.problem(body) != null
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = ReasoningTiers.Keys.label(key),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.width(88.dp),
+                )
+                ProviderField(
+                    value = body,
+                    onChange = { onChange(key, it) },
+                    placeholder = ReasoningTiers.Keys.example(key),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            ReasoningTiers.problem(body)?.let { reason ->
+                Text(
+                    text = reason,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(start = 96.dp, top = 2.dp, bottom = 2.dp),
+                )
+            }
+            if (bad) Spacer(Modifier.height(2.dp))
+        }
+    }
+}
+
 private fun ProviderField(
     value: String,
     onChange: (String) -> Unit,
@@ -2091,6 +2139,9 @@ private fun ModelEditPage(
     var cacheWrite by remember { mutableStateOf(base.cacheWritePrice?.toString().orEmpty()) }
     var currency by remember { mutableStateOf(base.currency) }
     var dialect by remember { mutableStateOf(base.reasoningDialect) }
+    // 每一档的整段 JSON（D540）：只在方言选成「自定义 JSON」时露出来。
+    // 存的是原文——用户正在敲的时候那半截 JSON 还不是 JSON。
+    var tiers by remember { mutableStateOf(base.thinkingTiers) }
     var efforts by remember { mutableStateOf(base.efforts) }
     var allowDisable by remember { mutableStateOf(base.allowDisable) }
     var defaultEffort by remember { mutableStateOf(base.defaultEffort) }
@@ -2124,6 +2175,7 @@ private fun ModelEditPage(
         cacheWritePrice = cacheWrite.trim().toDoubleOrNull(),
         currency = currency.trim().uppercase(),
         reasoningDialect = dialect,
+        thinkingTiers = tiers.filterValues { it.isNotBlank() },
         efforts = Efforts.normalize(efforts),
         allowDisable = allowDisable,
         defaultEffort = defaultEffort,
@@ -2160,6 +2212,7 @@ private fun ModelEditPage(
             ModelField.CACHE_WRITE_PRICE -> cacheWrite = base.cacheWritePrice?.toString().orEmpty()
             ModelField.CURRENCY -> currency = base.currency
             ModelField.REASONING_DIALECT -> dialect = base.reasoningDialect
+            ModelField.THINKING_TIERS -> tiers = base.thinkingTiers
             ModelField.EFFORTS -> efforts = base.efforts
             ModelField.ALLOW_DISABLE -> allowDisable = base.allowDisable
             ModelField.DEFAULT_EFFORT -> defaultEffort = base.defaultEffort
@@ -2210,6 +2263,14 @@ private fun ModelEditPage(
             badPrice -> {
                 tab = 0
                 error = "定价要填 0 或更大的数字（每 100 万 token）"
+            }
+
+            // 按档位的 JSON（D540）：写歪了**在这里拦**，别等发请求时由 core 报回来——
+            // 那时候用户已经在聊天页了，而这一页才是他改的地方。
+            tiers.entries.firstOrNull { ReasoningTiers.problem(it.value) != null } != null -> {
+                val bad = tiers.entries.first { ReasoningTiers.problem(it.value) != null }
+                tab = 1
+                error = "「${ReasoningTiers.label(bad.key)}」那一格：${ReasoningTiers.problem(bad.value)}"
             }
 
             defaultEffort.isNotEmpty() && defaultEffort !in Efforts.normalize(efforts) -> {
@@ -2490,10 +2551,49 @@ private fun ModelEditPage(
                                 onSelect = { dialect = it },
                             )
                             Hint(
-                                "思考这一档**注到哪个字段上**。留「自动」就按供应商类型选——" +
-                                    "选错了不会报错，只会得到一段读不懂的话。要写自定义 JSON，" +
-                                    "去「高级 → 自定义 Body」，别指望这里。",
+                                if (dialect == ReasoningDialects.CUSTOM) {
+                                    "选成「自定义 JSON」之后，**每一档**的字段由下面那一块决定——" +
+                                        "常规字段一个都不注，用户写什么就发什么。"
+                                } else {
+                                    "思考这一档**注到哪个字段上**。留「自动」就按供应商类型选——" +
+                                        "选错了不会报错，只会得到一段读不懂的话。" +
+                                        "要按档位写整段 JSON，把这一格选成「自定义 JSON」。"
+                                },
                             )
+                        }
+
+                        // 按档位写 JSON（D540）：只有方言选成「自定义 JSON」时才出现。
+                        //
+                        // 为什么绑在方言上而不是另开一页：这两件事说的是同一个问题
+                        // ——"思考字段长什么样"。分成两页之后，用户会以为它们是两个独立的开关。
+                        if (dialect == ReasoningDialects.CUSTOM) {
+                            GroupCard(modifier = Modifier.padding(top = 12.dp)) {
+                                ModelFieldHead(
+                                    "每一档的 JSON",
+                                    source(ModelField.THINKING_TIERS),
+                                    dirty(ModelField.THINKING_TIERS),
+                                    top = true,
+                                ) { reset(ModelField.THINKING_TIERS) }
+                                Hint(
+                                    "这一格决定发什么。键是档位（off / auto / none / low / high …），" +
+                                        "值是一段 JSON，**原样并进请求体**。留空的档位什么都不发。",
+                                )
+                                ReasoningTiers(
+                                    tiers = tiers,
+                                    onChange = { key, body ->
+                                        tiers = if (body.isBlank()) {
+                                            tiers - key
+                                        } else {
+                                            tiers + (key to body)
+                                        }
+                                    },
+                                )
+                                Hint(
+                                    "例：DeepSeek 关思考要 `{"thinking":{"type":"disabled"}}`，" +
+                                        "填在 off 那一格；开思考只要 `{"reasoning_effort":"high"}`。" +
+                                        "格式不对时这一页会当场拦下来，不会发出去再报错。",
+                                )
+                            }
                         }
 
                         GroupCard(modifier = Modifier.padding(top = 12.dp)) {

@@ -255,6 +255,20 @@ pub struct ThinkingSetting {
     pub budget_tokens: Option<u32>,
     /// `field = Custom` 时使用，直接合并进 body。
     pub custom: Option<Value>,
+    /// 这一档的**整段 JSON 覆盖**（D540）。
+    ///
+    /// 与 `custom` 的区别是"谁来写、写到哪儿"：
+    ///
+    /// - `custom`：字段族选成 `Custom` 之后，整个思考字段由这一份决定；
+    /// - `tiers`：字段族照旧（`open_ai_effort` 这些），但**这一档**在常规字段之上
+    ///   再叠一份 JSON。比如 DeepSeek 的 `none` 档要发
+    ///   `{"thinking":{"type":"disabled"},"reasoning_effort":"none"}` —— 常规字段只能
+    ///   表达后半个，前半个得靠这一份。
+    ///
+    /// 合并顺序在 `apply` 里：先常规字段，再叠这一份（深合并，后者覆盖前者）。
+    /// 用户写的东西**永远在最后**——他写了什么就该发什么。
+    #[serde(default)]
+    pub tier: Option<Value>,
 }
 
 impl Default for ThinkingSetting {
@@ -264,6 +278,7 @@ impl Default for ThinkingSetting {
             effort: None,
             budget_tokens: None,
             custom: None,
+            tier: None,
         }
     }
 }
@@ -367,10 +382,23 @@ impl ThinkingSetting {
                 }
             }
             ThinkingField::Custom => {
+                // 方言选成 `custom` 时，**这一档的字段完全由 `tier` 决定**（D540）。
+                //
+                // `custom` 这个字段是老的写法（整段固定 JSON、不分档位），保留它只为了
+                // 读得进旧配置；新配的东西都走 `tier`。两个都填时 `tier` 在后面叠，
+                // 于是它覆盖 `custom`——用户最近改的那一份优先。
                 if let Some(custom) = &self.custom {
                     deep_merge(body, custom);
                 }
             }
+        }
+        // 这一档的整段覆盖（D540）：**在常规字段之后**叠，所以它能改掉上面刚写的那些。
+        //
+        // 为什么放在最后而不是替换掉常规字段：常规字段那一套是"我知道这家怎么发"的
+        // 结果，用户加的那一份是"这一档还得额外带点什么"。让他整段接管的话，他就得把
+        // 常规字段也抄一遍——抄漏一处，那一档就悄悄变了个意思。
+        if let Some(tier) = &self.tier {
+            deep_merge(body, tier);
         }
     }
 }

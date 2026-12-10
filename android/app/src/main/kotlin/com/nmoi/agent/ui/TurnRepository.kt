@@ -509,6 +509,15 @@ internal object TurnRepository {
                         if (model.reasoningDialect.isNotBlank()) {
                             row.put("thinking_field", model.reasoningDialect)
                         }
+                        // 按档位的整段 JSON（D540）：原文递进去，core 那边解析并校验。
+                        //
+                        // 界面**不**在这里解析一遍：那是第二个"我以为它是什么意思"，
+                        // 而两处对不上时，用户看到的是"填了没生效"。
+                        if (model.thinkingTiers.isNotEmpty()) {
+                            val tiers = JSONObject()
+                            model.thinkingTiers.forEach { (key, body) -> tiers.put(key, body) }
+                            row.put("thinking_tiers", tiers)
+                        }
                         if (model.efforts.isNotEmpty()) {
                             row.put("thinking_efforts", JSONArray(model.efforts))
                         }

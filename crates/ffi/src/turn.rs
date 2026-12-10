@@ -343,6 +343,11 @@ struct TurnInput {
     thinking_allow_disable: Option<bool>,
     /// 助手页没指定档位（`auto`）时用这一档。
     thinking_default: Option<ThinkingEffort>,
+    /// 每一档的整段 JSON 覆盖（D540）：`{"off":{…},"none":{…},"high":{…}}`。
+    ///
+    /// 键是档位的 wire 值；值是**并进请求体**的一段 JSON（在常规字段之后叠）。
+    /// 空表 = 一个都没配。
+    thinking_tiers: std::collections::BTreeMap<String, Value>,
 }
 
 /// 解析 `envir`（D172）。**五个字段缺一不可**：少一个就是一条拼不起来的命令行，
@@ -680,6 +685,7 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
         thinking_efforts: parse_thinking_efforts(&root)?,
         thinking_allow_disable: optional_bool(&root, "thinking_allow_disable")?,
         thinking_default: parse_thinking_default(&root)?,
+        thinking_tiers: parse_thinking_tiers(&root)?,
     })
 }
 
@@ -791,12 +797,15 @@ fn parse_thinking_field(root: &Value) -> FfiResult<Option<ThinkingField>> {
         "anthropic_effort" => ThinkingField::AnthropicEffort,
         "anthropic_thinking" => ThinkingField::AnthropicThinking,
         "gemini_thinking_config" => ThinkingField::GeminiThinkingConfig,
+        // D540：方言选成自定义时，这一档的字段**完全由 `thinking_tiers` 决定**。
+        // 单看 `ThinkingField::Custom` 的 `apply` 是空操作——真正的活由 tier 干。
+        "custom" => ThinkingField::Custom,
         other => {
             return Err(bad(
                 "thinking_field",
                 &format!(
                     "只能是 none / open_ai_effort / responses_reasoning / anthropic_effort / \
-                     anthropic_thinking / gemini_thinking_config，收到 `{other}`（自定义 JSON 请写进 body）"
+                     anthropic_thinking / gemini_thinking_config / custom，收到 `{other}`"
                 ),
             ))
         }
@@ -805,6 +814,51 @@ fn parse_thinking_field(root: &Value) -> FfiResult<Option<ThinkingField>> {
 }
 
 /// 这个模型支持的档位。空数组 = **没数据**（不限制），不是"一档都不支持"。
+/// 每一档的整段 JSON 覆盖（D540）：`{"none":{…},"high":{…}}`。
+///
+/// 三条界限都在这里定死：
+///
+/// - **必须是对象**：值不是对象的整条不认，点名报错——静默丢掉的话，用户配了没生效
+///   而界面上看不出区别（那一档照样按常规字段发，看起来"能用"，只是少了他要的那半个）。
+/// - **键必须认得出**：`off` / `auto` 之外必须是 `ThinkingEffort::parse` 认得的档位。
+///   拼错的键（`hgih`）留在表里永远匹配不上，属于最难查的一类。
+/// - **空对象等于没配**：用户把输入框清空是"不要这一段"，不是"要发一个空对象"。
+fn parse_thinking_tiers(root: &Value) -> FfiResult<std::collections::BTreeMap<String, Value>> {
+    use nmoi_core::provider::ThinkingEffort;
+    let mut out = std::collections::BTreeMap::new();
+    let Some(value) = field(root, "thinking_tiers") else {
+        return Ok(out);
+    };
+    if value.is_null() {
+        return Ok(out);
+    }
+    let Some(rows) = value.as_object() else {
+        return Err(bad("thinking_tiers", "必须是对象：{ 档位: JSON }"));
+    };
+    for (key, body) in rows {
+        let key = key.trim().to_ascii_lowercase();
+        if key != "off" && key != "auto" && ThinkingEffort::parse(&key).is_none() {
+            return Err(bad(
+                "thinking_tiers",
+                &format!(
+                    "键 `{key}` 认不出：只能是 off / auto / none / minimal / low / medium / high / xhigh / max / ultra"
+                ),
+            ));
+        }
+        let Some(object) = body.as_object() else {
+            return Err(bad(
+                &format!("thinking_tiers.{key}"),
+                "必须是一个 JSON 对象（这一段会被并进请求体）",
+            ));
+        };
+        if object.is_empty() {
+            continue;
+        }
+        out.insert(key, body.clone());
+    }
+    Ok(out)
+}
+
 fn parse_thinking_efforts(root: &Value) -> FfiResult<Vec<ThinkingEffort>> {
     let Some(value) = field(root, "thinking_efforts") else {
         return Ok(Vec::new());
@@ -1095,7 +1149,18 @@ fn apply_thinking(request: ChatRequest, input: &TurnInput) -> FfiResult<ChatRequ
             ));
         }
         // 关掉 = 一个字段都不注（老行为，别改成 `type: disabled`：那在 OpenAI 兼容系是未知字段）。
-        return Ok(request.thinking(ThinkingSetting::disabled()));
+        //
+        // **除非用户在 `off` 那一格配了 JSON**（D540）：那正是"我知道这家怎么关"的表达，
+        // 比如 DeepSeek 要 `{"thinking":{"type":"disabled"},"reasoning_effort":"none"}`。
+        // 常规字段表达不了那个形状，只有这一格能。
+        let setting = match input.thinking_tiers.get("off") {
+            Some(tier) => ThinkingSetting {
+                tier: Some(tier.clone()),
+                ..ThinkingSetting::default()
+            },
+            None => ThinkingSetting::disabled(),
+        };
+        return Ok(request.thinking(setting));
     }
 
     let effort = ThinkingEffort::parse(&level).ok_or_else(|| {
@@ -1124,9 +1189,13 @@ fn apply_thinking(request: ChatRequest, input: &TurnInput) -> FfiResult<ChatRequ
             ModelFlavor::Other,
         )),
     };
+    // 这一档配了整段 JSON 就一起带上（D540）：它在常规字段之后叠，
+    // 所以用户写的东西永远在最后。
+    let tier = input.thinking_tiers.get(effort.as_str()).cloned();
     Ok(request.thinking(ThinkingSetting {
         field,
         effort: Some(effort),
+        tier,
         ..ThinkingSetting::default()
     }))
 }
@@ -2243,6 +2312,7 @@ fn thinking_setting(
         effort: Some(effort),
         budget_tokens: None,
         custom: None,
+        tier: None,
     })
 }
 
@@ -2464,6 +2534,42 @@ mod tests {
     use super::*;
     use std::ffi::{c_char, CStr, CString};
     use std::ptr;
+
+    /// D540：按档位的 JSON 覆盖，三件事——认得的键留下、空对象丢掉、写歪的点名。
+    #[test]
+    fn thinking_tiers_are_parsed_and_checked() {
+        use serde_json::json;
+
+        let ok = parse_thinking_tiers(&json!({
+            "thinking_tiers": {
+                "none": {"thinking": {"type": "disabled"}, "reasoning_effort": "none"},
+                "off": {"a": 1},
+                "HIGH": {"b": 2},
+                "empty": {}
+            }
+        }))
+        .expect("认得的键不该报错");
+        assert_eq!(ok.len(), 3, "空对象要丢掉：{ok:?}");
+        assert!(ok.contains_key("none"));
+        assert!(ok.contains_key("off"));
+        assert!(ok.contains_key("high"), "键统一小写");
+
+        // 没有这一格 = 空表，不报错
+        assert!(parse_thinking_tiers(&json!({})).unwrap().is_empty());
+        assert!(parse_thinking_tiers(&json!({"thinking_tiers": null}))
+            .unwrap()
+            .is_empty());
+
+        // 拼错的键：点名报错，别留着永远匹配不上
+        let bad_key = parse_thinking_tiers(&json!({"thinking_tiers": {"hgih": {"a": 1}}}))
+            .expect_err("拼错的键要报错");
+        assert!(bad_key.message.contains("hgih"), "{bad_key:?}");
+
+        // 值不是对象：也报错
+        let bad_value = parse_thinking_tiers(&json!({"thinking_tiers": {"high": "high"}}))
+            .expect_err("值不是对象要报错");
+        assert!(bad_value.message.contains("high"), "{bad_value:?}");
+    }
 
     /// 取回 `*mut c_char`：断言非 null、解析成 Value、释放。
     fn read_json(pointer: *mut c_char) -> Value {

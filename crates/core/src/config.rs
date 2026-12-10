@@ -247,6 +247,7 @@ impl ThinkingChoice {
                             effort: Some(ThinkingEffort::None),
                             budget_tokens: None,
                             custom: None,
+                            tier: None,
                         },
                         off_is_best_effort: !supported.contains(&ThinkingEffort::None),
                     },
@@ -258,6 +259,7 @@ impl ThinkingChoice {
                     effort: None,
                     budget_tokens: None,
                     custom: None,
+                    tier: None,
                 },
                 off_is_best_effort: false,
             },
@@ -267,6 +269,7 @@ impl ThinkingChoice {
                     effort: Some(effort),
                     budget_tokens: None,
                     custom: None,
+                    tier: None,
                 },
                 off_is_best_effort: false,
             },
@@ -447,6 +450,16 @@ pub struct ModelOverrides {
     pub thinking_field: OverrideState<ThinkingField>,
     /// 思考强度。每个模型独立记忆，默认 `Auto`。
     pub thinking_effort: OverrideState<ThinkingChoice>,
+    /// 每一档强度的整段 JSON 覆盖（D540）。
+    ///
+    /// 键是档位的 wire 值（`none` / `low` / `high` / `auto` ……），值是**并进请求体**
+    /// 的一段 JSON。空表 = 一个都没配（默认）。
+    ///
+    /// 为什么按档位而不是按字段族：同一家模型"开"和"关"要发的形状可以完全不同
+    /// （DeepSeek 关思考要 `{"thinking":{"type":"disabled"}}`，开思考只要
+    /// `{"reasoning_effort":"high"}`）。按字段族只能描述其中一半。
+    #[serde(default)]
+    pub thinking_tiers: std::collections::BTreeMap<String, Value>,
 }
 
 impl ModelOverrides {
@@ -458,6 +471,7 @@ impl ModelOverrides {
             capabilities: CapabilityOverrides::from_capabilities(&profile.capabilities),
             thinking_field: OverrideState::default_value(default_thinking_field(context)),
             thinking_effort: OverrideState::default_value(ThinkingChoice::Auto),
+            thinking_tiers: std::collections::BTreeMap::new(),
         }
     }
 
@@ -508,7 +522,40 @@ impl ModelOverrides {
             }
         }
 
-        ThinkingEmission::Setting(stored.resolve(field, &profile.supported_efforts))
+        let mut resolved = stored.resolve(field, &profile.supported_efforts);
+        // 这一档配了整段 JSON 就叠上去（D540）。`Auto` 也认：那是"这一轮没指定档位"
+        // 的那一档，配它等于给"跟随默认"这条路上也加一份。
+        if let Some(tier) = self.tier_for(stored, &resolved) {
+            resolved.setting.tier = Some(tier);
+        }
+        ThinkingEmission::Setting(resolved)
+    }
+
+    /// 这一档的整段覆盖（D540）。两种键都认，按**具体到笼统**的顺序找：
+    ///
+    /// 1. `off` —— 用户点了"关闭"；
+    /// 2. 实际发出去的那一档（`none` / `low` / `high` ……）；
+    /// 3. `auto` —— 兜底，管"没指定档位"的那些轮。
+    ///
+    /// 为什么 `off` 要单列：`ThinkingChoice::Off` 与 `Level(None)` 在解析之后长得一模一样
+    /// （都是 `effort: Some(None)`），但用户在界面上做的是两件不同的事——
+    /// 一个点的是"关闭"，一个点的是"none 这一档"。配的时候也是两格。
+    fn tier_for(&self, stored: ThinkingChoice, resolved: &ResolvedThinking) -> Option<Value> {
+        if self.thinking_tiers.is_empty() {
+            return None;
+        }
+        let mut keys: Vec<String> = Vec::with_capacity(3);
+        if matches!(stored, ThinkingChoice::Off) {
+            keys.push("off".to_string());
+        }
+        if let Some(effort) = resolved.setting.effort {
+            keys.push(effort.as_str().to_string());
+        }
+        if matches!(stored, ThinkingChoice::Auto) {
+            keys.push("auto".to_string());
+        }
+        keys.iter()
+            .find_map(|key| self.thinking_tiers.get(key).cloned())
     }
 
     /// 合成生效值。返回 (profile, 思考设置, 关闭是否只是尽力而为)。
@@ -590,6 +637,75 @@ mod tests {
 
     fn openai(context_provider: ProviderKind) -> ThinkingContext {
         ThinkingContext::new(context_provider, ModelFlavor::Other)
+    }
+
+    /// D540：每一档可以配一段整段 JSON，它**在常规字段之后**叠。
+    ///
+    /// 用户举的例子就是这条用例：DeepSeek 的 `none` 档要同时带
+    /// `thinking.type=disabled`（常规字段表达不了）和 `reasoning_effort=none`。
+    #[test]
+    fn a_tier_can_add_the_fields_the_dialect_cannot_express() {
+        use serde_json::json;
+        let model = profile();
+        let mut overrides =
+            ModelOverrides::from_profile(&model, &openai(ProviderKind::OpenAiCompatible));
+        overrides.thinking_tiers.insert(
+            "none".to_string(),
+            json!({"thinking": {"type": "disabled"}, "reasoning_effort": "none"}),
+        );
+
+        // 点"关闭"：常规字段先写 reasoning_effort=none，再把这一档叠上去。
+        overrides
+            .thinking_effort
+            .set_by_user(ThinkingChoice::Off, &ThinkingChoice::Auto);
+        let (_, setting, _) = overrides.effective(&model);
+        let mut body = json!({"model": "m"});
+        setting.apply(&mut body);
+        assert_eq!(body["reasoning_effort"], json!("none"));
+        assert_eq!(body["thinking"]["type"], json!("disabled"));
+
+        // 没配覆盖的档：一个字都不多
+        overrides.thinking_effort.set_by_user(
+            ThinkingChoice::Level(ThinkingEffort::High),
+            &ThinkingChoice::Auto,
+        );
+        let (_, setting, _) = overrides.effective(&model);
+        let mut body = json!({"model": "m"});
+        setting.apply(&mut body);
+        assert_eq!(body["reasoning_effort"], json!("high"));
+        assert!(body.get("thinking").is_none(), "别的档不该被带上：{body}");
+    }
+
+    /// `off` 与 `none` 是两个格子（D540）：用户在界面上点的是两件不同的事。
+    #[test]
+    fn the_off_key_wins_over_the_none_level_key() {
+        use serde_json::json;
+        let model = profile();
+        let mut overrides =
+            ModelOverrides::from_profile(&model, &openai(ProviderKind::OpenAiCompatible));
+        overrides
+            .thinking_tiers
+            .insert("off".to_string(), json!({"a": 1}));
+        overrides
+            .thinking_tiers
+            .insert("none".to_string(), json!({"a": 2}));
+
+        overrides
+            .thinking_effort
+            .set_by_user(ThinkingChoice::Off, &ThinkingChoice::Auto);
+        let (_, setting, _) = overrides.effective(&model);
+        let mut body = json!({});
+        setting.apply(&mut body);
+        assert_eq!(body["a"], json!(1), "点「关闭」时该用 off 那一格");
+
+        overrides.thinking_effort.set_by_user(
+            ThinkingChoice::Level(ThinkingEffort::None),
+            &ThinkingChoice::Auto,
+        );
+        let (_, setting, _) = overrides.effective(&model);
+        let mut body = json!({});
+        setting.apply(&mut body);
+        assert_eq!(body["a"], json!(2), "选「none 这一档」时该用 none 那一格");
     }
 
     #[test]

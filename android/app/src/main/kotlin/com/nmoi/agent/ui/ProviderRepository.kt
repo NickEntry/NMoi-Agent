@@ -81,6 +81,15 @@ internal data class ProviderModel(
     // ---- D201 推理页 ---------------------------------------------------------
     /** 思考注到哪个字段族（见 [ReasoningDialects]）。空 = 按供应商类型自动选。 */
     val reasoningDialect: String = "",
+    /**
+     * 每一档思考强度的整段 JSON 覆盖（D540）：键是档位（`off` / `none` / `high` …），
+     * 值是**并进请求体**的一段 JSON 原文。
+     *
+     * 为什么需要它：常规字段只能表达"这一档叫什么"，表达不了"这一档还要额外带什么"。
+     * DeepSeek 关思考要 `{"thinking":{"type":"disabled"}}`，那一段没有任何档位字段
+     * 能装得下。
+     */
+    val thinkingTiers: Map<String, String> = emptyMap(),
     /** 这个模型接受哪几档（[Efforts] 的子集，按低到高排）。空 = 没数据。 */
     val efforts: List<String> = emptyList(),
     /** 能不能显式关掉思考。三态，理由同 [tools]。 */
@@ -505,6 +514,14 @@ internal object ProviderRepository {
         if (model.reasoningDialect.isNotBlank()) {
             put(ModelField.REASONING_DIALECT, model.reasoningDialect.trim())
         }
+        if (model.thinkingTiers.isNotEmpty()) {
+            put(
+                ModelField.THINKING_TIERS,
+                JSONObject().also { row ->
+                    model.thinkingTiers.forEach { (key, body) -> row.put(key, body) }
+                },
+            )
+        }
         if (model.efforts.isNotEmpty()) put(ModelField.EFFORTS, JSONArray(model.efforts))
         model.allowDisable?.let { put(ModelField.ALLOW_DISABLE, it) }
         if (model.defaultEffort.isNotBlank()) {
@@ -563,6 +580,7 @@ internal object ProviderRepository {
             cacheWritePrice = doubleOrNull(row, ModelField.CACHE_WRITE_PRICE),
             currency = row.optString(ModelField.CURRENCY, "").trim(),
             reasoningDialect = row.optString(ModelField.REASONING_DIALECT, "").trim(),
+            thinkingTiers = tierMap(row.optJSONObject(ModelField.THINKING_TIERS)),
             efforts = stringList(row.optJSONArray(ModelField.EFFORTS)),
             allowDisable = boolOrNull(row, ModelField.ALLOW_DISABLE),
             defaultEffort = row.optString(ModelField.DEFAULT_EFFORT, "").trim(),
@@ -675,6 +693,22 @@ internal object ProviderRepository {
 
     private fun positiveInt(row: JSONObject, key: String): Int? =
         doubleOrNull(row, key)?.toInt()?.takeIf { it > 0 }
+
+    /**
+     * `thinking_tiers` 那一格（D540）：`{ 档位: "JSON 原文" }`。
+     *
+     * 值原样留着，不在这里解析：**这一段要发给谁由 core 决定**，界面多解析一次就等于
+     * 多一处"我以为它是什么意思"。空串也丢掉——那等于没配。
+     */
+    private fun tierMap(doc: JSONObject?): Map<String, String> {
+        if (doc == null) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        for (key in doc.keys()) {
+            val body = doc.optString(key, "").trim()
+            if (key.isNotBlank() && body.isNotEmpty()) out[key.trim().lowercase()] = body
+        }
+        return out
+    }
 
     private fun stringList(array: JSONArray?): List<String> {
         if (array == null) return emptyList()
