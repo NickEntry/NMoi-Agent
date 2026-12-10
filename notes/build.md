@@ -72,30 +72,31 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      22,702,766
-sha256    bbe98c6dc02b80d357aa6674caadb83c（前 32）
-commit   8642a3e（D545：定时任务——AlarmManager + 两个 receiver + 23 条单测）
-CI run   48626493274（ci）；android-check 48626493184 同 commit 全绿
-         前一版 12f2545（D544）：ci 48609283950 / android-check 48609283875
+字节      22,708,062
+sha256    41f330a8c75dd67c743b6ed482e1cb9f（前 32）
+commit   9c378a3 + 修 E0063 那一版（D546：多选删除 / SourceTag::Watch / 三条过期文案）
+CI run   48641945407（ci）；verify 48641945540 同 commit 全绿
+         前一版 8642a3e（D545）：ci 48626493274 / android-check 48626493184
 schema   v23（+1：messages(conv_id, unit_id) 索引，D539）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
           assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
-          `cmp` 与下载件一致（22,702,766 / bbe98c6d）
+          `cmp` 与下载件一致（22,708,062 / 41f330a8）
 快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525），
-          这一版 **4648** 条、fetched_at 2026-12-10T19:18:20Z（就是这次构建那一刻）
+          这一版 **4648** 条、fetched_at 2026-12-10T20:37:13Z（就是这次构建那一刻）
 词表      assets/tokenizers/builtin-1017.json 在包里，解压后 **6,367,257 字节**
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里
-JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **104**（D545 没动 Rust），
+JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **104**（D546 没加符号），
           用 `scripts/check_jni_symbols.sh <so>` 对过，Kotlin 那 104 个声明全在
-权限      **这一版用 `aapt2 dump permissions` 重新验过**（D545 动了 manifest）：
+权限      D545 那一版用 `aapt2 dump permissions` 验过；**D546 没动 manifest**，所以这一版照旧：
           INTERNET / ACCESS_NETWORK_STATE / RECORD_AUDIO / POST_NOTIFICATIONS /
-          FOREGROUND_SERVICE(+DATA_SYNC) / **RECEIVE_BOOT_COMPLETED**（这一轮加的）/
+          FOREGROUND_SERVICE(+DATA_SYNC) / RECEIVE_BOOT_COMPLETED（D545 加的）/
           MANAGE_EXTERNAL_STORAGE(+两个旧版 SD 卡权限带 maxSdkVersion)。
           **没有** SCHEDULE_EXACT_ALARM（有意，见 D545）、没有 CAMERA。
           两个 receiver 用 `aapt2 dump xmltree` 核过：ScheduleReceiver exported=false、
           ScheduleBootReceiver exported=true（只收 BOOT_COMPLETED）
 
+上一份（D545）  22,702,766 / bbe98c6dc02b80d357aa6674caadb83c / run 48626493274
 上一份（D544）  22,649,854 / 0296c40277e43099b28bfc7ade9ed767 / run 48609283950
 上一份（D543）  22,640,590 / f460f40e6c68823a34d6b37a9cc0df8d / run 48590491558
 上一份（D541）  22,623,082 / 30ee8ebff50e2987739587e3236ab2ed / run 48582835155
