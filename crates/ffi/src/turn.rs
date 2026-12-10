@@ -2545,7 +2545,7 @@ mod tests {
                 "none": {"thinking": {"type": "disabled"}, "reasoning_effort": "none"},
                 "off": {"a": 1},
                 "HIGH": {"b": 2},
-                "empty": {}
+                "low": {}
             }
         }))
         .expect("认得的键不该报错");

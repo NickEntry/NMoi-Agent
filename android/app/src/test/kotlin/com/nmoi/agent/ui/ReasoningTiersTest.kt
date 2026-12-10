@@ -33,7 +33,9 @@ class ReasoningTiersTest {
     @Test
     fun `半截的 JSON 要拦住`() {
         assertNotNull(ReasoningTiers.problem("""{"thinking":{"type":"disabled"}"""))
-        assertNotNull(ReasoningTiers.problem("""{"thinking":{"type":"disabled"}""}"""))
+        // 多一个 `}`：配平那一遍会当场发现
+        assertNotNull(ReasoningTiers.problem("""{"a":1}}"""))
+        // 引号没闭合：括号看起来配平，但字符串还开着
         assertNotNull(ReasoningTiers.problem("""{"a": "没闭合}"""))
     }
 
