@@ -343,6 +343,13 @@ internal fun ChatScreen(
     var editingInitial by remember { mutableStateOf("") }
     // 待确认的"删除整条消息"（破坏性动作要确认，D152）。
     var confirmDelete by remember { mutableStateOf<ChatMessage?>(null) }
+    /**
+     * 待确认的"删掉选中的这几条"（D546）。
+     *
+     * 与 [confirmDelete] 分开存：一个是"这一条"，一个是"选中的那几条"。
+     * 合成一个 `List` 会让单条那条路多一层 `firstOrNull`，而它是最常用的那一条。
+     */
+    var confirmDeleteMany by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     // 「更多」面板自己读一次库：显示与动作都用这一份。
     // 为什么不信列表里的字段：列表是快照，面板是"点开那一刻"的副本，
     // 两者一旦错开就会出现"看着 2/2、编辑落到 1/2"（2026-10-26 报）。
@@ -1255,6 +1262,50 @@ internal fun ChatScreen(
 
     val selectedMessages = allMessages.filter { it.id in selected }.sortedBy { it.seq }
 
+    /**
+     * 删掉选中的这几条（D546）。
+     *
+     * 逐条调 `deleteMessage` 而不是造一个批量 FFI：那个动词已经处理了
+     * "这条消息带着工具往返就整单元一起删"（`removed > 1`），批量那条路要重新实现一遍
+     * 同一套判据，而两份判据迟早分叉。代价是 N 次开库——多选十几条的时候能感觉到，
+     * 但那是一次用户主动发起的破坏性动作，慢一点比删错好。
+     *
+     * **一条失败就停**，并把已经删掉的条数说清：继续删下去的话，用户看到的是
+     * "删了一半、界面停在选择模式"，而他不知道该重来还是接着点。
+     */
+    val deleteSelected: () -> Unit = {
+        if (selectedMessages.isEmpty()) {
+            notice = "先选一条消息"
+        } else {
+            scope.launch {
+                var gone = 0
+                // 失败原因装在一个不可变的值里，靠 `Result` 带出来——被闭包捕获的 `var`
+                // Kotlin 不给智能转换，写成 `var failure: String?` 会在 `if (failure != null)`
+                // 那一步编译不过（"captured member cannot be smart cast"）。
+                var failed: Result<Unit>? = null
+                for (message in selectedMessages) {
+                    val outcome = ChatRepository.deleteMessage(databasePath, message.id)
+                        .map { }
+                    if (outcome.isSuccess) {
+                        gone += 1
+                    } else {
+                        failed = outcome
+                        break
+                    }
+                }
+                val error = failed?.exceptionOrNull()?.message
+                selecting = false
+                selected = emptySet()
+                reloadKey += 1
+                notice = when {
+                    error != null && gone == 0 -> "删除失败：$error"
+                    error != null -> "删掉了 $gone 条，第 ${gone + 1} 条失败：$error"
+                    else -> "已删除 $gone 条消息"
+                }
+            }
+        }
+    }
+
     val copySelected: () -> Unit = {
         if (selectedMessages.isEmpty()) {
             notice = "先选一条消息"
@@ -1440,7 +1491,8 @@ internal fun ChatScreen(
     // 返回键要一层一层退（用户 2026-10-26 报：浮层弹出来后按返回直接退应用，不是关浮层）。
     // 优先级按叠放层次从高到低：编辑对话框 → 「更多」面板 → 分享面板 → 选择模式。
     // 抽屉与页面栈的返回在 MainActivity 里；ChatScreen 后注册，所以内层先轮到它。
-    val overlayOpen = confirmDelete != null || editingId != null || moreForId != null || shareOpen ||
+    val overlayOpen = confirmDelete != null || confirmDeleteMany.isNotEmpty() ||
+        editingId != null || moreForId != null || shareOpen ||
         selecting || modelSheet || thinkingSheet || queueSheet || todoSheet || plusMenu || regenFailure != null ||
         stopPrompt != null || toolsPanel || filesPanel || filesPreview != null ||
             archivePreview != null || recording != null || searchOpen || asrOpen
@@ -1468,6 +1520,7 @@ internal fun ChatScreen(
             thinkingSheet -> thinkingSheet = false
             modelSheet -> modelSheet = false
             confirmDelete != null -> confirmDelete = null
+            confirmDeleteMany.isNotEmpty() -> confirmDeleteMany = emptyList()
             editingId != null -> editingId = null
             moreForId != null -> moreForId = null
             shareOpen -> shareOpen = false
@@ -2095,6 +2148,7 @@ internal fun ChatScreen(
                     },
                     onCopy = copySelected,
                     onShare = { shareOpen = true },
+                    onDelete = { confirmDeleteMany = selectedMessages },
                 )
                 // 选择模式下输入区是藏起来的，所以"已复制 N 条"这类提示要放在这儿。
                 // 注意不能写 `if (notice != null) Text(notice)`：notice 是委托属性，
@@ -3109,6 +3163,28 @@ internal fun ChatScreen(
             )
         }
 
+        // 多选删除（D546）：一次说清"几条、会连带没掉什么"。
+        // 不用 `ConfirmDeleteDialog`（那是给单条写的，要预览正文）；这里给的是清单。
+        val pendingMany = confirmDeleteMany
+        if (pendingMany.isNotEmpty()) {
+            val toolRounds = pendingMany.sumOf { maxOf(0, it.toolCalls) }
+            ConfirmDialog(
+                title = "删掉选中的 ${pendingMany.size} 条消息？",
+                detail = buildString {
+                    append("它们的正文与全部版本会一起没掉，收不回来。")
+                    if (toolRounds > 0) {
+                        append("其中 $toolRounds 条带着工具往返，那几轮会整单元一起删。")
+                    }
+                },
+                confirmLabel = "删掉这 ${pendingMany.size} 条",
+                onCancel = { confirmDeleteMany = emptyList() },
+                onConfirm = {
+                    confirmDeleteMany = emptyList()
+                    deleteSelected()
+                },
+            )
+        }
+
         // 失败三选一（D228）的两个"留残文"分支：先存成新版本，再按选择决定上一版去留。
         // 存的是**内存里这一轮收到的正文**——它还没落过库，所以这是唯一的一份，不是快照。
         val keepPartial: (RegenFailure, Boolean) -> Unit = { failure, dropPrevious ->
@@ -3409,8 +3485,10 @@ internal fun ChatScreen(
  * 分享选项：**上排两个开关、下排两个动作**（用户 2026-10-24 定的形状）。
  *
  * - 上排：思考调用（把这条消息所属单元里的思考 / 工具往返一并带上）、详细信息（带上 id / seq / token 这类元数据）。
- * - 下排：MD（真做，走系统分享）、图片（**灰着**：把消息渲染成图片那一层还没做，
- *   现在给"能按但没反应"的按钮就是骗人）。
+ * - 下排：MD（走系统分享）、图片（`ShareCard` 渲染成一张长图再分享出去）。
+ *
+ * 从前图片那颗是灰的（注释写着"渲染成图片那一层还没做"），而 `ShareCard.render`
+ * 早就写好了、`shareAsImage` 也接上了——只是这一句注释没跟着改（D546）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -3515,13 +3593,19 @@ private fun SheetToggle(
     }
 }
 
-/** 选择模式的顶栏：取消 + 已选条数 + 复制。删除灰着（`delete` 的 FFI 还没有）。 */
+/**
+ * 选择模式的顶栏：取消 + 已选条数 + 复制 / 分享 / 删除。
+ *
+ * 删除从前是灰的（注释写着"`delete` 的 FFI 还没有"）——而那个动词 D152 就落地了，
+ * 只是单条删除走的是「更多 → 删除」那条路，多选这条路一直没接（D546）。
+ */
 @Composable
 private fun SelectionTopBar(
     count: Int,
     onCancel: () -> Unit,
     onCopy: () -> Unit,
     onShare: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 8.dp),
@@ -3549,6 +3633,12 @@ private fun SelectionTopBar(
             image = ActionIcons.Share2,
             description = "分享选中的消息",
             onClick = onShare,
+            enabled = count > 0,
+        )
+        IconActionButton(
+            image = ActionIcons.Trash2,
+            description = "删除选中的消息",
+            onClick = onDelete,
             enabled = count > 0,
         )
     }
@@ -5077,12 +5167,23 @@ private fun UserMessage(
             verticalAlignment = Alignment.Top,
         ) {
             Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = UserProfile.name(context),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                )
+                // 程序替用户说的那一句（D546）：名字前面挂一枚小标签。
+                //
+                // 为什么不画左侧竖线：这一条是右对齐的气泡，竖线要画在气泡左边，
+                // 而那一侧紧贴屏幕边缘的留白，画上去像"这一条没对齐"。
+                // 标签挂在名字这一行，位置本来就属于"这条是谁说的"。
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (message.isProgrammatic) {
+                        ProgrammaticTag()
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        text = UserProfile.name(context),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                }
                 if (stamp != null) {
                     Text(
                         text = stamp,
@@ -5313,6 +5414,28 @@ private fun AssistantMessage(
                 versionControl = { VersionControl(message = message, onPick = onVersion) },
             )
         }
+    }
+}
+
+/**
+ * 「自动」标签（D546）：这一句是托管或定时任务替用户发的。
+ *
+ * 只用两个字的标签，不用图标：它要能**一眼读出来**，而图标得配读屏文案才说得清，
+ * 那在这一行里放不下。颜色走 `tertiary`——不是主色（那会像一颗按钮）、
+ * 也不是错误色（它不是错误）。
+ */
+@Composable
+private fun ProgrammaticTag() {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+    ) {
+        Text(
+            text = "自动",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onTertiaryContainer,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+        )
     }
 }
 

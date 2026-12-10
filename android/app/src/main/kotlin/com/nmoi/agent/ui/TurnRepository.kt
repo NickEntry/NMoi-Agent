@@ -221,6 +221,14 @@ internal object TurnRepository {
         files: List<PendingFile> = emptyList(),
         /** 托管令牌（D543）：这一轮是托管发的时候带上，原样随结果回传。空 = 用户发的。 */
         watchToken: String = "",
+        /**
+         * 这一轮是**程序替用户发的**（D546）：托管或定时任务。
+         *
+         * 与 [watchToken] 分开：那个是崩溃对账用的令牌（只有托管那一支有），
+         * 这个是来源标记——定时任务也要置它，而它没有令牌。
+         * 置了之后那条用户消息落 `source = watch`，界面上有左侧竖线。
+         */
+        programmatic: Boolean = false,
     ): Result<TurnOutcome> = runTurn(
         context = context,
         databasePath = databasePath,
@@ -228,6 +236,7 @@ internal object TurnRepository {
         decorate = { config ->
             config.put("user_text", text)
             if (watchToken.isNotEmpty()) config.put("watch_token", watchToken)
+            if (programmatic) config.put("programmatic_user", true)
             if (images.isNotEmpty()) {
                 val array = org.json.JSONArray()
                 for (image in images) {

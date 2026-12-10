@@ -99,11 +99,21 @@ internal object TurnRunner {
         meterKey: String = "",
         /** 托管令牌（D543）：这一轮是托管发的时候带上，空串 = 用户发的。 */
         watchToken: String = "",
+        /**
+         * 这一轮是**程序替用户发的**（D546）：托管或定时任务。
+         *
+         * 与 [watchToken] 分开：定时任务没有令牌，但它同样是程序发的。
+         * 置了之后那条用户消息落 `source = watch`，界面画左侧竖线。
+         */
+        programmatic: Boolean = false,
     ): Boolean {
         synchronized(jobs) {
             if (jobs.containsKey(sessionId)) return false
             val job = scope.launch {
-                run(context, databasePath, sessionId, text, images, files, meterKey, watchToken)
+                run(
+                    context, databasePath, sessionId, text, images, files, meterKey, watchToken,
+                    programmatic,
+                )
             }
             jobs[sessionId] = job
             mark(sessionId, true)
@@ -125,7 +135,15 @@ internal object TurnRunner {
         sessionId: String,
         text: String,
         token: String,
-    ): Boolean = start(context, databasePath, sessionId, text, watchToken = token)
+    ): Boolean = start(
+        context,
+        databasePath,
+        sessionId,
+        text,
+        watchToken = token,
+        // 托管发的那一句是程序替用户说的（D546）：落 `source = watch`。
+        programmatic = true,
+    )
 
     /** 停止：只是置取消标志，收尾仍走 `run` 那条路（这样状态不会半截）。 */
     fun cancel(sessionId: String) {
@@ -141,11 +159,12 @@ internal object TurnRunner {
         files: List<PendingFile> = emptyList(),
         meterKey: String = "",
         watchToken: String = "",
+        programmatic: Boolean = false,
     ) {
         _events.emit(TurnEvent.Started(sessionId, text, images.size))
         val result = runCatching {
             TurnRepository.send(
-                context, databasePath, sessionId, text, images, files, watchToken,
+                context, databasePath, sessionId, text, images, files, watchToken, programmatic,
             )
         }
             .getOrElse { Result.failure(it) }

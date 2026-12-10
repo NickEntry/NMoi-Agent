@@ -74,6 +74,14 @@ internal data class ChatMessage(
     val isUser: Boolean get() = role == "user"
 
     /**
+     * 这一条是**程序替用户说的**（D546）：托管或定时任务发的那一句。
+     *
+     * 角色仍然是 `user`（模型该把它当指令读），只有来源不同。
+     * 界面上靠它画左侧竖线——用户翻回去要能看出哪句不是自己打的。
+     */
+    val isProgrammatic: Boolean get() = source == "watch"
+
+    /**
      * 这一条能不能当「重试」的目标（0.15h）。
      *
      * 用户消息可以（重发这一句）；助手那边只有**正文**可以——

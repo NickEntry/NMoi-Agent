@@ -45,10 +45,19 @@ pub enum SourceTag {
     /// 单独一类的好处是路由与压缩能区别对待——比如压缩时它跟着它描述的那条消息走，
     /// 而不是被当成用户输入保护起来。
     VisionBridge,
+    /// 托管（D541）或定时任务（D545）替用户发的那一句（D546）。
+    ///
+    /// 它在库里长得像用户消息（角色就是 `user`，模型也该把它当指令读），
+    /// 但**不是用户打的字**。单独一类是为了界面上分得出来：
+    /// 用户第二天翻回去，得能看出哪一句是自己说的、哪一句是程序替他说的。
+    ///
+    /// 与 [`SourceTag::History`] 的差别只有这一条，所以路由与压缩都按 `History` 处理
+    /// （见 `is_programmatic` 的用法）；写进库时落 `watch`，读回来按它决定左侧那条竖线。
+    Watch,
 }
 
 impl SourceTag {
-    pub const ALL: [SourceTag; 14] = [
+    pub const ALL: [SourceTag; 15] = [
         SourceTag::System,
         SourceTag::InstructionInjection,
         SourceTag::History,
@@ -63,6 +72,7 @@ impl SourceTag {
         SourceTag::ModelThinking,
         SourceTag::BrokenBlock,
         SourceTag::VisionBridge,
+        SourceTag::Watch,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -81,6 +91,7 @@ impl SourceTag {
             SourceTag::ModelThinking => "model_thinking",
             SourceTag::BrokenBlock => "broken_block",
             SourceTag::VisionBridge => "vision_bridge",
+            SourceTag::Watch => "watch",
         }
     }
 
@@ -95,6 +106,15 @@ impl SourceTag {
     /// 是否属于"模型产出的废料"，可被 `discard_candidate` 处理（§3.4.2）。
     pub fn is_model_waste(self) -> bool {
         matches!(self, SourceTag::ModelThinking | SourceTag::ToolCall)
+    }
+
+    /// 这一条是**程序替用户说的**（D546），不是他亲手打的。
+    ///
+    /// 托管与定时任务发的那一句角色是 `user`、内容也是给模型的指令，所以路由与压缩
+    /// 都该按普通历史对待；只有界面要拿它画那条竖线、说清"这句是它自己发的"。
+    /// 判据只写这一处，界面别再自己比字符串。
+    pub fn is_programmatic(self) -> bool {
+        matches!(self, SourceTag::Watch)
     }
 }
 
@@ -137,5 +157,21 @@ mod tests {
         assert!(SourceTag::System.never_routed());
         assert!(SourceTag::ToolDefinition.never_routed());
         assert!(!SourceTag::ToolResult.never_routed());
+    }
+
+    /// 程序替用户说的那一句（D546）：**只有它**算 `is_programmatic`。
+    ///
+    /// 这一条写死的不是"有哪几个"，而是"别的都不算"——加变体时忘了归类，
+    /// 这条会红；而错了的后果是普通用户消息被标成「自动」。
+    #[test]
+    fn only_watch_counts_as_programmatic() {
+        for tag in SourceTag::ALL {
+            assert_eq!(
+                tag.is_programmatic(),
+                tag == SourceTag::Watch,
+                "{tag:?} 的归类不对",
+            );
+        }
+        assert_eq!(SourceTag::Watch.as_str(), "watch");
     }
 }

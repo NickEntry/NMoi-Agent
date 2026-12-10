@@ -474,6 +474,15 @@ pub struct SessionConfig<'a> {
     pub watch: Option<&'a std::sync::atomic::AtomicBool>,
     /// 托管现在开着没有（`Watch` 的 `status` 要如实说）。
     pub watch_running: bool,
+    /// 这一轮是**程序替用户发的**（D546）：托管（D541）与定时任务（D545）。
+    ///
+    /// 影响只有一处：那条用户消息落 `SourceTag::Watch` 而不是 `History`，
+    /// 界面据此画左侧那条竖线、说清"这句是它自己发的"。角色、内容、路由、压缩
+    /// 全部按普通用户消息走——模型该把它当指令读，不该知道是谁按的发送键。
+    ///
+    /// 为什么不用 `watch_token` 判：那个令牌只有托管那一支有，定时任务没有；
+    /// 而且它的用途是"崩溃对账"（认这一轮是不是自己那一枚），不是来源标记。
+    pub programmatic_user: bool,
     /// 容器运行时的坐标（D172）。`None` = 这一轮没有隔离环境可用，
     /// `WorkSpace-EnvirShell` 不会被声明（门控也没开）。
     pub envir: Option<&'a crate::shell::EnvirSpec>,
@@ -566,6 +575,7 @@ impl Default for SessionConfig<'_> {
             todo_touched: None,
             watch: None,
             watch_running: false,
+            programmatic_user: false,
             envir: None,
             form_level: crate::message::FormLevel::Full,
             router: crate::router::RouterConfig::default(),
@@ -1493,7 +1503,13 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
     let user = Message::text(
         MessageId::new(session, next_seq + 1),
         Role::User,
-        SourceTag::History,
+        // 程序替用户发的那一句（D546）：角色仍是 `user`（模型该把它当指令读），
+        // 只有来源不同——界面靠它画那条竖线。
+        if config.programmatic_user {
+            SourceTag::Watch
+        } else {
+            SourceTag::History
+        },
         user_text,
         estimate_tokens(user_text),
         now,

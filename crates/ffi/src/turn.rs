@@ -349,6 +349,11 @@ struct TurnInput {
     /// 为什么要带：同一会话前后两轮各自清各自的 in-flight 标记，先结束的那一轮
     /// 不能把后一轮的清掉。空串 = 这一轮不是托管发的。
     watch_token: String,
+    /// 这一轮是**程序替用户发的**（D546）：托管或定时任务。
+    ///
+    /// 与 `watch_token` 分开：那个是崩溃对账用的令牌（只有托管那一支有），
+    /// 这个是**来源标记**——定时任务也要置它，而它没有令牌。
+    programmatic_user: bool,
     /// 每一档的整段 JSON 覆盖（D540）：`{"off":{…},"none":{…},"high":{…}}`。
     ///
     /// 键是档位的 wire 值；值是**并进请求体**的一段 JSON（在常规字段之后叠）。
@@ -693,6 +698,11 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
         thinking_default: parse_thinking_default(&root)?,
         thinking_tiers: parse_thinking_tiers(&root)?,
         watch_token: optional_str(&root, "watch_token")?.unwrap_or_default(),
+        // 来源标记（D546）：没传就是 `false`（普通用户消息）。
+        programmatic_user: root
+            .get("programmatic_user")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
 }
 
@@ -1754,6 +1764,7 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
             todo_touched: Some(&todo_touched),
             watch: Some(&watch_stop),
             watch_running,
+            programmatic_user: input.programmatic_user,
             turn: TurnConfig {
                 max_rounds: input.max_rounds,
                 stream,

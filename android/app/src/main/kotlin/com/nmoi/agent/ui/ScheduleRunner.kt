@@ -111,7 +111,15 @@ internal object ScheduleRunner {
         // 真的发。走 `TurnRunner` 而不是直接 `TurnRepository.send`：
         // 这条路会发 `Started` / `Finished` 事件，聊天页开着的话能当场看到它在动；
         // 而且"同一会话不并发"那道闸是 `TurnRunner` 管的，绕过去就没人管了。
-        val started = TurnRunner.start(context, db, session, job.prompt)
+        val started = TurnRunner.start(
+            context,
+            db,
+            session,
+            job.prompt,
+            // 定时任务发的那一句也是程序替用户说的（D546）：落 `source = watch`，
+            // 界面上有左侧竖线。用户第二天翻回去要能看出哪句不是自己打的。
+            programmatic = true,
+        )
         if (!started) {
             return record(context, job, now, Result.Failed("那个会话刚被别的路径占住了，这次没发"))
         }

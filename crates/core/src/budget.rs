@@ -550,7 +550,7 @@ impl Segment {
 /// | 标签 | 行 | 理由 |
 /// |---|---|---|
 /// | `System` / `InstructionInjection` / `Memory` | 系统提示词 | 都是常驻注入的指令，随每轮一起发 |
-/// | `History` / `ModelThinking` / `BrokenBlock` / `VisionBridge` / `ToolCall` / `ToolResult` / `Search` | 历史消息 | 都是这一轮上下文里"对话那部分"；拆开算会让"历史"这一行对不上用户看到的内容 |
+/// | `History` / `ModelThinking` / `BrokenBlock` / `VisionBridge` / `Watch` / `ToolCall` / `ToolResult` / `Search` | 历史消息 | 都是这一轮上下文里"对话那部分"；拆开算会让"历史"这一行对不上用户看到的内容 |
 /// | `ToolDefinition` | 内置工具 / MCP 工具 | **只有声明**算工具那一层（每轮都要发的固定开销）；MCP 由名字前缀再分出去 |
 /// | `WorldBook` / `Skills` / `Workspace` | 各自的行 | 一一对应 |
 ///
@@ -569,6 +569,9 @@ pub fn segment_of(tag: SourceTag) -> Segment {
         | SourceTag::ModelThinking
         | SourceTag::BrokenBlock
         | SourceTag::VisionBridge
+        // 托管 / 定时任务替用户说的那一句（D546）：它在这一轮上下文里的位置与普通
+        // 历史一样（就是一句用户指令），只有界面拿它画竖线。所以归「历史消息」。
+        | SourceTag::Watch
         | SourceTag::ToolCall
         | SourceTag::ToolResult
         | SourceTag::Search => Segment::History,
