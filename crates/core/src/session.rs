@@ -5283,7 +5283,7 @@ mod tests {
         let session = SessionId::new();
         let book = crate::lorebook::Lorebook::import(
             r#"{"version":1,"type":"lorebook","data":{"enabled":true,"entries":[
-                {"id":"e1","name":"天气","position":"OUTLET","outlet_name":"天气","role":"system",
+                {"id":"e1","name":"天气","position":"OUTLET","outletName":"天气","role":"system",
                  "content":"今天下雨。","keywords":["天气"]}]}}"#,
         )
         .expect("导入该过");
