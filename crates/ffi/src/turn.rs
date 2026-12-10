@@ -343,6 +343,12 @@ struct TurnInput {
     thinking_allow_disable: Option<bool>,
     /// 助手页没指定档位（`auto`）时用这一档。
     thinking_default: Option<ThinkingEffort>,
+    /// 这一轮托管令牌（D543）：界面在发之前生成、发进盘、原样回传。
+    ///
+    /// core 只是**带过去再带回来**——它不解释这个值，也不存它。
+    /// 为什么要带：同一会话前后两轮各自清各自的 in-flight 标记，先结束的那一轮
+    /// 不能把后一轮的清掉。空串 = 这一轮不是托管发的。
+    watch_token: String,
     /// 每一档的整段 JSON 覆盖（D540）：`{"off":{…},"none":{…},"high":{…}}`。
     ///
     /// 键是档位的 wire 值；值是**并进请求体**的一段 JSON（在常规字段之后叠）。
@@ -686,6 +692,7 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
         thinking_allow_disable: optional_bool(&root, "thinking_allow_disable")?,
         thinking_default: parse_thinking_default(&root)?,
         thinking_tiers: parse_thinking_tiers(&root)?,
+        watch_token: optional_str(&root, "watch_token")?.unwrap_or_default(),
     })
 }
 
@@ -1858,6 +1865,11 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
                 "watch_stop".into(),
                 Value::Bool(watch_stop.load(Ordering::SeqCst)),
             );
+            // 令牌原样带回去（D543）：界面靠它认出"这一轮是我发的那一轮"。
+            object.insert(
+                "watch_token".into(),
+                Value::String(input.watch_token.clone()),
+            );
         }
         Ok(body)
     })
@@ -2265,6 +2277,7 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
             "tool_calls": outcome.report.tool_calls.len(),
             "todo_touched": touched,
             "watch_stop": watch_stop.load(Ordering::SeqCst),
+            "watch_token": input.watch_token,
             "exhausted": outcome.report.exhausted,
             // 重试/续话也可能改文件（比如"把这一段改回来"），所以这里也给一份。
             "changes": outcome.report.changes.iter().map(|change| json!({

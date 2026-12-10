@@ -38,6 +38,13 @@ internal data class TurnOutcome(
     val watchStop: Boolean = false,
     /** 这一轮真实烧掉的 token（D542）：无限托管的上限靠它累计。`0` = 端点没回。 */
     val tokens: Long = 0,
+    /**
+     * 这一轮带出来的托管令牌（D543）。空串 = 这一轮不是托管发的。
+     *
+     * 同一会话可能前后两轮都在托管里（用户在 `AfterTurn` 跑完之前又点了一次），
+     * 收尾时靠它认出"我该清的是不是我的那一枚"。
+     */
+    val watchToken: String = "",
     val compression: CompressionSignal?,
     /** 连接中途断了（D327）：残文已经落库并标成没说完，界面要说的不是"到了绝对线"。 */
     val cut: String? = null,
@@ -212,12 +219,15 @@ internal object TurnRepository {
         images: List<PendingImage> = emptyList(),
         /** 文件（D337）：`[{name,mime,data}]`，core 落盘到会话 `chat/`，正文一个字不加。 */
         files: List<PendingFile> = emptyList(),
+        /** 托管令牌（D543）：这一轮是托管发的时候带上，原样随结果回传。空 = 用户发的。 */
+        watchToken: String = "",
     ): Result<TurnOutcome> = runTurn(
         context = context,
         databasePath = databasePath,
         sessionId = sessionId,
         decorate = { config ->
             config.put("user_text", text)
+            if (watchToken.isNotEmpty()) config.put("watch_token", watchToken)
             if (images.isNotEmpty()) {
                 val array = org.json.JSONArray()
                 for (image in images) {
@@ -761,6 +771,7 @@ internal object TurnRepository {
             exhausted = envelope.optBoolean("exhausted", false),
             todoTouched = envelope.optBoolean("todo_touched", false),
             watchStop = envelope.optBoolean("watch_stop", false),
+            watchToken = envelope.optString("watch_token", ""),
             tokens = envelope.optJSONObject("usage")?.optLong("total", 0) ?: 0,
             // 断流那一版（D327）：`cut` 只在断流时非空，别的收尾原因不借这个字段。
             cut = envelope.optString("cut", "").takeIf { it.isNotEmpty() },
@@ -830,6 +841,7 @@ internal object TurnRepository {
             exhausted = report?.optBoolean("exhausted", false) ?: false,
             todoTouched = envelope.optBoolean("todo_touched", false),
             watchStop = envelope.optBoolean("watch_stop", false),
+            watchToken = envelope.optString("watch_token", ""),
             tokens = envelope.optJSONObject("usage")?.optLong("total", 0) ?: 0,
             cut = report?.optString("cut", "")?.takeIf { it.isNotEmpty() },
             compression = envelope.optJSONObject("compression")?.let { signal ->

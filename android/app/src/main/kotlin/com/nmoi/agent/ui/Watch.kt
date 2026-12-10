@@ -133,16 +133,16 @@ internal object Watch {
          */
         val pausedKind: PausedKind = PausedKind.None,
         /**
-         * 托管**正在发**的那一轮的标记（D542）。
+         * 托管**正在发**的那一轮的令牌（D542）。
          *
-         * 为什么要有它：`TurnRunner` 是进程级的，进程被杀之后托管状态还停在
-         * `armed`，再进来时没人知道"上一轮到底跑完了没有"。留着这个标记的话，
-         * 启动时看到它还是 `true` 就知道"上一轮没走完"——那正是要标暂停的情形。
+         * 为什么是令牌不是布尔：同一会话的 `AfterTurn` 可能还没跑完，下一轮就已经
+         * 被别的路径启动（用户手快点了发送、或者队列续发）。布尔的话第二次写 `true`、
+         * 第一次收尾写 `false`——第二次那一轮真崩了，盘上却是 `false`，下次启动会
+         * 当成"正常结束"。令牌让"清标记"这件事只对**自己那一轮**生效。
          *
-         * 写进库的时机是**发之前**（`in_flight = true`），清掉的时机是收尾。
-         * 中途崩溃 → 标记留在盘上 → 下次启动按"意外中断"处理。
+         * 空串 = 没有正在跑的托管轮。
          */
-        val inFlight: Boolean = false,
+        val inFlight: String = "",
     ) {
         val isForever: Boolean get() = mode == Mode.Forever
 

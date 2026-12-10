@@ -206,6 +206,38 @@ class WatchTest {
         assertEquals(Watch.PausedKind.Budget, (budget as Watch.Decision.Pause).kind)
     }
 
+    /**
+     * **多会话**（D543）：两个会话各自开托管，判据只看自己的那份。
+     *
+     * 这一条钉的是"没有任何跨会话的共享状态"——`decide` 是纯函数，
+     * 传谁的 `session` 就只答谁的事。
+     */
+    @Test
+    fun `两个会话的托管互不影响`() {
+        val a = Watch.decide(outcome(), task(), pending = 2, todoTouched = true, queued = 0)
+        val b = Watch.decide(outcome(), task(), pending = 0, todoTouched = true, queued = 0)
+        assertTrue(a, a is Watch.Decision.Fire)
+        assertTrue(b, b is Watch.Decision.Stop)
+
+        // A 那一轮失败了，B 不该受影响
+        val aFailed = Watch.decide(null, task(), pending = 2, todoTouched = false, queued = 0)
+        assertEquals(Watch.PausedKind.Blocked, (aFailed as Watch.Decision.Pause).kind)
+        val bAgain = Watch.decide(outcome(), task(), pending = 1, todoTouched = true, queued = 0)
+        assertTrue(bAgain, bAgain is Watch.Decision.Fire)
+    }
+
+    /**
+     * 队列那一位由调用方传（D543）：`AfterTurn` 已经 `takeAll` 走了，
+     * 在里面重新 `count` 必然是 0，那道"用户优先"的闸就形同虚设。
+     *
+     * 这一条测的是"传进来多少就按多少判"——传 1 就必须让位。
+     */
+    @Test
+    fun `队列非空时托管让位`() {
+        val decision = Watch.decide(outcome(), task(), pending = 3, todoTouched = true, queued = 1)
+        assertTrue(decision, decision is Watch.Decision.Skip)
+    }
+
     /** `paused` 只看那一句在不在：空串 = 还在跑。 */
     @Test
     fun `paused 由 pausedWhy 决定`() {

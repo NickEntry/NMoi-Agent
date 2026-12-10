@@ -97,11 +97,13 @@ internal object TurnRunner {
         files: List<PendingFile> = emptyList(),
         /** 界面算好的占用键（D541）：一轮之后的自动压缩要用它。空 = 界面没给。 */
         meterKey: String = "",
+        /** 托管令牌（D543）：这一轮是托管发的时候带上，空串 = 用户发的。 */
+        watchToken: String = "",
     ): Boolean {
         synchronized(jobs) {
             if (jobs.containsKey(sessionId)) return false
             val job = scope.launch {
-                run(context, databasePath, sessionId, text, images, files, meterKey)
+                run(context, databasePath, sessionId, text, images, files, meterKey, watchToken)
             }
             jobs[sessionId] = job
             mark(sessionId, true)
@@ -122,7 +124,8 @@ internal object TurnRunner {
         databasePath: String,
         sessionId: String,
         text: String,
-    ): Boolean = start(context, databasePath, sessionId, text)
+        token: String,
+    ): Boolean = start(context, databasePath, sessionId, text, watchToken = token)
 
     /** 停止：只是置取消标志，收尾仍走 `run` 那条路（这样状态不会半截）。 */
     fun cancel(sessionId: String) {
@@ -137,10 +140,13 @@ internal object TurnRunner {
         images: List<PendingImage> = emptyList(),
         files: List<PendingFile> = emptyList(),
         meterKey: String = "",
+        watchToken: String = "",
     ) {
         _events.emit(TurnEvent.Started(sessionId, text, images.size))
         val result = runCatching {
-            TurnRepository.send(context, databasePath, sessionId, text, images, files)
+            TurnRepository.send(
+                context, databasePath, sessionId, text, images, files, watchToken,
+            )
         }
             .getOrElse { Result.failure(it) }
         val outcome = result.getOrNull()
@@ -149,11 +155,18 @@ internal object TurnRunner {
         if (outcome != null && !outcome.cancelled) {
             remember(TurnEvent.Finished(sessionId, outcome.describe(), continued = false))
             _events.emit(TurnEvent.Finished(sessionId, outcome.describe(), continued = false))
-            finish(sessionId)
-            // 一轮之后的整条链（队列 → 压缩 → 托管）**只在 `AfterTurn` 里走一遍**。
-            // 从前这里是"取队首接着发"，而那只是那条链的第一步；压缩与托管在别处各看各的
-            // 时机，加在一起就会出现"压还在跑、托管已经发出去"。
-            AfterTurn.after(context, databasePath, sessionId, outcome, meterKey)
+            // **先跑 `AfterTurn`，再 `finish`**（D543）。
+            //
+            // 反过来的话，`AfterTurn` 里那条 `startWatch` 会在 `jobs` 已经空掉的时候
+            // 检查"这个会话在不在跑"——必然通过，于是同一个会话的两轮能同时跑起来。
+            // 而 `finish` 只是"从在跑集合里摘掉 + 通知界面"，晚几百毫秒没有代价；
+            // 真正要提前放行的是**下一轮要发**那一下，那件事由 `AfterTurn` 自己在
+            // 发之前做（见 `AfterTurn.after` 里的 `TurnRunner.release`）。
+            try {
+                AfterTurn.after(context, databasePath, sessionId, outcome, meterKey)
+            } finally {
+                finish(sessionId)
+            }
             return
         }
         // 到这儿都是"非正常"：失败，或者被用户停掉。
@@ -178,7 +191,29 @@ internal object TurnRunner {
         }
         remember(TurnEvent.Failed(sessionId, text, saved, message))
         _events.emit(TurnEvent.Failed(sessionId, text, saved, message))
-        finish(sessionId)
+        // 失败那条也要先让 `AfterTurn` 判一次托管（它会把意外中断标成暂停，D542），
+        // 判完再摘在跑标记——理由同上。
+        try {
+            AfterTurn.after(context, databasePath, sessionId, null, meterKey)
+        } finally {
+            finish(sessionId)
+        }
+    }
+
+    /**
+     * 放行"这个会话可以开始下一轮了"（D543）。
+     *
+     * 由 `AfterTurn` 在**真的发下一轮之前**调：那时这一轮已经收尾（结果落了库、
+     * 事件发出去了），但 `finish` 还没跑——因为 `AfterTurn` 整条链（含压缩）
+     * 可能要几十秒，而"这个会话在跑"不该挂那么久。
+     *
+     * 只摘在跑标记，不碰别的东西：`jobs` 里那一项由 `finish` 收尾时删。
+     */
+    fun release(sessionId: String) {
+        synchronized(jobs) {
+            jobs.remove(sessionId)
+            mark(sessionId, false)
+        }
     }
 
     /**

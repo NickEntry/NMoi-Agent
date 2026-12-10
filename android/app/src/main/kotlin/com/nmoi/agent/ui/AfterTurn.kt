@@ -3,7 +3,7 @@ package com.nmoi.agent.ui
 import android.content.Context
 
 /**
- * 一轮结束之后的**唯一**一条链（D541）。
+ * 一轮结束之后的**唯一**一条链（D541 / D543）。
  *
  * # 为什么要有这一层
  *
@@ -26,12 +26,23 @@ import android.content.Context
  * ③ 托管：该触发就发一条"继续"
  * ```
  *
- * 三步之间是"上一步做完了才看下一步"，不是三个监听各自猜时机。
+ * # 多会话（D543）
+ *
+ * 这条链是**按会话各跑一条**的（`TurnRunner` 本来就是每会话一个 job），所以 A 的压缩
+ * 和 B 的托管互不影响。三处细节是这一轮补的：
+ *
+ * 1. **发下一轮之前先 `release`**：不然 `TurnRunner.start` 会看到"这个会话还在跑"
+ *    而拒掉——因为这条链整条跑在 `jobs[sessionId]` 里面。
+ * 2. **队列情况作为参数传下去**，不在第三步重新查：第一步 `takeAll` 已经把队列清空了，
+ *    再查必然是 0，那道"用户优先"的闸就形同虚设。
+ * 3. **托管那一轮的令牌带在手上**：同一会话的前后两轮各自清各自的标记，
+ *    否则先结束的那一轮会把后一轮的标记清掉。
  *
  * # 谁来调
  *
- * `TurnRunner.run` 在一轮收尾时调一次（[after]）。它是进程级的，所以离开聊天页
- * 之后这一条链照样跑得完——那是 `TurnRunner` 存在的理由，别把这条链搬回页面里。
+ * `TurnRunner.run` 在一轮收尾时调一次（[after]），**在 `finish` 之前**。
+ * 它是进程级的，所以离开聊天页之后这一条链照样跑得完——那是 `TurnRunner`
+ * 存在的理由，别把这条链搬回页面里。
  */
 internal object AfterTurn {
 
@@ -39,39 +50,51 @@ internal object AfterTurn {
      * 一轮跑完之后走一遍。
      *
      * @param outcome 这一轮的结果；`null` = 失败（没结果）
+     * @param meterKey 界面算好的那份占用数据的键（`ContextMeter.key(...)`）。空 = 界面没给。
      */
     suspend fun after(
         context: Context,
         databasePath: String,
         sessionId: String,
         outcome: TurnOutcome?,
-        /** 界面算好的那份占用数据的键（`ContextMeter.key(...)`）。空 = 界面没给。 */
         meterKey: String = "",
     ) {
+        // 托管那一轮跑完了（D542）：清掉 in-flight 标记。**这一步要在所有早返回之前**——
+        // 否则失败那一轮会把标记留在盘上，下次启动会把它当成"又崩了一次"。
+        //
+        // 令牌取的是**这一轮带出来的**那一枚（`outcome.watchToken`）：同一会话前后两轮
+        // 各自清各自的，先结束的那一轮不会把后一轮的标记清掉（D543）。
+        val token = outcome?.watchToken.orEmpty()
+        if (token.isNotEmpty()) {
+            WatchRepo.clearInFlight(databasePath, sessionId, token)
+        }
+
         // ① 队列：用户插的话优先。发出去之后**这一轮就到此为止**——
         // 托管要等那一轮跑完再看，否则会出现"用户刚改方向，程序又插一条继续"。
         val queued = SendQueue.takeAll(sessionId)
         if (queued.isNotEmpty()) {
+            // 用户按停的那一轮不自动发队列：他按的是"停"，自动接着发等于把他的停当继续。
+            if (outcome?.cancelled == true) {
+                SendQueue.restore(sessionId, queued)
+                WatchRunner.maybeContinue(context, databasePath, sessionId, outcome, queued = 0)
+                return
+            }
             val merged = Watch.mergeQueued(queued.map { it.text })
             SendQueue.block(sessionId, false)
-            // 队列里的东西**不丢**：发不出去（比如这一轮是失败结束的）就原样还回去。
-            if (outcome == null || !TurnRunner.start(context, databasePath, sessionId, merged)) {
+            TurnRunner.release(sessionId)
+            // 队列里的东西**不丢**：发不出去就原样还回去。
+            if (!TurnRunner.start(context, databasePath, sessionId, merged)) {
                 SendQueue.restore(sessionId, queued)
             }
             return
         }
 
-        // 托管那一轮跑完了（D542）：清掉 in-flight 标记。**这一步要在所有早返回之前**——
-        // 否则失败那一轮会把标记留在盘上，下次启动会把它当成"又崩了一次"。
-        WatchRepo.markInFlight(databasePath, sessionId, false)
-
         // 非正常结束（失败 / 取消 / 断流 / 撞线 / 轮数用尽）：压缩跳过，
         // 但**托管要判**——它会把这几类标成"暂停"（取消除外，那是用户的意思）。
-        // 从前这里直接 `return`，于是托管停在 `armed`，界面上看不出它还在不在跑。
         if (outcome == null || !outcome.finished || outcome.cancelled ||
             outcome.truncated || outcome.cut != null || outcome.exhausted
         ) {
-            WatchRunner.maybeContinue(context, databasePath, sessionId, outcome)
+            WatchRunner.maybeContinue(context, databasePath, sessionId, outcome, queued = 0)
             return
         }
 
@@ -86,7 +109,12 @@ internal object AfterTurn {
         }
         if (compressed == CompressResult.Failed) {
             // 压缩没成：不继续。继续只会撞同一个墙，而且会连着撞。
-            WatchRepo.pause(databasePath, sessionId, "自动压缩没成，托管先停")
+            WatchRepo.pause(
+                databasePath,
+                sessionId,
+                "自动压缩没成，托管先停",
+                Watch.PausedKind.Blocked,
+            )
             return
         }
 
@@ -97,7 +125,7 @@ internal object AfterTurn {
             NLog.i("Watch", "模型请求停止托管")
             return
         }
-        WatchRunner.maybeContinue(context, databasePath, sessionId, outcome)
+        WatchRunner.maybeContinue(context, databasePath, sessionId, outcome, queued = 0)
     }
 }
 

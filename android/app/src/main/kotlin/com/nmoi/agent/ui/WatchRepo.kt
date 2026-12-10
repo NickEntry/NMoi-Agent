@@ -50,7 +50,7 @@ internal object WatchRepo {
             lastReason = "",
             pausedWhy = "",
             pausedKind = Watch.PausedKind.None,
-            inFlight = false,
+            inFlight = "",
         ),
     )
 
@@ -90,15 +90,40 @@ internal object WatchRepo {
     }
 
     /**
-     * 标记"托管正在发一轮"（D542）。
+     * 标记"托管正在发一轮"（D542），返回**这一轮的令牌**。
      *
      * **必须在真的发出去之前写进盘**：进程在那一轮中途被杀的话，盘上这个标记
      * 就是下次启动唯一能知道"上一轮没走完"的证据。
+     *
+     * 令牌由调用方生成并保管（见 [Watch.Session.inFlight] 那段注释）：
+     * 同一会话可能有两轮前后脚都在托管里，布尔值分不出是谁的标记。
      */
-    suspend fun markInFlight(databasePath: String, sessionId: String, on: Boolean): Boolean {
+    suspend fun markInFlight(
+        databasePath: String,
+        sessionId: String,
+        token: String,
+    ): Boolean {
         val current = load(databasePath, sessionId) ?: return false
-        if (current.inFlight == on) return true
-        return save(databasePath, sessionId, current.copy(inFlight = on))
+        return save(databasePath, sessionId, current.copy(inFlight = token))
+    }
+
+    /**
+     * 收尾时清标记（D542）：**只清自己那一轮的**。
+     *
+     * 传进来的 `token` 与盘上那个不一样，说明这一格已经被下一轮接手了——
+     * 那时候什么都不做才对（清了它，下一轮崩了就看不出来）。
+     */
+    suspend fun clearInFlight(
+        databasePath: String,
+        sessionId: String,
+        token: String,
+    ): Boolean {
+        val current = load(databasePath, sessionId) ?: return false
+        if (current.inFlight != token) {
+            NLog.i("Watch", "in-flight 已经换人了（${current.inFlight}），这一轮不清")
+            return true
+        }
+        return save(databasePath, sessionId, current.copy(inFlight = ""))
     }
 
     /**
@@ -110,9 +135,9 @@ internal object WatchRepo {
      */
     suspend fun reconcileInFlight(databasePath: String, sessionId: String): Watch.Session? {
         val current = load(databasePath, sessionId) ?: return null
-        if (!current.inFlight) return current
+        if (current.inFlight.isEmpty()) return current
         val next = current.copy(
-            inFlight = false,
+            inFlight = "",
             pausedWhy = "上一轮没有正常结束（程序退出或崩溃）",
             pausedKind = Watch.PausedKind.Blocked,
         )
@@ -189,7 +214,7 @@ internal object WatchRepo {
             lastReason = doc.optString("last_reason", ""),
             pausedWhy = doc.optString("paused_why", ""),
             pausedKind = Watch.PausedKind.parse(doc.optString("paused_kind", "")),
-            inFlight = doc.optBoolean("in_flight", false),
+            inFlight = doc.optString("in_flight", ""),
         )
     }
 }
@@ -203,11 +228,19 @@ internal object WatchRepo {
  */
 internal object WatchRunner {
 
+    /**
+     * 判一次要不要继续。
+     *
+     * @param queued 队列里还有几条用户消息。**由调用方传**（D543）——
+     *   `AfterTurn` 的第一步已经把队列 `takeAll` 走了，在这里重新 `count` 必然是 0，
+     *   那道"用户优先"的闸就形同虚设。传 0 表示"队列确实是空的"。
+     */
     suspend fun maybeContinue(
         context: android.content.Context,
         databasePath: String,
         sessionId: String,
         outcome: TurnOutcome?,
+        queued: Int,
     ) {
         var session = WatchRepo.load(databasePath, sessionId) ?: return
         // 先记账（D542）：这一轮烧掉的 token 要进累计，否则"到多少就停"永远不会触发。
@@ -220,8 +253,7 @@ internal object WatchRunner {
             session = session,
             pending = pending,
             todoTouched = outcome?.todoTouched == true,
-            // 队列那一步在 `AfterTurn` 里已经走过了，走到这儿就是空的。
-            queued = SendQueue.count(sessionId),
+            queued = queued,
         )
         when (decision) {
             is Watch.Decision.Skip -> NLog.i("Watch", "不继续：${decision.why}")
@@ -240,14 +272,23 @@ internal object WatchRunner {
                     pending = todo.filter { it.state != "done" }
                         .joinToString("\n") { "- [${it.state}] ${it.text}" },
                 )
+                // 令牌（D543）：同一会话前后两轮各自清各自的标记。用毫秒 + 会话
+                // 拼一个够用的值——它只在**这条会话的这一份文档**里比较，
+                // 不需要全局唯一。
+                val token = "${System.currentTimeMillis()}-${session.fired}"
                 // **先落盘再发**（D542）：进程在那一轮中途被杀的话，盘上这个标记
                 // 是下次启动唯一能知道"上一轮没走完"的证据。
-                WatchRepo.markInFlight(databasePath, sessionId, true)
-                if (TurnRunner.startWatch(context, databasePath, sessionId, body)) {
+                WatchRepo.markInFlight(databasePath, sessionId, token)
+                // 放行"这个会话可以开始下一轮"（D543）：这一条链整个跑在
+                // `jobs[sessionId]` 里面，不放行的话 `start` 会看到"还在跑"而拒掉。
+                TurnRunner.release(sessionId)
+                if (TurnRunner.startWatch(context, databasePath, sessionId, body, token)) {
                     WatchRepo.recordFire(databasePath, sessionId, decision.reason)
                     NLog.i("Watch", "托管继续（${decision.reason}）")
                 } else {
-                    // 已经在跑（不该发生：这一条链就在收尾之后）：不记账，下一轮再看。
+                    // 真的发不出去（比如用户手快，那一轮已经在跑了）：把标记撤回来，
+                    // 否则下次启动会把它当成"崩了"。
+                    WatchRepo.clearInFlight(databasePath, sessionId, token)
                     NLog.w("Watch", "该继续，但这个会话已经有一轮在跑，跳过")
                 }
             }

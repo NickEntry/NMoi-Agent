@@ -1193,8 +1193,12 @@ internal fun ChatScreen(
     // （离开聊天页也要跑得完）。挂在页面上的话，去设置里转一圈这一条就不会跑，
     // 而托管照样继续——下一轮立刻撞同一个墙。
     //
-    // 这里只剩一件事：压完了要重读。`AutoCompress.epoch` 变了就是压过了。
-    val compressEpoch by AutoCompress.epoch.collectAsState()
+    // 这里只剩一件事：压完了要重读。`AutoCompress.epochOf(会话)` 变了就是**这一条**压过了
+    // （D543：按会话订阅，A 压完不该让 B 也重读）。
+    val compressEpochFlow = remember(sessionId) {
+        AutoCompress.epochOf(sessionId ?: "")
+    }
+    val compressEpoch by compressEpochFlow.collectAsState()
     LaunchedEffect(compressEpoch) {
         if (compressEpoch > 0) reloadKey += 1
     }
@@ -2166,11 +2170,17 @@ internal fun ChatScreen(
                                             pending = todo.filter { it.state != "done" }
                                                 .joinToString("\n") { "- [${it.state}] ${it.text}" },
                                         )
-                                        WatchRepo.markInFlight(databasePath, sid, true)
-                                        if (TurnRunner.startWatch(context, databasePath, sid, body)) {
+                                        // 令牌（D543）：与 `WatchRunner` 那条路同一个规矩——
+                                        // 先落盘再发，发不出去就撤回来。
+                                        val token = "${System.currentTimeMillis()}-r"
+                                        WatchRepo.markInFlight(databasePath, sid, token)
+                                        if (TurnRunner.startWatch(
+                                                context, databasePath, sid, body, token,
+                                            )
+                                        ) {
                                             notice = "托管已继续（当前模型）"
                                         } else {
-                                            WatchRepo.markInFlight(databasePath, sid, false)
+                                            WatchRepo.clearInFlight(databasePath, sid, token)
                                             notice = "这一轮已经在跑了"
                                         }
                                     }

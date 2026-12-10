@@ -22,12 +22,23 @@ internal object AutoCompress {
     private val armed = mutableMapOf<String, Boolean>()
 
     /**
-     * 压完了的通知（D541）。
+     * 压完了的通知（D541 / D543），**按会话**。
      *
      * 界面订阅它：压过之后库里变了，消息区要重读。用 `StateFlow` 而不是回调，
      * 因为压缩跑在 `TurnRunner` 的协程上，而界面可能刚刚才回来（那时回调已经错过了）。
+     *
+     * 为什么按会话分：多会话并发时 A 压完会让 B 的页面也 `reloadKey += 1`——
+     * 不致命（只是多读一次库），但那是白干的活，而且"为什么它自己重读了"查起来很费。
      */
-    val epoch = kotlinx.coroutines.flow.MutableStateFlow(0)
+    private val epochs = mutableMapOf<String, kotlinx.coroutines.flow.MutableStateFlow<Int>>()
+
+    fun epochOf(sessionId: String): kotlinx.coroutines.flow.StateFlow<Int> =
+        epochs.getOrPut(sessionId) { kotlinx.coroutines.flow.MutableStateFlow(0) }
+
+    private fun bump(sessionId: String) {
+        val flow = epochs.getOrPut(sessionId) { kotlinx.coroutines.flow.MutableStateFlow(0) }
+        flow.value = flow.value + 1
+    }
 
     /**
      * 跑一遍。
@@ -68,7 +79,7 @@ internal object AutoCompress {
                     "Watch",
                     "自动压缩：移走 ${done.optInt("archived")} 条 · 摘要 ${done.optInt("summary_chars")} 字",
                 )
-                epoch.value = epoch.value + 1
+                bump(sessionId)
                 CompressResult.Done
             },
             onFailure = { failure ->
