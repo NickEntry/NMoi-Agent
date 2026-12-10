@@ -67,6 +67,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -393,6 +394,13 @@ internal fun ChatScreen(
     }
     /** 「语音转写」那一层（D528）：配一套 OpenAI 兼容的 /audio/transcriptions。 */
     var asrOpen by remember { mutableStateOf(false) }
+    // 托管（D541）：这条会话现在开着没有；`watchSheet` 是"要开哪一种"那个小面板。
+    var watch by remember(sessionId) { mutableStateOf<Watch.Session?>(null) }
+    var watchSheet by remember(sessionId) { mutableStateOf<Watch.Mode?>(null) }
+    LaunchedEffect(sessionId, reloadKey) {
+        val sid = sessionId ?: return@LaunchedEffect
+        watch = withContext(Dispatchers.IO) { WatchRepo.load(databasePath, sid) }
+    }
     /** 转写配齐了没有。那颗麦克风旁边的小圆点与读屏文案靠它。 */
     // 「＋」里那一行右边写什么：配了就是模型名，没配是「还没配」。
     // 用 `asrSummary` 现读，不另存一份布尔——存了就有两个答案，而它们迟早对不上。
@@ -1155,7 +1163,7 @@ internal fun ChatScreen(
     // 另算一个"core 那边的数"只会让两个数字在界面上打架。
     // `armed` 是"过一次线压一次"：压完窗口真会变小，但万一还压不动（没有可压的切点），
     // 没有这一道就会每次重组都试一遍。
-    var autoArmed by remember(sessionId) { mutableStateOf(true) }
+    // 自动压缩搬去 `AfterTurn`（D541）之后这两个只在"手动压一次"那条路上还用得到。
     var autoCompressing by remember(sessionId) { mutableStateOf(false) }
     // 只在**一轮真的结束之后**动手：进会话就压会让人莫名其妙（他可能只是回来看看）。
     var turnDone by remember(sessionId) { mutableStateOf(0) }
@@ -1164,40 +1172,16 @@ internal fun ChatScreen(
         if (wasBusy && !busy) turnDone += 1
         wasBusy = busy
     }
-    LaunchedEffect(sessionId, turnDone, contextPercent) {
-        val sid = sessionId ?: return@LaunchedEffect
-        if (turnDone == 0 || busy || autoCompressing) return@LaunchedEffect
-        if (!AppSettings.autoCompress(context)) return@LaunchedEffect
-        val percent = contextPercent ?: return@LaunchedEffect
-        val absolute = (AppSettings.absoluteLine(context) * 100).toInt()
-        if (percent < absolute) {
-            autoArmed = true
-            return@LaunchedEffect
-        }
-        if (!autoArmed) return@LaunchedEffect
-        autoArmed = false
-        autoCompressing = true
-        notice = "上下文到 $percent%（绝对线 $absolute%），自动压一次…"
-        scope.launch {
-            val role = RoleRunner.target(context, databasePath, ModelRole.Compress)
-            val useProvider = role?.first
-                ?: choices.firstOrNull { it.first.id == assistant?.providerId }?.first
-            val useModel = role?.second ?: assistant?.modelId.orEmpty()
-            if (useProvider == null || useModel.isBlank()) {
-                notice = "到了绝对线，但没有可用的模型写摘要（模型 → 压缩 里指定一个）"
-                autoCompressing = false
-                return@launch
-            }
-            CompressRunner.run(context, databasePath, sid, useProvider, useModel).fold(
-                onSuccess = { done ->
-                    notice = "已自动压缩：移走 ${done.optInt("archived")} 条 · " +
-                        "摘要 ${done.optInt("summary_chars")} 字"
-                    reloadKey += 1
-                },
-                onFailure = { notice = "自动压缩没成：${it.message}" },
-            )
-            autoCompressing = false
-        }
+    // 自动压缩搬去了 `AfterTurn`（D541）：它现在是"队列 → 压缩 → 托管"那条链里的第二步。
+    //
+    // 为什么必须搬走：托管模式要求"压完才继续"，而托管那条链跑在 `TurnRunner` 的协程上
+    // （离开聊天页也要跑得完）。挂在页面上的话，去设置里转一圈这一条就不会跑，
+    // 而托管照样继续——下一轮立刻撞同一个墙。
+    //
+    // 这里只剩一件事：压完了要重读。`AutoCompress.epoch` 变了就是压过了。
+    val compressEpoch by AutoCompress.epoch.collectAsState()
+    LaunchedEffect(compressEpoch) {
+        if (compressEpoch > 0) reloadKey += 1
     }
 
     // 聊天建议（D306）：一轮结束、输入框空着、最后一条是助手时，用「聊天建议」那个角色起几条。
@@ -1433,6 +1417,7 @@ internal fun ChatScreen(
             // 而麦克风还开着——用户看不出来，只觉得"返回之后微信语音录不了"。
             recording != null -> cancelRecording()
             searchOpen -> searchOpen = false
+            watchSheet != null -> watchSheet = null
             asrOpen -> asrOpen = false
             // 三选一**必须处理**（D228）：它决定库里留哪一版，返回键在这里什么也不做。
             // 点外面也不关——不是"关掉就回到原样"，关掉等于替用户选了"保留上一版"。
@@ -1934,6 +1919,7 @@ internal fun ChatScreen(
                             outgoing,
                             imagesToSend,
                             files,
+                            meterKey,
                         )
                     ) {
                         if (imagesToSend.isNotEmpty() || files.isNotEmpty()) {
@@ -2379,6 +2365,18 @@ internal fun ChatScreen(
                     },
                     onSaveAssistant = { appendOnly("assistant") },
                     onSaveUser = { appendOnly("user") },
+                    watch = watch,
+                    onWatch = { mode -> watchSheet = mode },
+                    onWatchStop = {
+                        val sid = sessionId
+                        if (sid != null) {
+                            scope.launch {
+                                WatchRepo.stop(databasePath, sid)
+                                watch = null
+                                notice = "托管已停"
+                            }
+                        }
+                    },
                     pending = pendingImages,
                     onRemovePending = { index ->
                         pendingImages = pendingImages.filterIndexed { i, _ -> i != index }
@@ -2939,6 +2937,35 @@ internal fun ChatScreen(
             AsrPanel(
                 onDismiss = { asrOpen = false },
                 onChanged = { asrLabel = asrSummary(context) },
+            )
+        }
+
+        // 开托管那个小面板（D541）。
+        watchSheet?.let { mode ->
+            WatchSheet(
+                mode = mode,
+                onStart = { goal, budget ->
+                    val sid = sessionId
+                    if (sid != null) {
+                        scope.launch {
+                            WatchRepo.start(
+                                databasePath = databasePath,
+                                sessionId = sid,
+                                mode = mode,
+                                goal = goal,
+                                tokenBudget = if (mode == Watch.Mode.Forever) budget else 0,
+                            )
+                            watch = WatchRepo.load(databasePath, sid)
+                            notice = if (mode == Watch.Mode.Task) {
+                                "任务托管已开：还有 To-Do 没做完时会自动继续"
+                            } else {
+                                "无限托管已开：上限 $budget token"
+                            }
+                        }
+                    }
+                    watchSheet = null
+                },
+                onDismiss = { watchSheet = null },
             )
         }
 
@@ -6895,6 +6922,10 @@ private fun SendStopButton(
     queued: Int,
     onSaveAssistant: () -> Unit,
     onSaveUser: () -> Unit,
+    /** 这条会话现在的托管状态（D541）。`null` = 没开。 */
+    watch: Watch.Session? = null,
+    onWatch: (Watch.Mode) -> Unit = {},
+    onWatchStop: () -> Unit = {},
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val active = enabled && !busy
@@ -6951,6 +6982,30 @@ private fun SendStopButton(
                     onQueue()
                 },
             )
+            // 托管（D541）：分会话、手动开。两种模式分开列，因为"什么时候停"完全不同。
+            DropdownMenuItem(
+                text = { Text(if (watch?.mode == Watch.Mode.Task) "任务托管 · 已开" else "任务托管") },
+                onClick = {
+                    menuOpen = false
+                    onWatch(Watch.Mode.Task)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(if (watch?.mode == Watch.Mode.Forever) "无限托管 · 已开" else "无限托管") },
+                onClick = {
+                    menuOpen = false
+                    onWatch(Watch.Mode.Forever)
+                },
+            )
+            if (watch != null) {
+                DropdownMenuItem(
+                    text = { Text("停止托管") },
+                    onClick = {
+                        menuOpen = false
+                        onWatchStop()
+                    },
+                )
+            }
             DropdownMenuItem(
                 text = { Text("仅保存为助手消息") },
                 onClick = {

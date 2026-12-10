@@ -463,6 +463,17 @@ pub struct SessionConfig<'a> {
     ///
     /// 传了它，压缩判据、工具循环的每一轮、思考字段都读同一份值——中途改设置不会传染进来。
     pub plan: Option<&'a crate::turn::TurnPlan>,
+    /// 这条会话的 To-Do（D541）。`None` = 这一轮不给 todo 能力。
+    ///
+    /// 由调用方从 `settings(conversation, todo)` 读出来、用 `Mutex` 递进来；
+    /// 工具直接改它，收尾时调用方看 `todo_touched` 决定要不要落盘。
+    pub todo: Option<&'a std::sync::Mutex<crate::todo::TodoList>>,
+    /// 这一轮有没有动过清单（D541）。托管模式靠它判断"有没有推进"。
+    pub todo_touched: Option<&'a std::sync::atomic::AtomicBool>,
+    /// 模型这一轮请求停掉托管没有（D541）。
+    pub watch: Option<&'a std::sync::atomic::AtomicBool>,
+    /// 托管现在开着没有（`Watch` 的 `status` 要如实说）。
+    pub watch_running: bool,
     /// 容器运行时的坐标（D172）。`None` = 这一轮没有隔离环境可用，
     /// `WorkSpace-EnvirShell` 不会被声明（门控也没开）。
     pub envir: Option<&'a crate::shell::EnvirSpec>,
@@ -551,6 +562,10 @@ impl Default for SessionConfig<'_> {
             allow_new_version: true,
             suppress_compression: false,
             plan: None,
+            todo: None,
+            todo_touched: None,
+            watch: None,
+            watch_running: false,
             envir: None,
             form_level: crate::message::FormLevel::Full,
             router: crate::router::RouterConfig::default(),
@@ -1620,6 +1635,8 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
         .with_tools_off(config.tools_off)
         .with_tool_overrides(&tool_overrides)
         .with_changes(Some(&changes))
+        .with_todo(config.todo, config.todo_touched)
+        .with_watch(config.watch, config.watch_running)
         .with_skills_root(config.skills_root);
     if let Some(envir) = config.envir {
         ctx = ctx.with_envir(envir);
@@ -1939,6 +1956,8 @@ pub fn regenerate_turn<T: Transport, S: HistoryStore>(
         .with_tools_off(config.tools_off)
         .with_tool_overrides(&tool_overrides)
         .with_changes(Some(&changes))
+        .with_todo(config.todo, config.todo_touched)
+        .with_watch(config.watch, config.watch_running)
         .with_skills_root(config.skills_root);
     if let Some(envir) = config.envir {
         ctx = ctx.with_envir(envir);

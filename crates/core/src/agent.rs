@@ -206,6 +206,13 @@ pub struct TurnReport {
     pub cancelled: bool,
     /// 撞上绝对线被截断（D90）。此时 `finished` 也是 `false`，落库会标 `incomplete`。
     pub truncated: bool,
+    /// **轮数用尽**（D541）：给过收尾那一轮，模型还是只给工具调用。
+    ///
+    /// 为什么要单独一位：从前它和"取消"、"断流"混在 `finished = false` 里。
+    /// 托管模式要判"这一轮是不是正常说完了"，而三者该说的话完全不同——
+    /// 取消是用户的意思，断流要重试，轮数用尽是**这个模型不肯收尾**。
+    /// 混在一起的话，托管模式会把"轮数用尽"当成"说完了"再发一轮，于是永远停不下来。
+    pub exhausted: bool,
     /// 这一轮撤回并换成了提醒的那一条工具结果（D336）。`None` = 没撤过。
     pub shrunk: Option<ShrunkOutput>,
     /// 这一轮上游**明确**说过超窗（`Overflow::Sure`，D342）。
@@ -641,6 +648,7 @@ pub fn run_turn<T: Transport>(
             }
             // 收尾那一轮它还是只给工具调用（说明没有工具它就不说话）：只能如实交出去。
             report.finished = false;
+            report.exhausted = true;
             return Ok(report);
         }
     }

@@ -68,6 +68,35 @@ internal object SendQueue {
         return head
     }
 
+    /**
+     * 一次取走**全部**（D541）。
+     *
+     * 与 [takeNext] 的区别：那个一次一条，会把"用户连发的三句"变成三轮请求——
+     * 而它们本来是"改主意"，后一条推翻前一条。一次取走、合并成一条发出去，
+     * 模型才看得见"最后那条为准"。
+     */
+    @Synchronized
+    fun takeAll(sessionId: String): List<QueuedSend> {
+        val list = queues.remove(sessionId) ?: return emptyList()
+        if (list.isEmpty()) return emptyList()
+        bumpLocked()
+        return list.toList()
+    }
+
+    /**
+     * 把取走的那些**原样还回队首**（D541）。
+     *
+     * 用在"取走了但发不出去"那条路上（这一轮是失败结束的、或者已经在跑）。
+     * 丢掉它们等于把用户刚打的字吃了——那比不自动继续坏得多。
+     */
+    @Synchronized
+    fun restore(sessionId: String, items: List<QueuedSend>) {
+        if (items.isEmpty()) return
+        val list = queues.getOrPut(sessionId) { mutableListOf() }
+        list.addAll(0, items)
+        bumpLocked()
+    }
+
     @Synchronized
     fun remove(sessionId: String, id: String): Boolean {
         val list = queues[sessionId] ?: return false

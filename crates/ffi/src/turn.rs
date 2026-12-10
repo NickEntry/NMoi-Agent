@@ -1439,6 +1439,8 @@ fn turn_json(turn: &SessionTurn, presets: &Value) -> Value {
             "rounds": turn.report.rounds,
             "finished": turn.report.finished,
             "cancelled": turn.report.cancelled,
+            // 轮数用尽（D541）：与"取消"、"断流"分开给，托管模式要按它判能不能继续。
+            "exhausted": turn.report.exhausted,
             "truncated": turn.report.truncated,
             // 超窗撤回（D336）：这一轮撤了一条工具结果、重发过一次。界面要能说出口。
             "shrunk": turn.report.shrunk.as_ref().map(|entry| json!({
@@ -1495,6 +1497,61 @@ fn retry_policy(root: &Value) -> Option<RetryPolicy> {
     } else {
         None
     }
+}
+
+/// 这条会话的 To-Do（D541）。读不出来就是空表——**不报错**：
+///
+/// 清单是一份辅助状态，读坏了不该让整轮发不出去。读坏了的下场是"托管模式看不到清单"，
+/// 那是"不继续"，比"发不出去"轻得多。
+/// 托管现在开着没有（D541）。读坏了当"没开"——
+/// 猜成"开着"会让模型以为它会一直被推着走，于是它不叫停。
+fn watch_running(storage: &Storage, session: nmoi_core::ids::SessionId) -> bool {
+    let Ok(Some(doc)) = storage.get_doc(
+        nmoi_storage::settings::Scope::Conversation,
+        &format!("watch/{session}"),
+    ) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&doc.payload) else {
+        return false;
+    };
+    let mode = value.get("mode").and_then(Value::as_str).unwrap_or("");
+    let paused = value
+        .get("paused_why")
+        .and_then(Value::as_str)
+        .map(|why| !why.trim().is_empty())
+        .unwrap_or(false);
+    !mode.is_empty() && !paused
+}
+
+fn load_todo(storage: &Storage, session: nmoi_core::ids::SessionId) -> nmoi_core::todo::TodoList {
+    let Ok(Some(doc)) = storage.get_doc(
+        nmoi_storage::settings::Scope::Conversation,
+        &format!("todo/{}", session),
+    ) else {
+        return nmoi_core::todo::TodoList::default();
+    };
+    serde_json::from_str(&doc.payload).unwrap_or_default()
+}
+
+/// 把清单写回去（D541）。**只在真的动过时写**：`touched` 为假就跳过，
+/// 免得每轮都写一遍同一份文档（那会让 `updated_at` 一直涨，也会让备份里多出无意义的变更）。
+fn save_todo(
+    storage: &mut Storage,
+    session: nmoi_core::ids::SessionId,
+    list: &nmoi_core::todo::TodoList,
+    touched: bool,
+    now: i64,
+) {
+    if !touched {
+        return;
+    }
+    let _ = storage.put_setting(
+        nmoi_storage::settings::Scope::Conversation,
+        &format!("todo/{}", session),
+        list,
+        now,
+    );
 }
 
 /// 这一轮的工具表：内置那些 + 请求里带的 MCP（D506）。
@@ -1663,12 +1720,22 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
         let voice_transport = crate::proxy::transport();
         // 这一轮用哪份词表（D492）：界面按条目顺序挑好，这里只负责加载（带缓存）。
         let tokenizer = parse_tokenizer(&root);
+        // 待办清单（D541）：读出来、递给工具，跑完看有没有动过再写回。
+        let todo_list = std::sync::Mutex::new(load_todo(&storage, input.session));
+        let todo_touched = std::sync::atomic::AtomicBool::new(false);
+        // 托管叫停（D541）：模型调 `Watch action=stop` 就置这一位，收尾时交给界面。
+        let watch_stop = std::sync::atomic::AtomicBool::new(false);
+        let watch_running = watch_running(&storage, input.session);
         let session_config = SessionConfig {
             calibrations: &calibrations,
             tokenizer,
             tokenizer_builtin: tokenizer_is_builtin(&root),
             retry: retry.as_ref(),
             suppress_compression: false,
+            todo: Some(&todo_list),
+            todo_touched: Some(&todo_touched),
+            watch: Some(&watch_stop),
+            watch_running,
             turn: TurnConfig {
                 max_rounds: input.max_rounds,
                 stream,
@@ -1762,9 +1829,26 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
                 .map_err(|error| FfiError::new("storage", error.to_string()))?;
         }
 
+        // 待办清单（D541）：这一轮真的动过才写回。写不进去也不让这一轮失败——
+        // 清单是辅助状态，丢一次更新比丢掉用户这句话轻得多。
+        let touched = todo_touched.load(Ordering::SeqCst);
+        if let Ok(list) = todo_list.lock() {
+            save_todo(&mut storage, input.session, &list, touched, input.now_ms);
+        }
+
         // 连接随作用域结束自动关；句柄一直在表里，不用还。
         drop(storage);
-        Ok(turn_json(&turn, &injected))
+        let mut body = turn_json(&turn, &injected);
+        if let Some(object) = body.as_object_mut() {
+            // 这一轮动过清单没有：托管模式靠它判"有没有推进"（D541）。
+            object.insert("todo_touched".into(), Value::Bool(touched));
+            // 模型请求停掉托管没有（D541）。真正关由界面做——core 不碰设置。
+            object.insert(
+                "watch_stop".into(),
+                Value::Bool(watch_stop.load(Ordering::SeqCst)),
+            );
+        }
+        Ok(body)
     })
 }
 
@@ -2042,10 +2126,18 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
         let voice_transport = crate::proxy::transport();
         let tokenizer_root = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
         let tokenizer = parse_tokenizer(&tokenizer_root);
+        let todo_list = std::sync::Mutex::new(load_todo(&storage, input.session));
+        let todo_touched = std::sync::atomic::AtomicBool::new(false);
+        let watch_stop = std::sync::atomic::AtomicBool::new(false);
+        let watch_running = watch_running(&storage, input.session);
         let session_config = SessionConfig {
             calibrations: &calibrations,
             tokenizer,
             tokenizer_builtin: tokenizer_is_builtin(&tokenizer_root),
+            todo: Some(&todo_list),
+            todo_touched: Some(&todo_touched),
+            watch: Some(&watch_stop),
+            watch_running,
             retry: retry.as_ref(),
             allow_new_version,
             suppress_compression: false,
@@ -2147,6 +2239,12 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
                 .with_overflow(other.overflow()),
         })?;
 
+        // 待办清单（D541）：与 `turn_run` 同一条口径——动过才写回。
+        let touched = todo_touched.load(Ordering::SeqCst);
+        if let Ok(list) = todo_list.lock() {
+            save_todo(&mut storage, input.session, &list, touched, input.now_ms);
+        }
+
         Ok(json!({
             "text": outcome.text,
             "reasoning": outcome.reasoning,
@@ -2154,6 +2252,9 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
             "appended": outcome.appended.map(|id| id.to_string()),
             "rounds": outcome.report.rounds,
             "tool_calls": outcome.report.tool_calls.len(),
+            "todo_touched": touched,
+            "watch_stop": watch_stop.load(Ordering::SeqCst),
+            "exhausted": outcome.report.exhausted,
             // 重试/续话也可能改文件（比如"把这一段改回来"），所以这里也给一份。
             "changes": outcome.report.changes.iter().map(|change| json!({
                 "path": change.path,

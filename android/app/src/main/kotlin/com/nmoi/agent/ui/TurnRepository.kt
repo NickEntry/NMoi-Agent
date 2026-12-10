@@ -25,6 +25,17 @@ internal data class TurnOutcome(
     val finished: Boolean,
     /** 上下文到了绝对线（D90）提前停手：与"到了轮数上限"是两回事，文案要分开。 */
     val truncated: Boolean = false,
+    /**
+     * 轮数用尽（D541）：给过收尾那一轮，模型还是只给工具调用。
+     *
+     * 托管模式要按它判"能不能继续"——把它当成"说完了"会永远停不下来。
+     * 默认 `max_rounds = 0`（不限制）时它不会出现。
+     */
+    val exhausted: Boolean = false,
+    /** 这一轮真的动过 To-Do 清单没有（D541）：托管模式靠它判"有没有推进"。 */
+    val todoTouched: Boolean = false,
+    /** 模型这一轮请求停掉托管没有（D541）：`Watch action=stop`。 */
+    val watchStop: Boolean = false,
     val compression: CompressionSignal?,
     /** 连接中途断了（D327）：残文已经落库并标成没说完，界面要说的不是"到了绝对线"。 */
     val cut: String? = null,
@@ -744,6 +755,10 @@ internal object TurnRepository {
             cancelled = envelope.optBoolean("cancelled", false),
             finished = envelope.optBoolean("finished", true),
             truncated = envelope.optBoolean("truncated", false),
+            // 轮数用尽（D541）：与"取消"、"断流"分开读，托管模式要按它判能不能继续。
+            exhausted = envelope.optBoolean("exhausted", false),
+            todoTouched = envelope.optBoolean("todo_touched", false),
+            watchStop = envelope.optBoolean("watch_stop", false),
             // 断流那一版（D327）：`cut` 只在断流时非空，别的收尾原因不借这个字段。
             cut = envelope.optString("cut", "").takeIf { it.isNotEmpty() },
             shrunk = envelope.optJSONObject("shrunk")?.let { row ->
@@ -809,6 +824,9 @@ internal object TurnRepository {
             cancelled = report?.optBoolean("cancelled", false) ?: false,
             finished = report?.optBoolean("finished", true) ?: true,
             truncated = report?.optBoolean("truncated", false) ?: false,
+            exhausted = report?.optBoolean("exhausted", false) ?: false,
+            todoTouched = envelope.optBoolean("todo_touched", false),
+            watchStop = envelope.optBoolean("watch_stop", false),
             cut = report?.optString("cut", "")?.takeIf { it.isNotEmpty() },
             compression = envelope.optJSONObject("compression")?.let { signal ->
                 val trigger = signal.optJSONObject("trigger")?.optString("kind", "") ?: ""

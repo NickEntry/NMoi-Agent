@@ -95,15 +95,34 @@ internal object TurnRunner {
         images: List<PendingImage> = emptyList(),
         /** 这一轮带的文件（D337）：落会话 `chat/`，正文一个字不加。 */
         files: List<PendingFile> = emptyList(),
+        /** 界面算好的占用键（D541）：一轮之后的自动压缩要用它。空 = 界面没给。 */
+        meterKey: String = "",
     ): Boolean {
         synchronized(jobs) {
             if (jobs.containsKey(sessionId)) return false
-            val job = scope.launch { run(context, databasePath, sessionId, text, images, files) }
+            val job = scope.launch {
+                run(context, databasePath, sessionId, text, images, files, meterKey)
+            }
             jobs[sessionId] = job
             mark(sessionId, true)
         }
         return true
     }
+
+    /**
+     * 托管模式发的那一条（D541）。
+     *
+     * 与 [start] 的区别只有一处：它**不是用户说的话**，所以 `SourceTag` 要能分开
+     * （界面上灰底、左侧竖线、可删）。这一层现在还没接那个 tag——它先按普通一轮跑，
+     * 落库时按 `user` 存，而"是不是托管发的"由 `WatchRepo` 的 `fired` 计数与
+     * `last_reason` 说得清。等 `SourceTag::Watch` 接上之后改这里一处就够。
+     */
+    fun startWatch(
+        context: Context,
+        databasePath: String,
+        sessionId: String,
+        text: String,
+    ): Boolean = start(context, databasePath, sessionId, text)
 
     /** 停止：只是置取消标志，收尾仍走 `run` 那条路（这样状态不会半截）。 */
     fun cancel(sessionId: String) {
@@ -117,6 +136,7 @@ internal object TurnRunner {
         text: String,
         images: List<PendingImage> = emptyList(),
         files: List<PendingFile> = emptyList(),
+        meterKey: String = "",
     ) {
         _events.emit(TurnEvent.Started(sessionId, text, images.size))
         val result = runCatching {
@@ -130,16 +150,20 @@ internal object TurnRunner {
             remember(TurnEvent.Finished(sessionId, outcome.describe(), continued = false))
             _events.emit(TurnEvent.Finished(sessionId, outcome.describe(), continued = false))
             finish(sessionId)
-            // 正常结束 → 队列往下走。**先清状态再发下一句**：下一句的 Started 会重新点亮按钮。
-            val next = SendQueue.takeNext(sessionId)
-            if (next != null) {
-                SendQueue.block(sessionId, false)
-                start(context, databasePath, sessionId, next.text)
-            }
+            // 一轮之后的整条链（队列 → 压缩 → 托管）**只在 `AfterTurn` 里走一遍**。
+            // 从前这里是"取队首接着发"，而那只是那条链的第一步；压缩与托管在别处各看各的
+            // 时机，加在一起就会出现"压还在跑、托管已经发出去"。
+            AfterTurn.after(context, databasePath, sessionId, outcome, meterKey)
             return
         }
         // 到这儿都是"非正常"：失败，或者被用户停掉。
         SendQueue.block(sessionId, true)
+        // 队列里那几条**照旧落成用户消息，但不发请求**（用户 2026-12-10 定）。
+        //
+        // 理由：那些话是他已经打出来的，丢了比不发更坏；而自动发出去等于替他决定
+        // "失败也接着花他的钱"。所以走"仅保存为用户消息"那条路——他自己看得到、
+        // 自己决定什么时候发。
+        drainQueueAsDrafts(context, databasePath, sessionId)
         val saved = withRunCatchingFalse {
             TurnRepository.wasUserTextSaved(databasePath, sessionId, text)
         }
@@ -155,6 +179,35 @@ internal object TurnRunner {
         remember(TurnEvent.Failed(sessionId, text, saved, message))
         _events.emit(TurnEvent.Failed(sessionId, text, saved, message))
         finish(sessionId)
+    }
+
+    /**
+     * 非正常结束之后，把队列里那几条**落成用户消息，但不发请求**（D541）。
+     *
+     * 用户 2026-12-10 定：「如果对话因为错误或者因为什么而终止，这个时候队列里面的消息
+     * 也是全部发出去，但是这个时候不触发请求，跟那个（仅保存为用户消息）一样」。
+     *
+     * 合并成一条存：它们是"一轮里连发的几句"，分成几条消息会让下一轮的
+     * 上下文看起来像"用户连说了三句话"，而它们本来是一次改主意。
+     */
+    private suspend fun drainQueueAsDrafts(
+        context: Context,
+        databasePath: String,
+        sessionId: String,
+    ) {
+        val queued = SendQueue.takeAll(sessionId)
+        if (queued.isEmpty()) return
+        val merged = Watch.mergeQueued(queued.map { it.text })
+        ChatRepository.append(databasePath, sessionId, "user", merged).fold(
+            onSuccess = {
+                NLog.i("Turn", "队列里 ${queued.size} 条已存为用户消息（没发请求）")
+            },
+            onFailure = { failure ->
+                // 存不进去就原样还回队列：那些字是用户打的，不能丢。
+                SendQueue.restore(sessionId, queued)
+                NLog.w("Turn", "队列那几条存不进去：${failure.message}")
+            },
+        )
     }
 
     private fun remember(event: TurnEvent) {

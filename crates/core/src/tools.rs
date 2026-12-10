@@ -180,6 +180,23 @@ pub struct ToolContext<'a> {
     /// 结果那一栏要留给"喂回模型的文字"。往里推一条不占那个位置，也不必让每个写工具
     /// 各自改返回类型。
     pub changes: Option<&'a std::sync::Mutex<Vec<crate::changes::FileChange>>>,
+    /// 这条会话的 To-Do（D541）。`None` = 这个入口不给 todo 能力（一次性补全那条路）。
+    ///
+    /// 形状与 [`Self::changes`] 一样：core 不碰存储，调用方在开会话时读出来、
+    /// 用 `Mutex` 递进来，工具直接改它，收尾时由调用方决定落不落盘。
+    ///
+    /// **为什么是整份可变而不是"改完返回新的一份"**：`invoke` 的结果那一栏要留给
+    /// 喂回模型的文字（回执），塞不下整份清单。
+    pub todo: Option<&'a std::sync::Mutex<crate::todo::TodoList>>,
+    /// 这一轮**真的改过** todo 没有（D541）：托管模式靠它判断"有没有推进"。
+    ///
+    /// 与 `todo.revision` 的区别：revision 是整份清单的累计值（跨轮、跨进程都在涨），
+    /// 这一位只回答"这一轮动过没有"——托管模式的闸问的正是这个。
+    pub todo_touched: Option<&'a std::sync::atomic::AtomicBool>,
+    /// 模型这一轮请求停掉托管没有（D541）。置上了由调用方在收尾时关。
+    pub watch_intent: Option<&'a std::sync::atomic::AtomicBool>,
+    /// 托管现在开着没有（`Watch` 的 `status` 要如实说）。`false` = 没开或不知道。
+    pub watch_running: bool,
     /// 技能根目录（D379）：`/skills` 前缀映射到它。
     ///
     /// 用户 2026-11-22 明确要**可写**（kelivo 那边是只读）。技能就是提示词，
@@ -224,8 +241,34 @@ impl<'a> ToolContext<'a> {
             tools_off: &[],
             tool_overrides: &[],
             changes: None,
+            todo: None,
+            todo_touched: None,
+            watch_intent: None,
+            watch_running: false,
             skills_root: None,
         }
+    }
+
+    /// 托管那两位（D541）：模型请求停的意图、以及托管现在开没开。
+    pub fn with_watch(
+        mut self,
+        intent: Option<&'a std::sync::atomic::AtomicBool>,
+        running: bool,
+    ) -> Self {
+        self.watch_intent = intent;
+        self.watch_running = running;
+        self
+    }
+
+    /// 这条会话的 To-Do（D541）。
+    pub fn with_todo(
+        mut self,
+        todo: Option<&'a std::sync::Mutex<crate::todo::TodoList>>,
+        touched: Option<&'a std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.todo = todo;
+        self.todo_touched = touched;
+        self
     }
 
     /// 技能根（D379）。
@@ -486,6 +529,11 @@ impl ToolRegistry {
         // 别的会话的 `/tmp` 与 `/chat`（D295）：`Capability::CrossSessionRead` 门控，
         // 默认关——关着时**不声明**，模型连它会去试的机会都没有。
         registry.register(Box::new(SessionFilesTool));
+        // 待办清单（D541）：不碰盘、不联网，任何策略下都声明。
+        // 托管模式靠它判断"还有没有事没做完"，所以它必须在场。
+        registry.register(Box::new(crate::todo_tool::TodoTool));
+        // 托管叫停（D541）：模型"做完了"或"卡住了"只能由它自己说。
+        registry.register(Box::new(crate::watch_tool::WatchTool));
         // 语音能力表（0.17c）：只读、不联网，`Capability::Voice` 门控，默认关。
         registry.register(Box::new(crate::voicecaps::VoiceCapsTool));
         // 合成一段话（0.17d）：同一道门；只接 OpenAI 形状，别的明确回"还没接"。

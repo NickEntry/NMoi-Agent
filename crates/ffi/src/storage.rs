@@ -415,6 +415,44 @@ pub extern "C" fn nmoi_storage_interrupts_json(handle: u64, session: *const c_ch
     })
 }
 
+/// 读一条会话的待办清单（D541）。只读。
+///
+/// 出参：`{"revision":12,"items":[{id,text,state,created_at,updated_at,note?}],"pending":3}`。
+///
+/// 界面靠它画那个 todo 面板。**`read` 这条路不加 revision**——它是给人看的，
+/// 不是模型动过；托管模式的"有没有推进"只认工具调用那一条路。
+#[no_mangle]
+pub extern "C" fn nmoi_storage_todo_json(handle: u64, session: *const c_char) -> *mut c_char {
+    run_json(|| {
+        let session_id = parse_session(read_str(session, "session")?)?;
+        let list = with_storage(handle, |storage| {
+            let doc = storage
+                .get_doc(
+                    nmoi_storage::settings::Scope::Conversation,
+                    &format!("todo/{session_id}"),
+                )
+                .map_err(storage_error)?;
+            Ok(doc
+                .and_then(|doc| {
+                    serde_json::from_str::<nmoi_core::todo::TodoList>(&doc.payload).ok()
+                })
+                .unwrap_or_default())
+        })?;
+        Ok(json!({
+            "revision": list.revision,
+            "pending": list.pending().len(),
+            "items": list.items.iter().map(|item| json!({
+                "id": item.id,
+                "text": item.text,
+                "state": item.state.as_str(),
+                "created_at": item.created_at,
+                "updated_at": item.updated_at,
+                "note": item.note,
+            })).collect::<Vec<_>>(),
+        }))
+    })
+}
+
 /// 从某条消息分叉（D512）：把这条消息（含）之前的单元复制到一条新会话。
 ///
 /// 入参 `{"session":"…","message":"<消息 id>","title":"可选"}`；

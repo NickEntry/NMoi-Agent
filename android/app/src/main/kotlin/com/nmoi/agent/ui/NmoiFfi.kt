@@ -502,6 +502,10 @@ internal object NmoiFfi {
     /** 每个工具的默认说明（D536）：`{specs:[{name, description, parameters}], count}`。 */
     suspend fun toolSpecs(): Result<JSONObject> = call("tool_specs") { NativeBridge.toolSpecsJson() }
 
+    /** 一条会话的待办清单（D541）。只读；`read` 这条路不推进 revision。 */
+    suspend fun todo(handle: Long, session: String): Result<JSONObject> =
+        call("todo") { NativeBridge.storageTodoJson(handle, session) }
+
     /** 按块列库里的问题（D451）。 */
     suspend fun storageIssues(
         handle: Long,

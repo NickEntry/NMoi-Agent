@@ -1,0 +1,108 @@
+package com.nmoi.agent.ui
+
+import android.content.Context
+
+/**
+ * 一轮结束之后的**唯一**一条链（D541）。
+ *
+ * # 为什么要有这一层
+ *
+ * 从前这三件事是三个各自独立的 `LaunchedEffect`，各自看 `turnDone` / `busy` 的变化：
+ *
+ * ```text
+ * TurnRunner.run 收尾 → 取队首续发
+ * ChatScreen LaunchedEffect(turnDone) → 判断要不要自动压缩 → 异步压
+ * （还没有托管）
+ * ```
+ *
+ * 再加一个托管监听就会乱：压缩还在跑（几十秒），托管已经按"这一轮结束了"发下一条，
+ * 而那一条正好撞在绝对线上。用户看到的是"刚压完又撞线"。
+ *
+ * 所以收成一条**串行**的链：
+ *
+ * ```text
+ * ① 队列：有用户消息 → 合并发出去（用户的事优先，托管等下一轮再判）
+ * ② 压缩：到绝对线 → 压完再往下走
+ * ③ 托管：该触发就发一条"继续"
+ * ```
+ *
+ * 三步之间是"上一步做完了才看下一步"，不是三个监听各自猜时机。
+ *
+ * # 谁来调
+ *
+ * `TurnRunner.run` 在一轮收尾时调一次（[after]）。它是进程级的，所以离开聊天页
+ * 之后这一条链照样跑得完——那是 `TurnRunner` 存在的理由，别把这条链搬回页面里。
+ */
+internal object AfterTurn {
+
+    /**
+     * 一轮跑完之后走一遍。
+     *
+     * @param outcome 这一轮的结果；`null` = 失败（没结果）
+     */
+    suspend fun after(
+        context: Context,
+        databasePath: String,
+        sessionId: String,
+        outcome: TurnOutcome?,
+        /** 界面算好的那份占用数据的键（`ContextMeter.key(...)`）。空 = 界面没给。 */
+        meterKey: String = "",
+    ) {
+        // ① 队列：用户插的话优先。发出去之后**这一轮就到此为止**——
+        // 托管要等那一轮跑完再看，否则会出现"用户刚改方向，程序又插一条继续"。
+        val queued = SendQueue.takeAll(sessionId)
+        if (queued.isNotEmpty()) {
+            val merged = Watch.mergeQueued(queued.map { it.text })
+            SendQueue.block(sessionId, false)
+            // 队列里的东西**不丢**：发不出去（比如这一轮是失败结束的）就原样还回去。
+            if (outcome == null || !TurnRunner.start(context, databasePath, sessionId, merged)) {
+                SendQueue.restore(sessionId, queued)
+            }
+            return
+        }
+
+        // 下面两步只对"正常结束"有意义。失败 / 取消 / 断流 / 撞线 / 轮数用尽——
+        // 一律停在这里，托管**不动**（保持原状态，等下一轮正常结束时再判）。
+        if (outcome == null || !outcome.finished || outcome.cancelled ||
+            outcome.truncated || outcome.cut != null || outcome.exhausted
+        ) {
+            return
+        }
+
+        // ② 压缩：到绝对线就压一次，压完再往下。
+        //
+        // 为什么必须在这里等它：托管那条消息是"再来一轮"，而撞线时再来一轮
+        // 只会立刻又撞。压缩是**继续的前提**，不是可选的优化。
+        val compressed = if (meterKey.isEmpty()) {
+            CompressResult.NotNeeded
+        } else {
+            AutoCompress.maybeRun(context, databasePath, sessionId, meterKey)
+        }
+        if (compressed == CompressResult.Failed) {
+            // 压缩没成：不继续。继续只会撞同一个墙，而且会连着撞。
+            WatchRepo.pause(databasePath, sessionId, "自动压缩没成，托管先停")
+            return
+        }
+
+        // ③ 托管。模型这一轮说过 stop 就先关掉，再判要不要继续——
+        // 顺序不能反：反了会先发一条"继续"，然后才把托管关掉。
+        if (outcome.watchStop) {
+            WatchRepo.stop(databasePath, sessionId)
+            NLog.i("Watch", "模型请求停止托管")
+            return
+        }
+        WatchRunner.maybeContinue(context, databasePath, sessionId, outcome)
+    }
+}
+
+/** 自动压缩那一步的结果。 */
+internal enum class CompressResult {
+    /** 不需要压（没到线，或者没开自动压缩）。 */
+    NotNeeded,
+
+    /** 压了，成功。 */
+    Done,
+
+    /** 需要压但没成（没有可用模型 / 压缩失败）。 */
+    Failed,
+}

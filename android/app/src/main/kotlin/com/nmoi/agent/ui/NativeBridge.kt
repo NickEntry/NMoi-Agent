@@ -484,6 +484,9 @@ internal object NativeBridge {
     /** 每个工具的默认说明（D536）：内置册「保持默认」开着时显示的就是这一份。 */
     external fun toolSpecsJson(): String
 
+    /** 一条会话的待办清单（D541）：`{revision, pending, items:[{id,text,state,…}]}`。只读。 */
+    external fun storageTodoJson(handle: Long, session: String): String
+
     /**
      * 按块列库里的问题（D451）：`{blocks:[{key,label,issues,repairable}], issues:[…], total}`。
      *

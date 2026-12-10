@@ -1912,6 +1912,28 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_toolNamesJson<'local>
     to_jstring(&mut env, text)
 }
 
+/// `NativeBridge.storageTodoJson(handle, session)`：一条会话的待办清单（D541）。只读。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_storageTodoJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    session: JString<'local>,
+) -> jstring {
+    let session = read_string(&mut env, &session);
+    let text = guarded(move || match session {
+        Some(session) => match c_string(session, "session") {
+            Ok(c_session) => take_json(crate::storage::nmoi_storage_todo_json(
+                handle as u64,
+                c_session.as_ptr(),
+            )),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
 /// `NativeBridge.toolSpecsJson()`：注册表里每个工具的默认说明（D536）。
 ///
 /// 内置册的「工具说明」那一层要用它显示「应用默认」。这里传 `0, 0`——不绑工作区、
