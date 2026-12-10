@@ -18,6 +18,7 @@
 //! Gemini 同理。这条写在 [`default_thinking_field`] 里，是本模块唯一的策略函数。
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::model::ModelProfile;
 use crate::provider::{

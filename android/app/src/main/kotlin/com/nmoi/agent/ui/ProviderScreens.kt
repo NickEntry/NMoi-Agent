@@ -1415,12 +1415,12 @@ private fun SearchRow(value: String, onChange: (String) -> Unit, placeholder: St
  * 但发请求前 core 还会再校验一次——那一道才是真闸，这里只是让他早点知道。
  */
 @Composable
-private fun ReasoningTiers(
+private fun ReasoningTiersBlock(
     tiers: Map<String, String>,
     onChange: (String, String) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        for (key in ReasoningTiers.Keys.ALL) {
+        for (key in ReasoningTiers.ALL) {
             val body = tiers[key].orEmpty()
             val bad = body.isNotBlank() && ReasoningTiers.problem(body) != null
             Row(
@@ -1428,7 +1428,7 @@ private fun ReasoningTiers(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = ReasoningTiers.Keys.label(key),
+                    text = ReasoningTiers.label(key),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.width(88.dp),
@@ -1436,7 +1436,7 @@ private fun ReasoningTiers(
                 ProviderField(
                     value = body,
                     onChange = { onChange(key, it) },
-                    placeholder = ReasoningTiers.Keys.example(key),
+                    placeholder = ReasoningTiers.example(key),
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -2578,7 +2578,7 @@ private fun ModelEditPage(
                                     "这一格决定发什么。键是档位（off / auto / none / low / high …），" +
                                         "值是一段 JSON，**原样并进请求体**。留空的档位什么都不发。",
                                 )
-                                ReasoningTiers(
+                                ReasoningTiersBlock(
                                     tiers = tiers,
                                     onChange = { key, body ->
                                         tiers = if (body.isBlank()) {
@@ -2589,8 +2589,8 @@ private fun ModelEditPage(
                                     },
                                 )
                                 Hint(
-                                    "例：DeepSeek 关思考要 `{"thinking":{"type":"disabled"}}`，" +
-                                        "填在 off 那一格；开思考只要 `{"reasoning_effort":"high"}`。" +
+                                    "例：DeepSeek 关思考要 `{\"thinking\":{\"type\":\"disabled\"}}`，" +
+                                        "填在 off 那一格；开思考只要 `{\"reasoning_effort\":\"high\"}`。" +
                                         "格式不对时这一页会当场拦下来，不会发出去再报错。",
                                 )
                             }
