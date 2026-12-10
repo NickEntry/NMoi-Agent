@@ -10061,3 +10061,65 @@ thinking=disabled  → 不检查
   JNI 103 对账通过；包内快照 4631 条 / `2026-12-10T12:47:12Z`。
 - **没实测**：真机上"进一个会话只开一次库"这件事（量尺是 `Start` 那几行与
   `Chat 预载 …` 的毫秒数，日志里已经埋好了）。
+
+## D540 每一档思考强度可以配一段整段 JSON（2026-12-10）
+
+用户要的：推理方言选成「自定义 JSON」时，能**按档位**填要发的参数。他给的例子是
+
+```json
+{"thinking":{"type":"disabled"},"reasoning_effort":"none"}
+```
+
+填在 `none`（或 `off`）那一档上——那正是 D538 里"关掉思考在 DeepSeek 上是假的"那件事的
+**通用解**，而不是为 DeepSeek 写一条特例。
+
+### 为什么现有两个入口都装不下
+
+- **常规字段**（`reasoning_effort` / `thinking.budget_tokens` / `output_config.effort` …）
+  只能表达"这一档叫什么"，表达不了"这一档还要额外带什么"。DeepSeek 关思考要的
+  `thinking.type=disabled` 那半个，任何字段族都装不进去。
+- **高级页的「自定义 Body」**是**整个模型一份**，不按档位区分。而"关"和"开"要发的形状
+  常常完全不同（关要 `{"thinking":{"type":"disabled"}}`，开只要
+  `{"reasoning_effort":"high"}`）——一个不按档位分的入口表达不了这件事。
+
+`ReasoningDialects` 里从前故意不给 `custom`，注释写着"自定义 JSON 的归宿是自定义 Body"。
+那个理由只对了一半，这一轮补上另一半。
+
+### 落点
+
+- **`ThinkingSetting.tier: Option<Value>`**：在 `apply` 的**最后**深合并（常规字段之后）。
+  用户写的东西永远在最后——他写了什么就该发什么。不让他整段接管，是因为那样他得把
+  常规字段也抄一遍，抄漏一处那一档就悄悄变了个意思。
+- **`ModelOverrides.thinking_tiers: BTreeMap<String, Value>`**：`tier_for` 按
+  **off → 实际档位 → auto** 的顺序找。
+  - `off` 单列一格：`ThinkingChoice::Off` 与 `Level(None)` 解析之后长得一模一样，
+    但用户在界面上点的是两件不同的事（"这一轮不要思考" vs "发 none 这个档位"）。
+- **ffi `apply_thinking`**：`off` 那条路从前直接 `disabled()`（一个字段都不注），
+  现在先看 `off` 那一格——这是 DeepSeek 那条路唯一能走通的地方。方言认 `custom`。
+- **`parse_thinking_tiers`**：三条界限——值必须是对象、键必须认得出、空对象等于没配。
+  拼错的键（`hgih`）点名报错：留着它永远匹配不上，属于最难查的一类。
+- **界面**：`ReasoningDialects` 加「自定义 JSON（按档位写）」，选中才露出那一块；
+  每格当场校验（括号配平 + 引号闭合），**不用 `org.json`**——它在 JVM 单测里是桩，
+  用了那条判据就只能在真机验。真正的闸在 core 那一侧。
+
+### 这一轮红了五轮，值得记的是最后两轮
+
+1. 缺 `serde_json::Value` 导入（E0425）；
+2. `ReasoningTiers.Keys` 是我瞎写的（真名是 `ReasoningTiers`），而且我把 `@Composable`
+   插到了两个 KDoc 之间——Kotlin 报的是 `This annotation is not repeatable`，
+   一眼看不出根因；
+3. 两条 Rust 测试的**前提**写错了：`profile()` 是 `supports_toggle = true`（只有开关、
+   没有档位），选具体档位会被 `emission` 裁成"不发"——那样测的是裁剪，不是覆盖；
+4. `empty` 当成档位键写进测试——它不是合法档位，被正确拒绝（**闸是对的，测试错了**）；
+5. 一条 Kotlin 用例说"多一个 `}`"，可那串其实配平了——**我以为的错不是错**。
+
+第 3、4、5 条是同一类：**断言写下去之前没有先问"这个东西真的存在吗"**。
+测试绿不绿取决于它测的东西存不存在，而这三处都是我先写断言、后想前提。
+
+### 验证
+
+- core **1100**（+2）；`verify` **48558774576**、`android-check`、`ci` **48558774478** 全绿；
+- APK：**22,559,022** / `79c22883`；七样齐、`cmp` 一致、JNI 103 对账通过；
+  包内快照 4631 条 / `2026-12-10T13:39:57Z`。
+- **没实测**：真机上把方言选成「自定义 JSON」、填一格、发一轮——判据是那一格的键真的
+  出现在请求体里（日志 → 请求能看到）。
