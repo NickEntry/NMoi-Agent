@@ -824,7 +824,6 @@ fn parse_thinking_field(root: &Value) -> FfiResult<Option<ThinkingField>> {
 ///   拼错的键（`hgih`）留在表里永远匹配不上，属于最难查的一类。
 /// - **空对象等于没配**：用户把输入框清空是"不要这一段"，不是"要发一个空对象"。
 fn parse_thinking_tiers(root: &Value) -> FfiResult<std::collections::BTreeMap<String, Value>> {
-    use nmoi_core::provider::ThinkingEffort;
     let mut out = std::collections::BTreeMap::new();
     let Some(value) = field(root, "thinking_tiers") else {
         return Ok(out);
