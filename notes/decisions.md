@@ -10299,3 +10299,99 @@ core 不变（这一轮只动 Kotlin + ffi 出参）；`verify` / `android-check
 **同一类错第三次了**：写断言的时候没先确认那个 API 的真实签名。这一条已经进 D541 的
 教训里，这次再加一句——**Kotlin 的 `assertTrue` 有两个重载，写错顺序不会报"顺序错"，
 只会报类型不匹配**，而那条报错长得像"参数类型不对"，很容易往别处找。
+
+---
+
+## D544 按坑的类型全面体检：补 todo 面板、托管运行中那一行、删两处死代码（2026-12-10）
+
+用户原话（2026-12-10）：「我想在新会话再认真 review 一遍我们目前踩过的这些坑的类型
+（就是 review 看看有没有相同类型的问题在其他位置，进行一次全面审查）」。
+这一轮不加功能，按 `notes/pitfalls.md` 那八类逐类扫，**发现就改**。
+
+### 一、类型 6（存了但界面上指不出来）：todo 清单
+
+`TodoRepo` 的三个调用点只做"数还剩几条 / 拼托管那条继续消息的正文"，
+`settings(conversation, todo/<会话>)` 存了东西，**界面上指不出来**——违反铁律 ②。
+
+补 `TodoSheet.kt`：只读面板，列出条目 / 状态 / 备注。入口在**长按发送键的菜单**里
+（与发送队列同一层，那里已经是"这个会话的内部状态"的集散地）。打开时现读，`reloadKey`
+变了就重读。
+
+**不做勾选/编辑**：清单归模型管（D541 那段"为什么界面不能写"）。用户想改就说一句。
+状态用形状表达（勾 / 实心点 / 空心圈），不只换颜色。
+
+### 二、类型 1（写好了没人调用）：`WatchRunningRow`
+
+D542 写的 `WatchRunningRow` 零引用。后果不是"少一行字"：**托管跑着的时候屏幕上没有任何
+东西说它开着**——只有暂停之后那张卡。用户看不出"它现在自己在跑"，也就想不到要停。
+接在 `Composer` 最上面（`watch?.takeIf { !it.paused }`），与暂停卡分工：
+一个"它还在动"，一个"它停了等你"。
+
+### 三、类型 1（第二次）：`addTokens`
+
+`WatchRepo.addTokens` 是 D542 那次"从来没被调用过"的主角。这一轮扫到它**又一次零引用**——
+因为 D542 之后 `spend()` 照着它写了一遍（同一段 `copy(tokensUsed = ...)`），
+`WatchRunner` 用的是 `spend`。两份实现做同一件事，删掉 `addTokens`，只留返回会话的那一个。
+
+**这一条值得记**：同一类坑在一个函数上踩两次，中间只隔了一轮。判据不能只是"扫一遍零引用"，
+还得"同一个语义只许有一份实现"。
+
+### 四、类型 4（同一件事两个来源）：`searchReady` 与 `searchSummary`
+
+界面上存的是布尔（配没配），另有一个 `searchSummary` 专门拼"哪一家 · 几个工具"那句话，
+两处各读一次 `SearchRepository`，而 `searchSummary` 零引用。
+改成只留 `searchLabel: String?`（`null` = 没配），主色与读屏文案都从它推——
+读屏现在念得出**配了谁**，不必再点进去看。
+
+同类的 `SearchDot` / `AsrDot` 逐字相同、都零引用（界面用 tint 表达同一件事），一并删掉。
+
+### 五、类型 8（判据写死会变的东西）：工具数
+
+`tools.rs` 里 `assert_eq!(names.len(), 19)` 加两个 `contains` 循环，`specs.len()` 又数一次；
+`compress.rs` 里 `assert_eq!(specs.len(), 4)`。加一个工具要改三处，漏一处就红在
+"19 != 20"这种**数字**上——报错说的是数，不是"少了哪一个"。
+
+改成**名单与注册表集合相等**（`got.sort() == want.sort()`），条数从名单长度取。
+加工具时名单必须跟着改，漏了会点名缺哪一个；多注册一个没进名单的也会被挡（那会让模型
+多一个能调、界面多一个要解释的工具）。
+
+### 六、类型 7（静默降级）：`TodoRepo.load` 的 `getOrElse { emptyList() }`
+
+这一处是**有意**的，但从前没写为什么。补上：三处调用点里两处（托管判据、回执）没有
+显示失败的地方；清单是可再生的。代价也写清：库真坏了时用户看到的是"清单是空的"。
+真正要紧的是 `pending` 那个数偏小会让托管提前停——那是"停下来等用户"，不是"悄悄做错"。
+
+### 查过、没发现问题的（别重查）
+
+- 类型 1 全量扫 Kotlin `internal fun` 零引用：改完只剩 0 个（扫法见下）。
+- 类型 2 并发：`TurnRunner.release/finish` 的顺序、令牌化 `in_flight`、`queued` 参数化
+  三处都在 D543 修过，这一轮复核未回退。
+- 类型 3 全局单值：`SendQueue.sequence`、`StorageGate.checked` 是进程级，按设计就该全局。
+- 类型 5 签名跟调用点：`Composer` 51 个参数、`SendStopButton` 14 个、`MessageArea` 40 个，
+  没有重名；新增的三个参数都从调用点传到底。
+
+### 验证
+
+- 本机：`cargo fmt --all -- --check` 过；`check_page_margins` / `check_page_background` /
+  `check_swipe_row` / `check_settings_groups` / `check_page_ready` / `check_app_icon_aliases`
+  全过；`check_jni_symbols.sh --expected-only` 数到 **104**（这一轮没动 JNI）。
+- CI（`ee6bb92`）：`verify` **48607962904**、`android-check` **48607961529**、
+  `ci` **48607961051** 三份全绿。
+- CI（`12f2545`，删 `addTokens`）：`android-check` **48609283875**、`ci` **48609283950** 绿。
+- APK：**22,649,854** / sha256 前 32 `0296c40277e43099b28bfc7ade9ed767`（`ci` 48609283950）；
+  七样齐、`cmp` 一致；词表 6,367,257；快照 4648 条 / `2026-12-10T17:51:59Z`；JNI 104 对账过。
+- **未实测**：V261 那七条（真机）。
+
+### 零引用的扫法（留给下一个人）
+
+```bash
+cd /workspace/NMoi-Agent
+for f in $(grep -rhoP '(?<=^internal fun )\w+' android/app/src/main/kotlin/com/nmoi/agent/ui/*.kt | sort -u); do
+  n=$(grep -rw "$f" --include=*.kt android/ | wc -l)
+  [ "$n" -le 1 ] && echo "$n $f"
+done
+```
+
+`-le 1` 而不是 `-eq 1`：只出现在自己定义那一处的，`grep -w` 数到的是 1。
+判据不是"零引用就删"——`is_valid`、`from_uuid` 这一类是设计上由外部调用；
+要删的是**有同义实现**或者**本来就该被界面调**的那一类。
