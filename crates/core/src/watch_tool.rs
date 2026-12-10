@@ -62,11 +62,11 @@ impl Tool for WatchTool {
         })
     }
 
-    /// 与 `Todo` 一样：不碰盘、不联网，任何策略下都声明。
+    /// 与 `Todo` 一样：用 `WorkspaceRead` 这个无条件通过的位。
     ///
     /// 这一条是**能不能停下来**的关键——它没被声明，模型就只能被程序一直推着走。
     fn capability(&self) -> Capability {
-        Capability::None
+        Capability::WorkspaceRead
     }
 
     fn invoke(&self, args: &Value, ctx: &ToolContext<'_>) -> ToolOutcome {

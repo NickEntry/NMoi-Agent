@@ -80,12 +80,16 @@ impl Tool for TodoTool {
         })
     }
 
-    /// 不碰盘、不联网：**任何策略下都声明**。
+    /// 不碰盘、不联网：用 `WorkspaceRead` 这个**无条件通过**的位（`check` 里它直接 `Ok`）。
+    ///
+    /// 为什么不新增一个 `Capability::None`：那个枚举是"这台机器能做什么"的清单，
+    /// 界面按它渲染开关；塞一个"什么都不需要"进去会让那套 UI 多一格没有意义的开关。
+    /// 而这一条要的只是"任何策略下都声明"——`WorkspaceRead` 正好是这个语义。
     ///
     /// 这一条很要紧：托管模式下如果 todo 工具没被声明，模型就没法告诉你它做完了，
     /// 于是那套"看清单决定要不要继续"整个失效。
     fn capability(&self) -> Capability {
-        Capability::None
+        Capability::WorkspaceRead
     }
 
     fn invoke(&self, args: &Value, ctx: &ToolContext<'_>) -> ToolOutcome {

@@ -6575,6 +6575,10 @@ private fun Composer(
     queued: Int,
     onSaveAssistant: () -> Unit,
     onSaveUser: () -> Unit,
+    /** 这条会话的托管状态（D541）：`null` = 没开。长按菜单按它决定露不露「停止托管」。 */
+    watch: Watch.Session? = null,
+    onWatch: (Watch.Mode) -> Unit = {},
+    onWatchStop: () -> Unit = {},
     /** 待发的图片（D208）：输入框上方那排缩略图。 */
     pending: List<PendingImage>,
     onRemovePending: (Int) -> Unit,
