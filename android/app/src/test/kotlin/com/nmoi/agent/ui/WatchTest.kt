@@ -72,7 +72,7 @@ class WatchTest {
     @Test
     fun `这一轮没推进就暂停`() {
         val decision = Watch.decide(outcome(), task(), pending = 3, todoTouched = false, queued = 0)
-        assertTrue(decision is Watch.Decision.Pause, message = "没推进不该继续：$decision")
+        assertTrue("没推进不该继续：$decision", decision is Watch.Decision.Pause)
         assertTrue((decision as Watch.Decision.Pause).why.contains("没有推进"))
     }
 
@@ -148,7 +148,7 @@ class WatchTest {
             outcome(), forever(tokenBudget = 1_000, tokensUsed = 400),
             pending = 0, todoTouched = false, queued = 0,
         )
-        assertTrue(ok is Watch.Decision.Fire, message = "无限托管不看清单也不看推进：$ok")
+        assertTrue("无限托管不看清单也不看推进：$ok", ok is Watch.Decision.Fire)
 
         val spent = Watch.decide(
             outcome(), forever(tokenBudget = 1_000, tokensUsed = 1_000),
@@ -172,26 +172,26 @@ class WatchTest {
             goal = "",
             pending = "- [doing] 补齐 BodySheet 参数\n- [open] 补 V258 判据",
         )
-        assertTrue(text.startsWith("To-Do 未完成"), message = text)
-        assertTrue(text.contains("当前是托管状态，自动触发提醒继续任务"), message = text)
-        assertTrue(text.contains("补齐 BodySheet 参数"), message = text)
-        assertTrue(text.contains("Watch"), message = "要说清怎么停：$text")
+        assertTrue(text, text.startsWith("To-Do 未完成"))
+        assertTrue(text, text.contains("当前是托管状态，自动触发提醒继续任务"))
+        assertTrue(text, text.contains("补齐 BodySheet 参数"))
+        assertTrue("要说清怎么停：$text", text.contains("Watch"))
     }
 
     @Test
     fun `无限托管的提醒消息带 Goal`() {
         val text = Watch.message(Watch.Mode.Forever, "不断优化完善这个项目", pending = "")
-        assertTrue(text.contains("不断优化完善这个项目"), message = text)
-        assertTrue(text.contains("推进"), message = "要提醒它每轮都要推进：$text")
+        assertTrue(text, text.contains("不断优化完善这个项目"))
+        assertTrue("要提醒它每轮都要推进：$text", text.contains("推进"))
     }
 
     @Test
     fun `队列里多条合并成一条并带分隔符`() {
         val merged = Watch.mergeQueued(listOf("先别改这个", "把 build.md 更新一下"))
-        assertTrue(merged.contains("2 条消息"), merged)
-        assertTrue(merged.contains(Watch.SEPARATOR), merged)
-        assertTrue(merged.contains("以最后一条为准"), message = "要告诉它哪条算数：$merged")
-        assertTrue(merged.contains("先别改这个"), merged)
+        assertTrue(merged, merged.contains("2 条消息"))
+        assertTrue(merged, merged.contains(Watch.SEPARATOR))
+        assertTrue("要告诉它哪条算数：$merged", merged.contains("以最后一条为准"))
+        assertTrue(merged, merged.contains("先别改这个"))
     }
 
     /** 只有一条时原样发：加分隔符与"以最后一条为准"只是噪音。 */
