@@ -18,8 +18,9 @@
 
 use serde_json::{json, Value};
 
+use crate::policy::Capability;
 use crate::todo::{TodoList, TodoState};
-use crate::tools::{Capability, Tool, ToolContext, ToolOutcome};
+use crate::tools::{Tool, ToolContext, ToolOutcome};
 
 /// 一条待办最多多长。太长的清单在提醒消息里会把上下文吃掉一大块，
 /// 而"一件事"本来就不该写成一段话。

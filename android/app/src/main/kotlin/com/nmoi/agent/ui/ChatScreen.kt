@@ -6882,6 +6882,9 @@ private fun Composer(
                         onStop = onStop,
                         onSaveAssistant = onSaveAssistant,
                         onSaveUser = onSaveUser,
+                        watch = watch,
+                        onWatch = onWatch,
+                        onWatchStop = onWatchStop,
                     )
                 }
             }

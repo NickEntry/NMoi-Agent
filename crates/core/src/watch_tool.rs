@@ -17,7 +17,8 @@
 
 use serde_json::{json, Value};
 
-use crate::tools::{Capability, Tool, ToolContext, ToolOutcome};
+use crate::policy::Capability;
+use crate::tools::{Tool, ToolContext, ToolOutcome};
 
 /// 模型对托管模式的意思。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
