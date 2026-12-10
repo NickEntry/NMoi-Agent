@@ -537,6 +537,8 @@ pub fn seed_registry() -> ModelRegistry {
             structured_output: true,
             assistant_prefill: true, // Anthropic 原生支持以 assistant 结尾续写
             reasoning_replay_required: true, // 带工具调用的思考块必须回传
+            // Claude 走的是"所有历史都要回传"那一套，不需要末尾补空串（D538）。
+            reasoning_content_required: false,
         },
         thinking: ThinkingSetting::disabled(),
         reasoning: true,
