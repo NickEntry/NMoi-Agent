@@ -76,9 +76,14 @@ class WatchTest {
         assertTrue((decision as Watch.Decision.Pause).why.contains("没有推进"))
     }
 
-    /** 用户按停 → 不触发。他按的是"停"，不是"继续"。 */
+    /**
+     * 用户按停 → **停掉托管**，不是暂停（D542）。
+     *
+     * 他按的是"停"，不是"帮我停一下、之后再说"。所以不给「继续」——
+     * 要恢复他自己再开。
+     */
     @Test
-    fun `用户取消不触发`() {
+    fun `用户取消是停掉而不是暂停`() {
         val decision = Watch.decide(
             outcome(finished = false, cancelled = true),
             task(),
@@ -86,26 +91,38 @@ class WatchTest {
             todoTouched = true,
             queued = 0,
         )
-        assertTrue(decision is Watch.Decision.Skip)
+        assertTrue(decision, decision is Watch.Decision.Stop)
     }
 
+    /**
+     * 失败 / 断流 / 撞线 → **标成暂停**（D542）。
+     *
+     * 从前这几种是 `Skip`（什么都不做），于是托管挂在 `armed` 上、界面上看不出
+     * 它还在不在跑。标成暂停之后用户会看到"该会话托管任务暂停，请选择"，
+     * 而「继续」是按当前模型重来——端点卡住时换一个继续，这正是他要的。
+     */
     @Test
-    fun `失败和断流都不触发`() {
-        assertTrue(
-            Watch.decide(null, task(), pending = 3, todoTouched = true, queued = 0)
-                is Watch.Decision.Skip,
-        )
-        assertTrue(
-            Watch.decide(
+    fun `意外中断标成暂停而不是跳过`() {
+        for ((name, result) in listOf(
+            "失败" to Watch.decide(null, task(), pending = 3, todoTouched = true, queued = 0),
+            "断流" to Watch.decide(
                 outcome(cut = "tls"), task(), pending = 3, todoTouched = true, queued = 0,
-            ) is Watch.Decision.Skip,
-        )
-        assertTrue(
-            Watch.decide(
+            ),
+            "撞线" to Watch.decide(
                 outcome(finished = false, truncated = true), task(), pending = 3,
                 todoTouched = true, queued = 0,
-            ) is Watch.Decision.Skip,
-        )
+            ),
+            "没说完" to Watch.decide(
+                outcome(finished = false), task(), pending = 3, todoTouched = true, queued = 0,
+            ),
+        )) {
+            assertTrue(name, result is Watch.Decision.Pause)
+            assertEquals(
+                name,
+                Watch.PausedKind.Blocked,
+                (result as Watch.Decision.Pause).kind,
+            )
+        }
     }
 
     /**
@@ -115,13 +132,16 @@ class WatchTest {
      * 再给它一轮只会得到同样的一轮。
      */
     @Test
-    fun `轮数用尽不触发`() {
+    fun `轮数用尽标成暂停`() {
         val decision = Watch.decide(
             outcome(finished = false, exhausted = true), task(), pending = 3,
             todoTouched = true, queued = 0,
         )
-        assertTrue(decision is Watch.Decision.Skip)
-        assertTrue((decision as Watch.Decision.Skip).why.contains("轮数"))
+        assertTrue(decision, decision is Watch.Decision.Pause)
+        assertTrue(
+            (decision as Watch.Decision.Pause).why.contains("轮数"),
+            decision.why,
+        )
     }
 
     /** 队列里有用户消息：先发那些，托管等下一轮再判。 */
@@ -137,8 +157,9 @@ class WatchTest {
         val decision = Watch.decide(
             outcome(), task(fired = 8, maxFires = 8), pending = 3, todoTouched = true, queued = 0,
         )
-        assertTrue(decision is Watch.Decision.Pause)
-        assertTrue((decision as Watch.Decision.Pause).why.contains("触发次数"))
+        assertTrue(decision, decision is Watch.Decision.Pause)
+        assertTrue((decision as Watch.Decision.Pause).why.contains("触发次数"), decision.why)
+        assertEquals(Watch.PausedKind.Budget, decision.kind)
     }
 
     /** 无限托管不看清单，但**看 token 预算**（用户 2026-12-10 要求）。 */
@@ -154,8 +175,9 @@ class WatchTest {
             outcome(), forever(tokenBudget = 1_000, tokensUsed = 1_000),
             pending = 0, todoTouched = false, queued = 0,
         )
-        assertTrue(spent is Watch.Decision.Pause)
-        assertTrue((spent as Watch.Decision.Pause).why.contains("token"))
+        assertTrue(spent, spent is Watch.Decision.Pause)
+        assertTrue((spent as Watch.Decision.Pause).why.contains("token"), spent.why)
+        assertEquals(Watch.PausedKind.Budget, (spent as Watch.Decision.Pause).kind)
     }
 
     /** 没开托管：什么都不做，也不该报"暂停"。 */
@@ -163,6 +185,47 @@ class WatchTest {
     fun `没开托管就什么都不做`() {
         val decision = Watch.decide(outcome(), null, pending = 3, todoTouched = true, queued = 0)
         assertTrue(decision is Watch.Decision.Skip)
+    }
+
+    /**
+     * 暂停类别（D542）：界面按它决定给哪几个按钮。
+     *
+     * `Done` 不给「继续」——那等于问用户"要不要把一件已经做完的事再做一遍"。
+     */
+    @Test
+    fun `暂停类别决定界面给哪几个按钮`() {
+        val done = Watch.decide(outcome(), task(), pending = 0, todoTouched = true, queued = 0)
+        assertTrue(done, done is Watch.Decision.Stop)
+
+        val blocked = Watch.decide(null, task(), pending = 3, todoTouched = true, queued = 0)
+        assertEquals(Watch.PausedKind.Blocked, (blocked as Watch.Decision.Pause).kind)
+
+        val budget = Watch.decide(
+            outcome(), task(fired = 3, maxFires = 3), pending = 3, todoTouched = true, queued = 0,
+        )
+        assertEquals(Watch.PausedKind.Budget, (budget as Watch.Decision.Pause).kind)
+    }
+
+    /** `paused` 只看那一句在不在：空串 = 还在跑。 */
+    @Test
+    fun `paused 由 pausedWhy 决定`() {
+        assertTrue(task().paused.not())
+        assertTrue(task().copy(pausedWhy = "卡住了").paused)
+    }
+
+    /**
+     * token 上限 `0` = **真无限**（D542）：用户要"可以真无限，也可以设上限"。
+     *
+     * 这一条要钉住的是"不填就真的不限制"——写成"0 等于立刻到顶"的话，
+     * 用户留空会得到一轮都不跑。
+     */
+    @Test
+    fun `token 上限为零表示真无限`() {
+        val decision = Watch.decide(
+            outcome(), forever(tokenBudget = 0, tokensUsed = 9_999_999),
+            pending = 0, todoTouched = false, queued = 0,
+        )
+        assertTrue(decision, decision is Watch.Decision.Fire)
     }
 
     @Test

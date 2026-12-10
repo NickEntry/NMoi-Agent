@@ -33,7 +33,19 @@ import java.io.File
  */
 internal object NewChatDraft {
 
-    private const val FILE = "new-draft.json"
+    /**
+     * 桶名（D542）。
+     *
+     * 从前只有一份 `new-draft.json`——**新会话**的草稿。已有会话的待发附件在进程被杀
+     * 时会整个丢掉（文字有 `DraftStore` 兜着，附件没有）。现在按会话分文件：
+     * 新会话用 [NEW] 那个桶，其余用会话 id。
+     *
+     * 文件名里不带会话 id 以外的字符：会话 id 是 uuid，本来就安全。
+     */
+    const val NEW = "__new__"
+
+    private fun file(context: Context, bucket: String): File =
+        File(context.filesDir, "draft-$bucket.json")
 
     /** 一份新会话草稿。 */
     data class Snapshot(
@@ -55,14 +67,12 @@ internal object NewChatDraft {
         }
     }
 
-    private fun file(context: Context): File = File(context.filesDir, FILE)
-
     /**
      * 读一份。**读不出来给空**，并把原因写进日志：
      * 草稿坏了不该让聊天页打不开——它本来就是"还没打算留下的东西"。
      */
-    fun load(context: Context): Snapshot {
-        val target = file(context)
+    fun load(context: Context, bucket: String = NEW): Snapshot {
+        val target = file(context, bucket)
         if (!target.isFile) return Snapshot()
         return runCatching {
             val root = JSONObject(target.readText())
@@ -72,7 +82,7 @@ internal object NewChatDraft {
                 files = readFiles(root.optJSONArray("files")),
             )
         }.onFailure {
-            NLog.w("Draft", "新会话草稿读不出来（按空处理）：${it.message}")
+            NLog.w("Draft", "草稿读不出来（$bucket，按空处理）：${it.message}")
         }.getOrDefault(Snapshot())
     }
 
@@ -81,8 +91,8 @@ internal object NewChatDraft {
      *
      * 写临时文件再改名：写到一半被杀留下的是一个能读的旧草稿，不是半截 JSON。
      */
-    fun save(context: Context, snapshot: Snapshot) {
-        val target = file(context)
+    fun save(context: Context, bucket: String = NEW, snapshot: Snapshot) {
+        val target = file(context, bucket)
         if (snapshot.isEmpty) {
             if (target.exists()) target.delete()
             return
@@ -92,20 +102,20 @@ internal object NewChatDraft {
                 .put("text", snapshot.text)
                 .put("images", writeImages(snapshot.images))
                 .put("files", writeFiles(snapshot.files))
-            val temp = File(context.filesDir, "$FILE.tmp")
+            val temp = File(context.filesDir, "draft-$bucket.json.tmp")
             temp.writeText(root.toString())
             if (!temp.renameTo(target)) {
                 target.delete()
                 temp.renameTo(target)
             }
         }.onFailure {
-            NLog.w("Draft", "新会话草稿写不进去：${it.message}")
+            NLog.w("Draft", "草稿写不进去（$bucket）：${it.message}")
         }
     }
 
     /** 发出第一句之后调用：那份草稿已经有主了。 */
-    fun clear(context: Context) {
-        val target = file(context)
+    fun clear(context: Context, bucket: String = NEW) {
+        val target = file(context, bucket)
         if (target.exists()) target.delete()
     }
 

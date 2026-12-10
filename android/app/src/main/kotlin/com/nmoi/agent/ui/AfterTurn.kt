@@ -61,11 +61,17 @@ internal object AfterTurn {
             return
         }
 
-        // 下面两步只对"正常结束"有意义。失败 / 取消 / 断流 / 撞线 / 轮数用尽——
-        // 一律停在这里，托管**不动**（保持原状态，等下一轮正常结束时再判）。
+        // 托管那一轮跑完了（D542）：清掉 in-flight 标记。**这一步要在所有早返回之前**——
+        // 否则失败那一轮会把标记留在盘上，下次启动会把它当成"又崩了一次"。
+        WatchRepo.markInFlight(databasePath, sessionId, false)
+
+        // 非正常结束（失败 / 取消 / 断流 / 撞线 / 轮数用尽）：压缩跳过，
+        // 但**托管要判**——它会把这几类标成"暂停"（取消除外，那是用户的意思）。
+        // 从前这里直接 `return`，于是托管停在 `armed`，界面上看不出它还在不在跑。
         if (outcome == null || !outcome.finished || outcome.cancelled ||
             outcome.truncated || outcome.cut != null || outcome.exhausted
         ) {
+            WatchRunner.maybeContinue(context, databasePath, sessionId, outcome)
             return
         }
 

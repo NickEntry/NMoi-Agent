@@ -397,9 +397,16 @@ internal fun ChatScreen(
     // 托管（D541）：这条会话现在开着没有；`watchSheet` 是"要开哪一种"那个小面板。
     var watch by remember(sessionId) { mutableStateOf<Watch.Session?>(null) }
     var watchSheet by remember(sessionId) { mutableStateOf<Watch.Mode?>(null) }
+    var watchPending by remember(sessionId) { mutableStateOf(0) }
     LaunchedEffect(sessionId, reloadKey) {
         val sid = sessionId ?: return@LaunchedEffect
-        watch = withContext(Dispatchers.IO) { WatchRepo.load(databasePath, sid) }
+        val loaded = withContext(Dispatchers.IO) {
+            // 启动时先对账（D542）：盘上留着 `in_flight` 就是"上一轮没走完"。
+            // 这一步每次进会话都跑，因为"上一次是不是崩溃退出"只有盘上那个标记说得清。
+            WatchRepo.reconcileInFlight(databasePath, sid)
+        }
+        watch = loaded
+        watchPending = withContext(Dispatchers.IO) { TodoRepo.pending(databasePath, sid) }
     }
     /** 转写配齐了没有。那颗麦克风旁边的小圆点与读屏文案靠它。 */
     // 「＋」里那一行右边写什么：配了就是模型名，没配是「还没配」。
@@ -582,19 +589,27 @@ internal fun ChatScreen(
     //
     // 载入只在**进空白会话时**做一次：之后附件增删由下面那条 `LaunchedEffect` 写回，
     // 两者不能同时跑，否则"刚载入"会把用户刚删掉的那个附件又写回去。
+    // 待发附件按**会话**落盘（D542）。
+    //
+    // 从前只存新会话那一份：已有会话的待发附件在进程被杀时整个丢掉——文字有
+    // `DraftStore` 兜着，附件没有。而用户可能已经挑好了几张图、几个文件，
+    // 那是他花时间挑的。
+    //
+    // 载入只在**进这一条会话时**做一次（`draftKey` 变了才跑）：之后附件增删由下面
+    // 那条写回，两者不能同时跑，否则"刚载入"会把用户刚删掉的那个附件又写回去。
+    val attachmentBucket = sessionId ?: NewChatDraft.NEW
     LaunchedEffect(draftKey) {
-        if (sessionId != null) return@LaunchedEffect
-        val saved = withContext(Dispatchers.IO) { NewChatDraft.load(context) }
+        val saved = withContext(Dispatchers.IO) { NewChatDraft.load(context, attachmentBucket) }
         if (saved.text.isNotBlank() && draft.isBlank()) draft = saved.text
         if (saved.images.isNotEmpty() && pendingImages.isEmpty()) pendingImages = saved.images
         if (saved.files.isNotEmpty() && pendingFiles.isEmpty()) pendingFiles = saved.files
     }
-    LaunchedEffect(draft, pendingImages, pendingFiles, sessionId) {
-        if (sessionId != null) return@LaunchedEffect
+    LaunchedEffect(draft, pendingImages, pendingFiles, attachmentBucket) {
         delay(100)
         withContext(Dispatchers.IO) {
             NewChatDraft.save(
                 context,
+                attachmentBucket,
                 NewChatDraft.Snapshot(text = draft, images = pendingImages, files = pendingFiles),
             )
         }
@@ -1813,7 +1828,7 @@ internal fun ChatScreen(
                 DraftStore.save(context, draftKey, "")
                 // 新会话草稿也要**同步清掉**（D450）：它已经落成一条真会话了。
                 // 不清的话，下一次点「新会话」会把刚发出去的字与附件又摆回输入框。
-                NewChatDraft.clear(context)
+                NewChatDraft.clear(context, sessionId ?: NewChatDraft.NEW)
                 pendingImages = emptyList()
                 pendingFiles = emptyList()
                 notice = null
@@ -1827,6 +1842,7 @@ internal fun ChatScreen(
                         // 回填之后草稿也要跟上，否则切走再回来会丢掉它们。
                         NewChatDraft.save(
                             context,
+                            sid ?: NewChatDraft.NEW,
                             NewChatDraft.Snapshot(text = text, images = images, files = files),
                         )
                         notice = "建会话失败：原因在 设置 → 调试 → 日志"
@@ -2129,6 +2145,48 @@ internal fun ChatScreen(
                         // 只画**当前这个会话**的那一条：切走时它不该跟着过去。
                         pending = pending?.takeIf { it.session == sessionId },
                         live = live,
+                        // 托管暂停那张卡（D542）：只在"停着"时给，跑着的时候不给
+                        // （那是另一条细行，在输入岛上面）。
+                        watchPaused = watch?.takeIf { it.paused },
+                        watchPending = watchPending,
+                        onWatchResume = {
+                            val sid = sessionId
+                            if (sid != null) {
+                                scope.launch {
+                                    // 「继续」按**当前选的模型**重来（用户可能刚换过）——
+                                    // `TurnRunner` 每次都是现读助手/供应商/模型的，
+                                    // 所以这里只要发一条"继续"就够了，不必传模型。
+                                    val resumed = WatchRepo.resume(databasePath, sid)
+                                    watch = resumed
+                                    if (resumed != null) {
+                                        val todo = TodoRepo.load(databasePath, sid)
+                                        val body = Watch.message(
+                                            mode = resumed.mode,
+                                            goal = resumed.goal,
+                                            pending = todo.filter { it.state != "done" }
+                                                .joinToString("\n") { "- [${it.state}] ${it.text}" },
+                                        )
+                                        WatchRepo.markInFlight(databasePath, sid, true)
+                                        if (TurnRunner.startWatch(context, databasePath, sid, body)) {
+                                            notice = "托管已继续（当前模型）"
+                                        } else {
+                                            WatchRepo.markInFlight(databasePath, sid, false)
+                                            notice = "这一轮已经在跑了"
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        onWatchStopHere = {
+                            val sid = sessionId
+                            if (sid != null) {
+                                scope.launch {
+                                    WatchRepo.stop(databasePath, sid)
+                                    watch = null
+                                    notice = "托管已终止"
+                                }
+                            }
+                        },
                         // 重试就地渲染（D227）：这一轮的正文画在它身上，不在底部另起一块。
                         regenTarget = regenTarget,
                         inPlaceRegen = regenInPlace,
@@ -3796,6 +3854,11 @@ private fun MessageArea(
     onRetryMessage: (String) -> Unit = {},
     /** 点顶上那行"已移走 N 条"（D324）：摘要正文与还原在上一层，这里只管举手。 */
     onOpenCompacted: () -> Unit = {},
+    /** 托管暂停那张卡（D542）：`null` = 没开或还在跑。 */
+    watchPaused: Watch.Session? = null,
+    watchPending: Int = 0,
+    onWatchResume: () -> Unit = {},
+    onWatchStopHere: () -> Unit = {},
     /** 点那个圆圈叉号删线（D445）：删线 = 还原，原文一条都没删。 */
     onRemoveCompacted: () -> Unit = {},
     /** 删掉**某一条**分界线（D452）：线上那几条重新进请求，原文一条不删。 */
@@ -3999,6 +4062,18 @@ private fun MessageArea(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                )
+            }
+        }
+        // 托管暂停（D542）：放在最上面，因为它是"要你现在处理"的事——
+        // 压缩横幅、更早消息那些是"知道一下"，这一条是"它停着等你"。
+        watchPaused?.let { session ->
+            item(key = "watch-paused") {
+                WatchPausedCard(
+                    session = session,
+                    pending = watchPending,
+                    onResume = onWatchResume,
+                    onStop = onWatchStopHere,
                 )
             }
         }

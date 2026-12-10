@@ -49,6 +49,8 @@ internal object WatchRepo {
             tokensUsed = 0,
             lastReason = "",
             pausedWhy = "",
+            pausedKind = Watch.PausedKind.None,
+            inFlight = false,
         ),
     )
 
@@ -64,9 +66,69 @@ internal object WatchRepo {
      * 与 [stop] 的区别：`stop` 是"结束了"，`pause` 是"停了、原因在这儿"——
      * 界面要能把那句原因摆出来，用户才知道该不该再开。
      */
-    suspend fun pause(databasePath: String, sessionId: String, why: String): Boolean {
+    suspend fun pause(
+        databasePath: String,
+        sessionId: String,
+        why: String,
+        kind: Watch.PausedKind = Watch.PausedKind.Blocked,
+    ): Boolean {
         val current = load(databasePath, sessionId) ?: return false
-        return save(databasePath, sessionId, current.copy(pausedWhy = why))
+        return save(databasePath, sessionId, current.copy(pausedWhy = why, pausedKind = kind))
+    }
+
+    /**
+     * 从暂停里恢复（D542）：清掉暂停原因，`fired` **不清**。
+     *
+     * 为什么不清 `fired`：那个数管的是保险丝。用户点一次「继续」就把它归零，
+     * 等于那道闸可以被无限绕过——而它存在的理由正是"别让它自己一直转"。
+     * 真要重来一遍，那是「终止」再「开」的事。
+     */
+    suspend fun resume(databasePath: String, sessionId: String): Watch.Session? {
+        val current = load(databasePath, sessionId) ?: return null
+        val next = current.copy(pausedWhy = "", pausedKind = Watch.PausedKind.None)
+        return if (save(databasePath, sessionId, next)) next else null
+    }
+
+    /**
+     * 标记"托管正在发一轮"（D542）。
+     *
+     * **必须在真的发出去之前写进盘**：进程在那一轮中途被杀的话，盘上这个标记
+     * 就是下次启动唯一能知道"上一轮没走完"的证据。
+     */
+    suspend fun markInFlight(databasePath: String, sessionId: String, on: Boolean): Boolean {
+        val current = load(databasePath, sessionId) ?: return false
+        if (current.inFlight == on) return true
+        return save(databasePath, sessionId, current.copy(inFlight = on))
+    }
+
+    /**
+     * 启动时对账（D542）：盘上留着 `in_flight = true` 的托管，说明上一轮没走完。
+     *
+     * 标成暂停而不是直接停：那一轮可能是"端点卡住"、"程序被系统杀了"、"崩溃"——
+     * 三种都不该由程序替用户决定"就这么算了"。他要的是看到一句
+     * 「该会话托管任务暂停，请选择」然后自己点终止或继续。
+     */
+    suspend fun reconcileInFlight(databasePath: String, sessionId: String): Watch.Session? {
+        val current = load(databasePath, sessionId) ?: return null
+        if (!current.inFlight) return current
+        val next = current.copy(
+            inFlight = false,
+            pausedWhy = "上一轮没有正常结束（程序退出或崩溃）",
+            pausedKind = Watch.PausedKind.Blocked,
+        )
+        return if (save(databasePath, sessionId, next)) next else current
+    }
+
+    /** 触发了一次之后把这一轮烧掉的 token 累加进去（D542）。 */
+    suspend fun spend(
+        databasePath: String,
+        sessionId: String,
+        tokens: Long,
+    ): Watch.Session? {
+        if (tokens <= 0) return load(databasePath, sessionId)
+        val current = load(databasePath, sessionId) ?: return null
+        val next = current.copy(tokensUsed = current.tokensUsed + tokens)
+        return if (save(databasePath, sessionId, next)) next else null
     }
 
     /** 触发了一次：`fired` +1，记下理由，清掉上一次的暂停原因。 */
@@ -104,6 +166,8 @@ internal object WatchRepo {
             .put("tokens_used", session.tokensUsed)
             .put("last_reason", session.lastReason)
             .put("paused_why", session.pausedWhy)
+            .put("paused_kind", session.pausedKind.wire)
+            .put("in_flight", session.inFlight)
         NmoiFfi.settingsPut(handle, SettingsScope.Conversation, key(sessionId), doc).map { }
     }.isSuccess
 
@@ -124,6 +188,8 @@ internal object WatchRepo {
             tokensUsed = doc.optLong("tokens_used", 0),
             lastReason = doc.optString("last_reason", ""),
             pausedWhy = doc.optString("paused_why", ""),
+            pausedKind = Watch.PausedKind.parse(doc.optString("paused_kind", "")),
+            inFlight = doc.optBoolean("in_flight", false),
         )
     }
 }
@@ -143,7 +209,10 @@ internal object WatchRunner {
         sessionId: String,
         outcome: TurnOutcome?,
     ) {
-        val session = WatchRepo.load(databasePath, sessionId) ?: return
+        var session = WatchRepo.load(databasePath, sessionId) ?: return
+        // 先记账（D542）：这一轮烧掉的 token 要进累计，否则"到多少就停"永远不会触发。
+        // 放在判据之前——这一轮的钱已经花了，不管下一轮继不继续。
+        session = WatchRepo.spend(databasePath, sessionId, outcome?.tokens ?: 0) ?: session
         val todo = TodoRepo.load(databasePath, sessionId)
         val pending = todo.count { it.state != "done" }
         val decision = Watch.decide(
@@ -161,8 +230,8 @@ internal object WatchRunner {
                 NLog.i("Watch", "托管结束：${decision.why}")
             }
             is Watch.Decision.Pause -> {
-                WatchRepo.pause(databasePath, sessionId, decision.why)
-                NLog.w("Watch", "托管暂停：${decision.why}")
+                WatchRepo.pause(databasePath, sessionId, decision.why, decision.kind)
+                NLog.w("Watch", "托管暂停（${decision.kind.wire}）：${decision.why}")
             }
             is Watch.Decision.Fire -> {
                 val body = Watch.message(
@@ -171,6 +240,9 @@ internal object WatchRunner {
                     pending = todo.filter { it.state != "done" }
                         .joinToString("\n") { "- [${it.state}] ${it.text}" },
                 )
+                // **先落盘再发**（D542）：进程在那一轮中途被杀的话，盘上这个标记
+                // 是下次启动唯一能知道"上一轮没走完"的证据。
+                WatchRepo.markInFlight(databasePath, sessionId, true)
                 if (TurnRunner.startWatch(context, databasePath, sessionId, body)) {
                     WatchRepo.recordFire(databasePath, sessionId, decision.reason)
                     NLog.i("Watch", "托管继续（${decision.reason}）")

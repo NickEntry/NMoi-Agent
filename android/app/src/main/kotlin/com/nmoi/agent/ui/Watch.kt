@@ -45,6 +45,32 @@ internal object Watch {
         }
     }
 
+    /** 暂停的类别（D542）：界面按它决定给哪几个按钮。 */
+    enum class PausedKind(val wire: String) {
+        /** 还在跑。 */
+        None(""),
+
+        /**
+         * 意外中断：失败、断流、撞线、或者"这一轮没推进"。
+         *
+         * 这一类的「继续」是按**现在选的模型**重来一次——用户可能刚把模型换掉，
+         * 那正是他想要的（"某个端点卡住了，换一个继续"）。
+         */
+        Blocked("blocked"),
+
+        /** 做完了：清单全勾完、或者模型主动 stop。 */
+        Done("done"),
+
+        /** 到顶了：触发次数 / token 上限。 */
+        Budget("budget"),
+        ;
+
+        companion object {
+            fun parse(wire: String): PausedKind =
+                entries.firstOrNull { it.wire == wire } ?: None
+        }
+    }
+
     /** 托管的运行状态。 */
     enum class State(val wire: String) {
         Off("off"),
@@ -79,7 +105,12 @@ internal object Watch {
         val fired: Int = 0,
         /** 连续触发次数的上限（保险丝）。`0` = 不限制。 */
         val maxFires: Int = 0,
-        /** 无限托管的 token 上限（这一次托管累计）。`0` = 不限制。 */
+        /**
+         * 无限托管的 token 上限（这一次托管累计）。
+         *
+         * `0` = **不限制**（用户 2026-12-10：「可以真无限，也可以设 token 消耗上限」）。
+         * 两种都合法——不填就是真无限，填了就到顶停。
+         */
         val tokenBudget: Long = 0,
         /** 已经烧掉多少（按每轮 `usage` 累加）。 */
         val tokensUsed: Long = 0,
@@ -87,6 +118,31 @@ internal object Watch {
         val lastReason: String = "",
         /** 停下来时的那一句（给用户看）。空 = 还在跑。 */
         val pausedWhy: String = "",
+        /**
+         * 停下来的**类别**（D542）。空串 = 还在跑。
+         *
+         * 为什么要有它：界面上「暂停」那张卡要给两个按钮（终止 / 继续），
+         * 而"该不该给"取决于为什么停：
+         *
+         * - [PausedKind.Blocked]：意外中断（失败 / 断流 / 撞线 / 没推进）——**要给**，
+         *   而且"继续"要按**当前选的模型**重来一次（换模型是这一整套的用法之一）。
+         * - [PausedKind.Done]：清单做完了 / 模型主动 stop——只给「终止」，
+         *   给「继续」等于问用户"要不要硬把一件已经做完的事再做一遍"。
+         * - [PausedKind.Budget]：到顶了——给「继续」等于绕过用户自己定的上限，
+         *   要让它明确知道那意味着什么。
+         */
+        val pausedKind: PausedKind = PausedKind.None,
+        /**
+         * 托管**正在发**的那一轮的标记（D542）。
+         *
+         * 为什么要有它：`TurnRunner` 是进程级的，进程被杀之后托管状态还停在
+         * `armed`，再进来时没人知道"上一轮到底跑完了没有"。留着这个标记的话，
+         * 启动时看到它还是 `true` 就知道"上一轮没走完"——那正是要标暂停的情形。
+         *
+         * 写进库的时机是**发之前**（`in_flight = true`），清掉的时机是收尾。
+         * 中途崩溃 → 标记留在盘上 → 下次启动按"意外中断"处理。
+         */
+        val inFlight: Boolean = false,
     ) {
         val isForever: Boolean get() = mode == Mode.Forever
 
@@ -100,6 +156,9 @@ internal object Watch {
             }
             return null
         }
+
+        /** 停下来的类别：`pausedWhy` 空着就是还在跑。 */
+        val paused: Boolean get() = pausedWhy.isNotBlank()
     }
 
     /**
@@ -119,27 +178,50 @@ internal object Watch {
         queued: Int,
     ): Decision {
         if (session == null) return Decision.Skip("没开托管")
-        // ① 正常结束才算。这一条把取消、失败、断流、撞线、轮数用尽全挡在外面。
-        if (outcome == null) return Decision.Skip("这一轮没跑完（失败或没结果）")
-        if (outcome.cancelled) return Decision.Skip("用户按了停止")
-        if (outcome.cut != null) return Decision.Skip("连接断了（等重试）")
-        if (outcome.truncated) return Decision.Skip("撞了绝对线（先压缩）")
-        if (outcome.exhausted) return Decision.Skip("轮数用尽：这个模型不肯收尾")
-        if (!outcome.finished) return Decision.Skip("这一轮没正常说完")
+        // 用户按停：**不标暂停**。他按的是"停"，不是"帮我停一下、之后再说"。
+        // 托管就这么停着（文档里那句话是"用户取消不触发"），要恢复他自己再开。
+        if (outcome?.cancelled == true) {
+            return Decision.Stop("用户按了停止")
+        }
+        // 意外中断：这些**要标成暂停**（用户 2026-12-10 的要求）。
+        //
+        // 从前这几种是 `Skip`——什么都不做，托管状态留在 `armed`。
+        // 问题在于：那一轮没跑完，而程序不会自己再试一次（重试失败就是失败了），
+        // 于是托管就那样挂着，用户看不出"它到底还在不在跑"。
+        // 标成暂停之后界面会说"该会话托管任务暂停，请选择：终止 / 继续"，
+        // 而「继续」是按**当前选的模型**重来——端点卡住时换一个继续，这正是他要的。
+        if (outcome == null) {
+            return Decision.Pause("这一轮失败了（重试也没成）", PausedKind.Blocked)
+        }
+        if (outcome.cut != null) {
+            return Decision.Pause("连接断了（${outcome.cut}）", PausedKind.Blocked)
+        }
+        if (outcome.truncated) {
+            return Decision.Pause("撞了绝对线，压缩也没成", PausedKind.Blocked)
+        }
+        if (outcome.exhausted) {
+            return Decision.Pause("轮数用尽：这个模型不肯收尾", PausedKind.Blocked)
+        }
+        if (!outcome.finished) {
+            return Decision.Pause("这一轮没正常说完", PausedKind.Blocked)
+        }
         // 用户插的话优先：先把他那几条发出去，托管等下一轮再判。
+        // 这一条**不是**暂停——它只是"等一等"，下一轮正常结束会接着走。
         if (queued > 0) return Decision.Skip("队列里有用户消息，先发那些")
         // 保险丝
-        session.exhausted()?.let { return Decision.Pause(it) }
+        session.exhausted()?.let { return Decision.Pause(it, PausedKind.Budget) }
 
         if (session.isForever) {
             return Decision.Fire(session, reason = "无限托管")
         }
-        // ② 任务托管：清单空 = 做完了。
+        // ② 任务托管：清单空 = 做完了。`Stop` 带 `Done` 类别——
+        // 界面上只给「终止」，不给「继续」（给的话等于问"要不要把做完的事再做一遍"）。
         if (pending == 0) return Decision.Stop("To-Do 全部完成")
         // ③ 这一轮没推进 → 暂停。**这一条是防死循环的唯一一道闸。**
         if (!todoTouched) {
             return Decision.Pause(
                 "上一轮没有推进任何一条 To-Do（它说要做，但没动清单）",
+                PausedKind.Blocked,
             )
         }
         return Decision.Fire(session, reason = "还有 $pending 条未完成")
@@ -156,8 +238,12 @@ internal object Watch {
         /** 停掉托管（任务完成，或者模型说了 stop）。 */
         data class Stop(val why: String) : Decision
 
-        /** 暂停（没推进 / 到顶），等用户决定。 */
-        data class Pause(val why: String) : Decision
+        /**
+         * 暂停（没推进 / 到顶），等用户决定。
+         *
+         * `kind` 决定界面给哪几个按钮（见 [PausedKind]）。
+         */
+        data class Pause(val why: String, val kind: PausedKind) : Decision
     }
 
     /**

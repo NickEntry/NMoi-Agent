@@ -38,7 +38,9 @@ internal fun WatchSheet(
     onDismiss: () -> Unit,
 ) {
     var goal by remember { mutableStateOf("") }
-    var budget by remember { mutableStateOf(DEFAULT_BUDGET.toString()) }
+    // 默认空着 = 真无限（D542）：用户要"可以真无限，也可以设上限"，
+    // 那么默认就该是"没设"，而不是替他填一个数。
+    var budget by remember { mutableStateOf("") }
 
     SheetFrame(
         title = if (mode == Watch.Mode.Task) "任务托管" else "无限托管",
@@ -78,21 +80,30 @@ internal fun WatchSheet(
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = "消耗上限（token）——到顶就停",
+                    text = "消耗上限（token）——到顶就停。**留空 = 真无限**。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 WatchField(
                     value = budget,
                     onChange = { budget = it.filter { ch -> ch.isDigit() } },
-                    placeholder = DEFAULT_BUDGET.toString(),
+                    placeholder = "留空 = 不限制",
                     minHeight = 44.dp,
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "这一笔是这一次托管累计的，关掉再开就从 0 算。不填就是 $DEFAULT_BUDGET。",
+                    text = if (budget.isBlank()) {
+                        "不限制：它会一直跑到你按停、或者模型调 Watch stop。" +
+                            "每一轮烧的都是你的钱，界面上会一直显示已经用了多少。"
+                    } else {
+                        "这一笔是这一次托管累计的（每轮的真实用量相加），关掉再开就从 0 算。"
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (budget.isBlank()) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
             }
             Spacer(Modifier.height(16.dp))
@@ -109,10 +120,9 @@ internal fun WatchSheet(
                     primary = true,
                     enabled = ready,
                     onClick = {
-                        onStart(
-                            goal.trim(),
-                            budget.trim().toLongOrNull() ?: DEFAULT_BUDGET,
-                        )
+                        // 留空 = 0 = 真无限（D542）。不再兜一个默认值：
+                        // 用户没填就是没填，替他定一个数等于替他决定花多少钱。
+                        onStart(goal.trim(), budget.trim().toLongOrNull() ?: 0)
                     },
                 )
             }
@@ -121,8 +131,6 @@ internal fun WatchSheet(
     }
 }
 
-/** 无限托管的默认预算：够跑几十轮，又不至于一夜之间烧穿。 */
-private const val DEFAULT_BUDGET = 500_000L
 
 /**
  * 一行输入。

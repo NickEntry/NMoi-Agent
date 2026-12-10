@@ -36,6 +36,8 @@ internal data class TurnOutcome(
     val todoTouched: Boolean = false,
     /** 模型这一轮请求停掉托管没有（D541）：`Watch action=stop`。 */
     val watchStop: Boolean = false,
+    /** 这一轮真实烧掉的 token（D542）：无限托管的上限靠它累计。`0` = 端点没回。 */
+    val tokens: Long = 0,
     val compression: CompressionSignal?,
     /** 连接中途断了（D327）：残文已经落库并标成没说完，界面要说的不是"到了绝对线"。 */
     val cut: String? = null,
@@ -759,6 +761,7 @@ internal object TurnRepository {
             exhausted = envelope.optBoolean("exhausted", false),
             todoTouched = envelope.optBoolean("todo_touched", false),
             watchStop = envelope.optBoolean("watch_stop", false),
+            tokens = envelope.optJSONObject("usage")?.optLong("total", 0) ?: 0,
             // 断流那一版（D327）：`cut` 只在断流时非空，别的收尾原因不借这个字段。
             cut = envelope.optString("cut", "").takeIf { it.isNotEmpty() },
             shrunk = envelope.optJSONObject("shrunk")?.let { row ->
@@ -827,6 +830,7 @@ internal object TurnRepository {
             exhausted = report?.optBoolean("exhausted", false) ?: false,
             todoTouched = envelope.optBoolean("todo_touched", false),
             watchStop = envelope.optBoolean("watch_stop", false),
+            tokens = envelope.optJSONObject("usage")?.optLong("total", 0) ?: 0,
             cut = report?.optString("cut", "")?.takeIf { it.isNotEmpty() },
             compression = envelope.optJSONObject("compression")?.let { signal ->
                 val trigger = signal.optJSONObject("trigger")?.optString("kind", "") ?: ""
