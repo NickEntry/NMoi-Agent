@@ -2811,9 +2811,10 @@ mod tests {
         let names = registry.names();
         // 六个文件工具 + 两把 shell（`System-Shell` D159、`WorkSpace-EnvirShell` D172）
         // + 模型改消息（`edit_unit` D177 / `edit_message` D431）+ 找消息与读报告（D431）
-        // + 把图拉进上下文（`View-Media` D248）+ 把视频抽成帧（`Media-Frames` D529）。
+        // + 把图拉进上下文（`View-Media` D248）+ 把视频抽成帧（`Media-Frames` D529）
+        // + 待办清单（`Todo` D541）+ 托管叫停（`Watch` D541）。
         // 两把 shell 的**声明**另有门控，这里只验"注册表里有、描述齐全"。
-        assert_eq!(names.len(), 17, "{names:?}");
+        assert_eq!(names.len(), 19, "{names:?}");
         for name in [
             "System-Shell",
             "WorkSpace-EnvirShell",

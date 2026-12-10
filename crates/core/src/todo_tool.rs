@@ -143,7 +143,7 @@ impl Tool for TodoTool {
                     out.pop();
                     out
                 };
-                return ToolOutcome::ok(text);
+                ToolOutcome::ok(text)
             }
             "add" => {
                 let Some(text) = args.get("text").and_then(Value::as_str) else {
@@ -167,7 +167,7 @@ impl Tool for TodoTool {
                 let id = guard.add(text, now);
                 let receipt = guard.receipt(&format!("已记下 {id}（open）。"));
                 mark_touched(ctx);
-                return ToolOutcome::ok(receipt);
+                ToolOutcome::ok(receipt)
             }
             "update" => {
                 let Some(id) = args.get("id").and_then(Value::as_str) else {

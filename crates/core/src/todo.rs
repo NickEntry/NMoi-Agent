@@ -67,6 +67,12 @@ pub struct TodoList {
     /// 每次**真的**改动 +1。`read` 不加——它要能区分"读过"和"干过"。
     #[serde(default)]
     pub revision: u64,
+    /// 已经发出去过的最大编号（D541）。
+    ///
+    /// 不靠"当前最大 id + 1"算：删掉 `t2` 之后最大变成 `t1`，下一个又会是 `t2`——
+    /// 而那条 `t2` 是另一样东西。托管模式按 id 引用时会指错，而回执里看不出区别。
+    #[serde(default)]
+    pub seq: u64,
     #[serde(default)]
     pub items: Vec<TodoItem>,
 }
@@ -88,24 +94,13 @@ impl TodoList {
         self.items.iter().find(|item| item.id == id)
     }
 
-    /// 下一个 id：`t1` / `t2` ……按**当前最大编号 + 1**，删掉的号不复用。
-    ///
-    /// 不复用是有意的：托管模式按 id 引用某一条，复用会让"删了 t2 又建一个 t2"
-    /// 变成两条不同的东西共用一个名字，而回执里看不出区别。
-    fn next_id(&self) -> String {
-        let max = self
-            .items
-            .iter()
-            .filter_map(|item| item.id.strip_prefix('t'))
-            .filter_map(|digits| digits.parse::<u64>().ok())
-            .max()
-            .unwrap_or(0);
-        format!("t{}", max + 1)
-    }
-
     /// 新建一条。返回新 id。
+    ///
+    /// 编号来自 [`Self::seq`]（只涨不落），**不是**"当前最大 id + 1"：
+    /// 删掉 `t2` 之后最大变成 `t1`，那样下一个又会是 `t2`——而它是另一样东西。
     pub fn add(&mut self, text: &str, now: i64) -> String {
-        let id = self.next_id();
+        self.seq += 1;
+        let id = format!("t{}", self.seq);
         self.items.push(TodoItem {
             id: id.clone(),
             text: text.trim().to_string(),
@@ -212,7 +207,7 @@ impl TodoList {
             out.push(' ');
             out.push_str(&item.text);
             if let Some(note) = &item.note {
-                out.push_str("（");
+                out.push('（');
                 out.push_str(note);
                 out.push('）');
             }
