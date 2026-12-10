@@ -7,7 +7,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::schema;
 
-pub const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 23;
 
 /// 迁移前先跑的一段 Rust（比如"列不存在才加"）。
 pub type Prepare = fn(&Connection) -> Result<(), rusqlite::Error>;
@@ -130,6 +130,11 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 22,
         sql: schema::SCHEMA_V22,
+        prepare: None,
+    },
+    Migration {
+        version: 23,
+        sql: schema::SCHEMA_V23,
         prepare: None,
     },
 ];
@@ -285,6 +290,50 @@ mod tests {
         assert_eq!(meta_version(&conn).unwrap(), Some(SCHEMA_VERSION));
         // 幂等
         assert_eq!(migrate(&mut conn, SCHEMA_VERSION).unwrap(), SCHEMA_VERSION);
+    }
+
+    /// v22 → v23：加一条 `(conv_id, unit_id)` 索引，数据一条不动（D539）。
+    #[test]
+    fn v23_adds_the_unit_count_index_without_touching_rows() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        assert_eq!(migrate(&mut conn, 22).unwrap(), 22);
+        conn.execute(
+            "INSERT INTO conversations(id, title, created_at, updated_at, schema_version, device_origin)
+             VALUES ('c1', 't', 0, 0, 22, 'dev')",
+            [],
+        )
+        .unwrap();
+        for seq in 1..=3 {
+            conn.execute(
+                "INSERT INTO messages(id, conv_id, unit_id, unit_kind, unit_closed, seq, role, source,
+                                      form, tokens, created_at, logical_clock)
+                 VALUES (?1, 'c1', ?2, 'turn', 1, ?3, 'user', 'history', 'full', 1, 0, ?3)",
+                rusqlite::params![format!("m{seq}"), format!("u{seq}"), seq],
+            )
+            .unwrap();
+        }
+
+        assert_eq!(migrate(&mut conn, SCHEMA_VERSION).unwrap(), SCHEMA_VERSION);
+
+        // 数据一条不少
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 3, "迁移不该动数据");
+
+        // 索引真的在，而且那条查询能用上它
+        let plan: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN
+                 SELECT COUNT(DISTINCT unit_id) FROM messages WHERE conv_id = 'c1'",
+                [],
+                |row| row.get::<_, String>(3),
+            )
+            .unwrap();
+        assert!(
+            plan.contains("messages_by_conv_unit"),
+            "这条查询该走新索引，实际计划：{plan}"
+        );
     }
 
     /// v17 → v18：会话多一列 `workspace_id`，老数据一条不少，默认是 `NULL`（跟助手）。

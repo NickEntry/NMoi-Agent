@@ -25,7 +25,7 @@ use nmoi_storage::versions::VersionView;
 use nmoi_storage::{OpenOutcome, Storage};
 use serde_json::{json, Value};
 
-use crate::handles::{insert_storage, remove_storage, with_storage};
+use crate::handles::{insert_storage_counted, remove_storage, with_storage};
 use crate::json::{read_opt_str, read_str, run_json, FfiError, FfiResult};
 
 fn storage_error(error: impl std::fmt::Display) -> FfiError {
@@ -67,12 +67,15 @@ pub extern "C" fn nmoi_storage_open_json(path: *const c_char) -> *mut c_char {
         match Storage::open(path) {
             Ok(OpenOutcome::Ready(storage)) => {
                 let device = storage.device_id().to_string();
-                let handle = insert_storage(storage);
+                // D539：同一路径已经开着就复用（`shared: true`），不再新开一条连接。
+                // 开一次库 500 ms 上下，而进一个会话要读十几次。
+                let (handle, shared) = insert_storage_counted(storage);
                 Ok(json!({
                     "state": "ready",
                     "handle": handle,
                     "path": path,
                     "device_id": device,
+                    "shared": shared,
                 }))
             }
             Ok(OpenOutcome::Blocked(blocked)) => Ok(json!({
@@ -101,12 +104,13 @@ pub extern "C" fn nmoi_storage_open_forced_json(path: *const c_char) -> *mut c_c
         match Storage::open(path) {
             Ok(OpenOutcome::Ready(storage)) => {
                 let device = storage.device_id().to_string();
-                let handle = insert_storage(storage);
+                let (handle, shared) = insert_storage_counted(storage);
                 Ok(json!({
                     "state": "ready",
                     "handle": handle,
                     "path": path,
                     "device_id": device,
+                    "shared": shared,
                     "forced": false,
                     "issues": 0,
                 }))
@@ -117,12 +121,13 @@ pub extern "C" fn nmoi_storage_open_forced_json(path: *const c_char) -> *mut c_c
                 let issues = blocked.report().issues.len();
                 let (storage, _) = blocked.accept();
                 let device = storage.device_id().to_string();
-                let handle = insert_storage(storage);
+                let (handle, shared) = insert_storage_counted(storage);
                 Ok(json!({
                     "state": "ready",
                     "handle": handle,
                     "path": path,
                     "device_id": device,
+                    "shared": shared,
                     // `forced:true` = 这个库是在"没通过校验"的状态下被打开的。
                     // 界面拿它去标一条常驻提示，不是一次性 toast。
                     "forced": true,

@@ -2397,6 +2397,18 @@ internal fun ChatScreen(
                         pickVideo.launch("video/*")
                     },
                     onPlus = { plusMenu = true },
+                    // 与「＋ → 录一段」同一条路：权限问过就直接开录。
+                    onRecord = {
+                        val granted = ContextCompat.checkSelfPermission(
+                            context,
+                            android.Manifest.permission.RECORD_AUDIO,
+                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            startRecording()
+                        } else {
+                            askMic.launch(android.Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
                     onSearch = { searchOpen = true },
                     searchReady = searchReady,
                     onTools = { toolsPanel = true },
@@ -6562,6 +6574,13 @@ private fun Composer(
     onFiles: () -> Unit = {},
     /** 「＋」面板：附件入口。 */
     onPlus: () -> Unit,
+    /**
+     * 录音（D536 收尾）：输入岛那颗麦克风直接开录，与「＋ → 录一段」同一个动作。
+     *
+     * 从前这颗写的是「语音识别待接：ASR（未排期）」——而 ASR 在 D528 就落地了、
+     * 「＋」里那一格也真的能录。一个点得动却什么都不做的入口，比没有更坏。
+     */
+    onRecord: () -> Unit = {},
     /** 「网络搜索」那一层（D520）。 */
     onSearch: () -> Unit = {},
     /** 搜索配齐了没有。只用于把那颗放大镜画对，不参与开与关。 */
@@ -6822,8 +6841,8 @@ private fun Composer(
                     )
                     IconActionButton(
                         image = ActionIcons.Mic,
-                        description = "语音识别",
-                        onClick = { onHint("语音识别待接：ASR（未排期）") },
+                        description = "录一段",
+                        onClick = onRecord,
                         compact = true,
                     )
                     SendStopButton(

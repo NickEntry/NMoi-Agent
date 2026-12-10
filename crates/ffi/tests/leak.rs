@@ -137,6 +137,67 @@ fn storage_handles_are_opened_and_closed_in_pairs() {
     );
 }
 
+/// 同一路径开两次拿到的是**同一个句柄**（D539）。
+///
+/// 进一个会话要读十几次库，每次各自 open/close 就是十几次 500 ms。判据三条：
+/// 第二次 `shared:true`、句柄号相同、关掉其中一次之后表里**还有**（另一次还借着）。
+#[test]
+fn opening_the_same_database_twice_shares_one_handle() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("share.db");
+    let path = CString::new(database.to_str().unwrap()).unwrap();
+    let baseline = nmoi_ffi::handle_count();
+
+    let open = |shared_expect: Option<bool>| -> (u64, serde_json::Value) {
+        let opened = nmoi_ffi::storage::nmoi_storage_open_json(path.as_ptr());
+        let text = unsafe { CStr::from_ptr(opened) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { nmoi_ffi::nmoi_string_free(opened) };
+        let envelope: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let handle = envelope
+            .get("handle")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or_else(|| panic!("打开失败：{text}"));
+        if let Some(want) = shared_expect {
+            assert_eq!(
+                envelope.get("shared").and_then(serde_json::Value::as_bool),
+                Some(want),
+                "shared 位不对：{text}"
+            );
+        }
+        (handle, envelope)
+    };
+
+    let (first, _) = open(Some(false));
+    let (second, _) = open(Some(true));
+    assert_eq!(first, second, "同一路径第二次开库应当复用那个句柄");
+    assert_eq!(
+        nmoi_ffi::handle_count(),
+        baseline + 1,
+        "复用不该在表里多占一格"
+    );
+
+    // 关一次：另一个借用方还握着，句柄必须还在。
+    let closed = nmoi_ffi::storage::nmoi_storage_close_json(first);
+    unsafe { nmoi_ffi::nmoi_string_free(closed) };
+    assert_eq!(
+        nmoi_ffi::handle_count(),
+        baseline + 1,
+        "还有一次借用没还，句柄不该被摘掉"
+    );
+
+    // 再关一次：这次才真的关。
+    let closed = nmoi_ffi::storage::nmoi_storage_close_json(second);
+    unsafe { nmoi_ffi::nmoi_string_free(closed) };
+    assert_eq!(
+        nmoi_ffi::handle_count(),
+        baseline,
+        "两次都还了，表要回到原处"
+    );
+}
+
 /// 关一个不存在的句柄是**幂等**的（D54 定的）：返回体说 `closed:false`，不报错、不动表。
 ///
 /// 这条是给上面那条兜底：如果 close 对未知 id 也"成功"，那"表长回到原处"就可能是

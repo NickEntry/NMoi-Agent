@@ -31,7 +31,11 @@ pub(crate) enum Entry {
     /// 存储句柄**永远不会被取走**（D89）。一轮要跑自己的连接，就再开一条（WAL），
     /// 而不是把这一格腾空——腾空会让同一个库上的所有调用吃 `busy`，
     /// 于是 A 会话在跑，B 会话连列表都刷不了。
-    Storage(Box<Storage>),
+    ///
+    /// 括号里是**这个库被借了几次**（D539）。开一次库要 500 ms 上下（`quick_check` +
+    /// 结构级扫描），而进一个会话要读十几次——每次各自 open/close 就是十几次重复劳动。
+    /// 所以同一路径只留一条连接，`open` 命中就 +1、`close` 就 -1，减到 0 才真关。
+    Storage(Box<Storage>, usize),
     Workspace(Box<Workspace>),
     /// 图标包根目录 + 已加载的包（D105）。它**不持有**存储句柄：
     /// 句柄表是一把全局锁，跨类型嵌套调用会自己等自己。
@@ -65,10 +69,33 @@ pub fn handle_count() -> usize {
     lock().len()
 }
 
-pub(crate) fn insert_storage(storage: Storage) -> u64 {
+/// 放进表里并返回 `(id, 是否复用了已有的那条)`（D539）。
+pub(crate) fn insert_storage_counted(storage: Storage) -> (u64, bool) {
+    let path = storage.path().to_path_buf();
+    let mut guard = lock();
+    // 同一路径已经开着：**不新开一条**，把那个句柄的计数 +1 还回去。
+    // 用路径而不是"上一次的句柄"：调用方是各自独立的，谁也不该知道别人开到哪一步。
+    let existing = guard.iter_mut().find_map(|(id, entry)| match entry {
+        Entry::Storage(_, refs) if entry_path(entry).as_deref() == Some(path.as_path()) => {
+            *refs += 1;
+            Some(*id)
+        }
+        _ => None,
+    });
+    if let Some(id) = existing {
+        return (id, true);
+    }
     let id = next_id();
-    lock().insert(id, Entry::Storage(Box::new(storage)));
-    id
+    guard.insert(id, Entry::Storage(Box::new(storage), 1));
+    (id, false)
+}
+
+/// 这一格里那条连接的库路径（不是 `Storage` 就 `None`）。
+fn entry_path(entry: &Entry) -> Option<&std::path::Path> {
+    match entry {
+        Entry::Storage(storage, _) => Some(storage.path()),
+        _ => None,
+    }
 }
 
 pub(crate) fn insert_icons(packs: IconPacks) -> u64 {
@@ -99,11 +126,19 @@ pub(crate) fn remove_storage(id: u64) -> bool {
     let mut guard = lock();
     // 一轮不再"借走"句柄（D89）：它握着自己的连接，删句柄只是"以后查不到"，
     // 不影响那一轮继续跑完。
-    if matches!(guard.get(&id), Some(Entry::Storage(_))) {
-        guard.remove(&id);
-        true
-    } else {
-        false
+    //
+    // 计数（D539）：还有别人借着就不真关，只减一。减到 0 才把这一格摘掉。
+    // 判据是"关两次不会把别人的连接关掉"——重复关闭仍然返回 `true`（幂等）。
+    match guard.get_mut(&id) {
+        Some(Entry::Storage(_, refs)) => {
+            if *refs > 1 {
+                *refs -= 1;
+                return true;
+            }
+            guard.remove(&id);
+            true
+        }
+        _ => false,
     }
 }
 
@@ -123,7 +158,7 @@ pub(crate) fn with_storage<R>(
 ) -> FfiResult<R> {
     let mut guard = lock();
     match guard.get_mut(&id) {
-        Some(Entry::Storage(storage)) => body(storage.as_mut()),
+        Some(Entry::Storage(storage, _)) => body(storage.as_mut()),
         Some(_) => Err(FfiError::new(
             "invalid_handle",
             format!("句柄 {id} 不是存储句柄"),
@@ -185,7 +220,7 @@ pub(crate) fn live_counts() -> (usize, usize) {
     let mut workspace = 0;
     for entry in guard.values() {
         match entry {
-            Entry::Storage(_) => storage += 1,
+            Entry::Storage(_, _) => storage += 1,
             Entry::Workspace(_) => workspace += 1,
             // 图标句柄不计入这个二元组：它的用途是"存储/工作区还活着几个"，
             // 改签名会把调用点全拖下水，而这里没有要用图标计数的场景

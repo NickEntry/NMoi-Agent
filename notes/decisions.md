@@ -9913,3 +9913,86 @@ D536 那一轮查出来、没做的那件事，用户这一轮说「这个也要
   断言还写反了（收尾轮认不出调用时是**正常收尾**，`finished = true`，要防的是"认出来又跑一轮"）。
   教训：写"能认出来"的用例，先照抄一条**已经在绿**的写法，别手打转义。
 - **未实测**（V256）：真机上那 6 条。
+
+## D538 带 tools 时末尾那条 assistant 必须带 reasoning_content（2026-12-10）
+
+用户 2026-12-10 给了 DeepSeek 官方文档的链接，问「这个多轮对话要注意的事项，报错是为什么」。
+拿本机中转（`custom:ds-official/deepseek-flash`，真打 DeepSeek 官方端点）实测了 30 多种组合，
+文档的措辞比实际规则宽，照文档做会**过度补偿**（把所有历史思考都存下来、都回传），
+而按实际规则做，代价小得多。
+
+### 真实触发条件（实测，不是读文档）
+
+```text
+末尾是 user        → 前面几十条 assistant 全缺这个字段也 200
+末尾是 assistant   → 末尾那条缺字段 400（**续话就是这一种**）
+末尾是 tool        → 往回找到的那条带 tool_calls 的 assistant 缺字段 400（**工具往返**）
+3 段工具往返       → 只有最后那条带字段 200；只有第一条带、全都不带都是 400
+不带 tools         → 根本不检查
+thinking=disabled  → 不检查
+值给空串           → 200，不必编内容
+```
+
+报错原文：`The reasoning_content in the thinking mode must be passed back to the API.`
+（`type: api_error` / `code: invalid_request`）
+
+### 为什么 NMoi 一定会撞上
+
+`openai_message` 只在 `replay == Always` 时写 `reasoning_content`，而 `Always` 来自
+`reasoning_replay_required`——只有 Claude 那个档案是 `true`。DeepSeek 走 `openai_like()`，
+是 `false`。所以工具往返的第一个请求（末尾是 `tool`）就 400，一次都跑不过去。
+
+顺带查出第二件事：`ThinkingSetting::disabled()` 是 `field: None` + `effort: None`，
+对 OpenAI 兼容端点等于**一个思考字段都不发**，而 DeepSeek 的默认是「开着、effort 默认 high」。
+所以界面上「关掉思考」在 DeepSeek 上是**假的**——用户以为省了 token，其实一直在付。
+
+### 落点
+
+- **`ProviderCapabilities.reasoning_content_required`**（新的一位）：与
+  `reasoning_replay_required` **不是同一件事**，注释里写清了两者的差别——
+  后者是「所有历史都要回传」（Claude），前者是「末尾那条必须有这个字段」（DeepSeek）。
+- **`reasoning_tail(request, wire)`**：从末尾往回找第一条 assistant。末尾是 `user` 返回
+  `None`（那种情况不检查，加了只是白占上下文）。
+- **`openai_body`**：对那一条写字段。有原文且 `replay == Always` 用原文，否则**空串**。
+  不是"没有就不写"——缺字段本身就是 400 的原因。
+- **DeepSeek 档案**置 `true`；Claude 档案显式 `false`（它走另一套）。
+
+### 续话这条线（用户特别问的）
+
+用户问：「不是这个 api 生成、别的 api 生成的，或者用户编辑后，再使用续话功能发送的，
+这种情况下也要确保可以进行？」——**要**，而且实测四种来源全部是同一个结论：
+
+```text
+用户手打的历史（无 reasoning）      400  → 补空串 200
+别的模型生成的（无 reasoning）      400  → 补空串 200
+用户编辑过的（无 reasoning）        400  → 补空串 200
+空正文纯 prefill（content=""）      400  → 补空串 200
+```
+
+四种情况补一个 `reasoning_content: ""` 全部 200，续写内容正常（不是敷衍的接续）。
+所以判据里**没有**「这条是不是本端点生成的」这一项——有就写原文、没有就写空串，
+用户编辑过的、别的模型写的一律走空串。
+
+### 补不回来的那一种
+
+`tool_calls` 没有对应 `tool` 响应的坏历史，补 reasoning 也没用——报的是另一个错
+（`must be followed by tool messages`）。那属于增强编辑要挡的事，不在这一条里。
+
+### 欠账（写在这里，别当已做）
+
+**「关掉思考」在 DeepSeek 上还是假的。** 真发 `{"thinking":{"type":"disabled"}}` 才算关，
+现在 `ThinkingField::None` 是不发。所以 `thinking_on()` 现在恒为 `true`——那是如实的，
+因为从上游看思考从来没被关掉过。等哪天真发了那个字段，`thinking_on` 要改成读那个状态。
+
+另外两件同源的小事：思考模式下 `temperature` / `presence_penalty` / `frequency_penalty`
+不生效（不报错，静默无效），`top_p` 在 `deepseek-flash` 上只在 0.95–1.0 有效。
+
+### 验证
+
+- 单测 `deepseek_needs_reasoning_content_on_the_tail_assistant` 五个分支：
+  末尾 tool / 末尾 assistant / 末尾 user 不加 / 不带 tools 不加 / 没这个规矩的模型不加。
+- CI：`verify` **48541650120**、`ci` **48541650161** 全绿（中途红过一次：Claude 档案
+  的字面量构造漏了新字段，E0063）。
+- APK：**22,539,138** / `893516d0`。
+- **实测范围**：规则是在 DeepSeek 官方端点上钉死的；别的家的同类规矩还没验
+  （Anthropic 的 `reasoning_replay_required` 是另一套，没动）。

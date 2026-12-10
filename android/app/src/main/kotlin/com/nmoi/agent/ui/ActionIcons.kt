@@ -73,13 +73,13 @@ internal object ActionIcons {
         stroke("M9 3v18")
     }
 
-    /** Lucide `rotate-ccw.svg`：重新生成（现在灰着：`turn_run` 还没接）。 */
+    /** Lucide `rotate-ccw.svg`：重新生成（`regenTarget` 那条路已经接了）。 */
     val RotateCcw: ImageVector = buildVector("rotate-ccw") {
         stroke("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8")
         stroke("M3 3v5h5")
     }
 
-    /** Lucide `pencil.svg`：编辑这条（现在灰着：`edit` 还没桥出 FFI）。 */
+    /** Lucide `pencil.svg`：编辑这条（走 `onEditMessage` → `Route.MessageEdit`）。 */
     val Pencil: ImageVector = buildVector("pencil") {
         stroke(
             "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83" +

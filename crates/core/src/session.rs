@@ -1068,6 +1068,36 @@ fn apply_lorebook_at(
     if !book.enabled || book.entries.is_empty() {
         return;
     }
+    // 具名出口（D473 / D539）：先按**这一份历史**算出这一轮哪些出口命中，
+    // 再把它们替换进已有的文本。顺序不能反——先替换的话，出口内容里若又写了
+    // 别的出口宏，就会按"还没算出来的表"去查。
+    //
+    // 这一段从前只在 ffi 的 `inject_lorebook`（一次性补全那条路）里有，主会话这条路
+    // 一直没有：于是 `position=OUTLET` 的条目在聊天里**永远不进请求**，而界面上那句
+    // 提示写的是"出口那一层还没接"。现在两条路一致。
+    {
+        // 借出去之前先各自拿一份 owned 文本：`HistoryLine` 借的是 `&str`，
+        // 直接从 `content()` 的临时值借活不过这一行。
+        let texts: Vec<String> = history.iter().map(|message| message.content()).collect();
+        let lines: Vec<HistoryLine<'_>> = history
+            .iter()
+            .zip(texts.iter())
+            .map(|(message, text)| HistoryLine::new(message.role, text.as_str()))
+            .collect();
+        let outlets = crate::lorebook::outlets(book, &lines);
+        if !outlets.is_empty() {
+            let table =
+                crate::vars::VarTable::new(Vec::new()).with_outlets(outlets.into_iter().collect());
+            for (message, original) in history.iter_mut().zip(texts.iter()) {
+                let replaced = crate::vars::replace(original, &table);
+                if replaced != *original {
+                    // 只换**第一个** `Text` 块：`set_text` 就是这个语义，
+                    // 而一轮里正文被工具调用隔成两段时，替换也只该落在第一段上。
+                    message.set_text(replaced);
+                }
+            }
+        }
+    }
     // 先各自拿一份 owned 文本，再借出去——`HistoryLine` 借的是 `&str`，
     // 直接从 `content()` 的临时值借会活不过这一行。
     let texts: Vec<String> = history.iter().map(|message| message.content()).collect();
@@ -5241,6 +5271,50 @@ mod tests {
         assert_eq!(history[1].source, SourceTag::WorldBook);
         assert!(history[1].content().contains("Neko"));
         assert_eq!(history[2].content(), "猫娘在吗");
+    }
+
+    /// 具名出口（D473 / D539）：`position=OUTLET` 的条目**不进历史**，而是被
+    /// 提示词里的 `<var><outlet::名字></var>` 取走。
+    ///
+    /// 这一条以前只在 ffi 的一次性补全那条路上有，主会话这条路一直没有——
+    /// 于是「出口那一层还没接」那句提示在聊天里是准的。现在两条路一致。
+    #[test]
+    fn a_named_outlet_is_substituted_instead_of_injected() {
+        let session = SessionId::new();
+        let book = crate::lorebook::Lorebook::import(
+            r#"{"version":1,"type":"lorebook","data":{"enabled":true,"entries":[
+                {"id":"e1","name":"天气","position":"OUTLET","outlet_name":"天气","role":"system",
+                 "content":"今天下雨。","keywords":["天气"]}]}}"#,
+        )
+        .expect("导入该过");
+        let mut history = vec![
+            Message::text(
+                MessageId::new(session, 1),
+                Role::System,
+                SourceTag::System,
+                "开场：<var><outlet::天气></var>——然后继续。",
+                4,
+                0,
+                LogicalClock::new(1),
+            ),
+            Message::text(
+                MessageId::new(session, 2),
+                Role::User,
+                SourceTag::History,
+                "今天天气怎么样",
+                4,
+                0,
+                LogicalClock::new(2),
+            ),
+        ];
+        apply_lorebook(&mut history, &book.data, session, 1_000);
+
+        assert_eq!(history.len(), 2, "出口条目不该变成一条消息：{:?}", history);
+        assert_eq!(
+            history[0].content(),
+            "开场：今天下雨。——然后继续。",
+            "出口该被替换进提示词"
+        );
     }
 
     /// AN 位置跟着作者注释走（D472）：`AnTop` 的条目落到作者注释的位置，

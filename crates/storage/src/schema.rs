@@ -584,3 +584,16 @@ ALTER TABLE messages ADD COLUMN usage_completion INTEGER;
 ALTER TABLE messages ADD COLUMN usage_cached INTEGER;
 ALTER TABLE messages ADD COLUMN usage_end INTEGER NOT NULL DEFAULT 0;
 "#;
+
+/// v23（D539）：给"这条会话有几个单元"那个数一条**能用的索引**。
+///
+/// 翻页时要 `SELECT COUNT(DISTINCT unit_id) FROM messages WHERE conv_id = ?`，
+/// 而 `messages` 上现有的索引都是 `(conv_id, seq)` 这种——`DISTINCT unit_id`
+/// 用不上它们，只能扫整条会话的行。加一条 `(conv_id, unit_id)` 之后这个查询
+/// 可以只在索引里走（覆盖索引），不必回表。
+///
+/// **没有**把数存成一列：那要在写入路径上维护、要一次全库回填，而这一条是
+/// 纯增量、跑一次就完，失败也不影响任何已有数据。
+pub const SCHEMA_V23: &str = r#"
+CREATE INDEX IF NOT EXISTS messages_by_conv_unit ON messages(conv_id, unit_id);
+"#;
