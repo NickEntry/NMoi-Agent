@@ -2814,33 +2814,43 @@ mod tests {
         // + 把图拉进上下文（`View-Media` D248）+ 把视频抽成帧（`Media-Frames` D529）
         // + 待办清单（`Todo` D541）+ 托管叫停（`Watch` D541）。
         // 两把 shell 的**声明**另有门控，这里只验"注册表里有、描述齐全"。
-        assert_eq!(names.len(), 19, "{names:?}");
-        for name in [
+        // 名单与注册表**双向**对账，不写死条数（D544）。
+        //
+        // 从前这里是 `assert_eq!(names.len(), 19)` 加两个 `contains` 循环：加一个工具要改
+        // 三处，漏掉一处就红在"19 != 20"这种数字上——报错说的是数，不是"少了哪一个"。
+        // 现在只有这一份名单：加工具时它必须跟着改，漏了会点名。
+        //
+        // 为什么是集合相等而不是"名单 ⊆ 注册表"：后者挡不住"注册了但没进名单"，
+        // 而那种情况下 specs 会多一条，模型多一个能调的、界面多一个要解释的。
+        let expected = [
+            "read_file",
+            "write_file",
+            "edit_file",
+            "list_dir",
+            "find_files",
+            "search",
             "System-Shell",
             "WorkSpace-EnvirShell",
             "View-Media",
             "Media-Frames",
-            "Voice-Caps",
-            "Speak",
             "edit_unit",
             "edit_message",
             "find_messages",
             "read_outputs",
-        ] {
-            assert!(names.contains(&name), "缺少 {name}");
-        }
-        for name in [
-            "edit_file",
-            "find_files",
-            "list_dir",
-            "read_file",
-            "search",
-            "write_file",
-        ] {
-            assert!(names.contains(&name), "缺少 {name}");
-        }
+            "Session-Files",
+            "Todo",
+            "Watch",
+            "Voice-Caps",
+            "Speak",
+        ];
+        let mut got = names.clone();
+        got.sort_unstable();
+        let mut want = expected.to_vec();
+        want.sort_unstable();
+        assert_eq!(got, want, "注册表与名单对不上（多一个少一个都在这儿）");
+
         let specs = registry.specs();
-        assert_eq!(specs.len(), 19);
+        assert_eq!(specs.len(), expected.len());
         assert!(specs.iter().all(|spec| spec.description.is_some()));
         assert_eq!(specs[0].parameters["type"], json!("object"));
     }

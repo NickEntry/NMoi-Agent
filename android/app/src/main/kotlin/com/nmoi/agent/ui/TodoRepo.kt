@@ -17,6 +17,18 @@ internal object TodoRepo {
         val note: String = "",
     )
 
+    /**
+     * 读一份清单。**读不出来给空表**——这是有意的，代价要写在这儿（类型 7）。
+     *
+     * 三处调用点都是"显示"：托管判据那边要的是一个条数，面板那边要的是几行。
+     * 读失败时给空表，表现出来是"清单是空的"；给 `Result` 的话，这三处各要写一遍
+     * 失败提示，而其中两处（判据、回执）根本没有地方显示它。
+     *
+     * 代价是：**库真的坏了的时候，用户看到的是"清单是空的"，不是"读不出来"**。
+     * 这一条在 D544 里认了——清单是可再生的（模型下一轮会重记），而把它显示成
+     * "读失败"会让一个能继续跑的会话看起来像坏了。真正要紧的是 `pending` 那个数：
+     * 它偏小会让托管提前停，而那是"停下来等用户"，不是"悄悄做错"。
+     */
     suspend fun load(databasePath: String, sessionId: String): List<Row> =
         withStorageHandle(databasePath) { handle ->
             NmoiFfi.todo(handle, sessionId).map { envelope ->

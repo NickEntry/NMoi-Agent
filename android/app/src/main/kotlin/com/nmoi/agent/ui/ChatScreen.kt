@@ -386,11 +386,18 @@ internal fun ChatScreen(
     var queueSheet by remember { mutableStateOf(false) }
     /** 「网络搜索」那一层（D521）：配一家、贴 key、测一次。 */
     var searchOpen by remember { mutableStateOf(false) }
-    /** 配齐了没有（地址 + key）。那颗放大镜的颜色与读屏文案靠它。 */
-    var searchReady by remember { mutableStateOf(false) }
+    /**
+     * 搜索配成了什么样（D544）：`null` = 没配，否则是"哪一家 · 几个工具"。
+     *
+     * 从前这里存的是一个布尔（配没配），另有一个 `searchSummary` 专门拼那句话——两处
+     * 各读一次 `SearchRepository`，而界面上只用得上那个布尔。同一件事两个来源，
+     * 迟早出现"点进去说没配、外面那颗是主色"（类型 4）。
+     * 现在只留这一句：`null` 就是没配，主色与读屏文案都从它推。
+     */
+    var searchLabel by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(searchOpen) {
         // 开与关都读一次：面板里刚存完、刚清掉，回来时这一格要跟着变。
-        searchReady = withContext(Dispatchers.IO) { SearchRepository.configured(context) }
+        searchLabel = withContext(Dispatchers.IO) { searchSummary(context) }
     }
     /** 「语音转写」那一层（D528）：配一套 OpenAI 兼容的 /audio/transcriptions。 */
     var asrOpen by remember { mutableStateOf(false) }
@@ -398,6 +405,13 @@ internal fun ChatScreen(
     var watch by remember(sessionId) { mutableStateOf<Watch.Session?>(null) }
     var watchSheet by remember(sessionId) { mutableStateOf<Watch.Mode?>(null) }
     var watchPending by remember(sessionId) { mutableStateOf(0) }
+    /**
+     * 待办清单那一层（D544）。
+     *
+     * 从前 `TodoRepo` 只被用来数数和拼文案，清单本身在界面上指不出来——存了、
+     * 用户看不见（铁律 ②）。这一层是**只读**的，入口在长按发送键那个菜单里。
+     */
+    var todoSheet by remember(sessionId) { mutableStateOf(false) }
     LaunchedEffect(sessionId, reloadKey) {
         val sid = sessionId ?: return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
@@ -1427,7 +1441,7 @@ internal fun ChatScreen(
     // 优先级按叠放层次从高到低：编辑对话框 → 「更多」面板 → 分享面板 → 选择模式。
     // 抽屉与页面栈的返回在 MainActivity 里；ChatScreen 后注册，所以内层先轮到它。
     val overlayOpen = confirmDelete != null || editingId != null || moreForId != null || shareOpen ||
-        selecting || modelSheet || thinkingSheet || queueSheet || plusMenu || regenFailure != null ||
+        selecting || modelSheet || thinkingSheet || queueSheet || todoSheet || plusMenu || regenFailure != null ||
         stopPrompt != null || toolsPanel || filesPanel || filesPreview != null ||
             archivePreview != null || recording != null || searchOpen || asrOpen
     BackHandler(enabled = overlayOpen) {
@@ -1446,6 +1460,7 @@ internal fun ChatScreen(
             // 顺序 = 叠放顺序，从上往下退：先关最后打开的那一层。
             plusMenu -> plusMenu = false
             queueSheet -> queueSheet = false
+            todoSheet -> todoSheet = false
             toolsPanel -> toolsPanel = false
             archivePreview != null -> archivePreview = null
             filesPreview != null -> filesPreview = null
@@ -2378,6 +2393,12 @@ internal fun ChatScreen(
 
             if (!selecting) {
                 Composer(
+                    // 待办清单那一层（D544）：只读，入口在长按发送键的菜单里。
+                    onTodo = { todoSheet = true },
+                    todoPending = watchPending,
+                    // 托管跑着时那一行（D544）：`paused` 是"停了"，交给暂停卡说，不重复。
+                    watchRunning = watch?.takeIf { !it.paused },
+                    watchPending = watchPending,
                     draft = draft,
                     onDraftChange = { draft = it },
                     notice = notice,
@@ -2476,7 +2497,7 @@ internal fun ChatScreen(
                         }
                     },
                     onSearch = { searchOpen = true },
-                    searchReady = searchReady,
+                    searchLabel = searchLabel,
                     onTools = { toolsPanel = true },
                     onFiles = { filesPanel = true },
                     imageCapability = imageCapability,
@@ -2761,6 +2782,22 @@ internal fun ChatScreen(
             )
         }
 
+        // 待办清单（D544）：只读面板。打开那一刻现读（铁律 ①），不用快照。
+        if (todoSheet) {
+            val sid = sessionId
+            if (sid == null) {
+                // 还没落库的会话没有清单：这一层不该出现（调用方已经拦了）。
+                todoSheet = false
+            } else {
+                TodoSheet(
+                    databasePath = databasePath,
+                    sessionId = sid,
+                    refreshKey = reloadKey,
+                    onDismiss = { todoSheet = false },
+                )
+            }
+        }
+
         if (queueSheet) {
             val sid = sessionId
             if (sid == null) {
@@ -3042,7 +3079,7 @@ internal fun ChatScreen(
                 // 这个模型能不能自己调工具：`null`（不知道）按"能"处理，与 core 同一套判据。
                 toolsCapable = currentModel?.tools != false,
                 onDismiss = { searchOpen = false },
-                onChanged = { searchReady = SearchRepository.configured(context) },
+                onChanged = { searchLabel = searchSummary(context) },
             )
         }
 
@@ -6658,6 +6695,14 @@ private fun Composer(
     /** 长按菜单里进"发送队列"那一层（用户 2026-10-31 指定的入口）。 */
     onQueue: () -> Unit,
     queued: Int,
+    /**
+     * 长按菜单里进"待办清单"那一层（D544）。
+     *
+     * `null` = 这一屏不接（预览里挂的）。`todoPending` 只用来在那一行右边写"还剩几条"，
+     * 判据不在这儿——条数由 core 那一份清单数出来，界面只显示。
+     */
+    onTodo: (() -> Unit)? = null,
+    todoPending: Int = 0,
     onSaveAssistant: () -> Unit,
     onSaveUser: () -> Unit,
     /** 这条会话的托管状态（D541）：`null` = 没开。长按菜单按它决定露不露「停止托管」。 */
@@ -6699,16 +6744,35 @@ private fun Composer(
     onRecord: () -> Unit = {},
     /** 「网络搜索」那一层（D520）。 */
     onSearch: () -> Unit = {},
-    /** 搜索配齐了没有。只用于把那颗放大镜画对，不参与开与关。 */
-    searchReady: Boolean = false,
+    /**
+     * 搜索配成了什么样（D544）：`null` = 没配。
+     *
+     * 只用于把那颗放大镜画对（颜色 + 读屏文案），不参与开与关——
+     * 没配也能点开面板去配。
+     */
+    searchLabel: String? = null,
     /** `false` = 这个模型明确不收图（灰掉「图片」那一项并给原因）。 */
     imageCapability: Boolean?,
     /** 这一轮上下文里已经有几份媒体（D248）：`View-Media` 拉进来的那些。 */
     contextImageCount: Int = 0,
     contextImageLimit: Int = 12,
     onOpenContextImages: () -> Unit = {},
+    /**
+     * 托管正在跑（D544）：那一行"托管中 · 还剩 N 条 · 已用 X/Y token"。
+     *
+     * 从前只有暂停卡——托管跑着的时候屏幕上没有任何一行说它开着，
+     * `WatchRunningRow` 写完就零引用（类型 1）。它和暂停卡是一对：
+     * 一个"它还在动"，一个"它停了等你"。
+     *
+     * `null` = 没开，或者已经停了（停了由暂停卡说，这里不重复）。
+     */
+    watchRunning: Watch.Session? = null,
+    watchPending: Int = 0,
 ) {
     Column {
+        // 托管那一条放在最上面：它是"这个会话现在自己在跑"的唯一线索，
+        // 而输入框底下那行小字在长会话里会被手指挡住。
+        watchRunning?.let { WatchRunningRow(session = it, pending = watchPending) }
         if (notice != null) {
             Text(
                 text = notice,
@@ -6877,13 +6941,14 @@ private fun Composer(
                         compact = true,
                     )
                     // 网络搜索（D520）：配过一次就变成"能搜"，没配就打开配的那一层。
+                    // 读屏念的是**配了谁**（D544）：只念"已配"的话，用户还得再点进去才知道是那一家。
                     IconActionButton(
                         image = ActionIcons.SearchInput,
-                        description = if (searchReady) "网络搜索（已配）" else "网络搜索（还没配）",
+                        description = searchLabel?.let { "网络搜索（已配：$it）" } ?: "网络搜索（还没配）",
                         onClick = onSearch,
                         compact = true,
                         // 配了就给主色：一眼看出这颗现在是活的。
-                        tint = if (searchReady) MaterialTheme.colorScheme.primary else null,
+                        tint = if (searchLabel != null) MaterialTheme.colorScheme.primary else null,
                     )
                     // 思考强度（D402）：仪表盘 + 底下的星图 + 英文档位名。
                     // 星图表达速度，名字是档位缩写——两个线索都在这一颗按钮上。
@@ -6968,6 +7033,8 @@ private fun Composer(
                         onSend = onSend,
                         onQueue = onQueue,
                         queued = queued,
+                        onTodo = onTodo,
+                        todoPending = todoPending,
                         onStop = onStop,
                         onSaveAssistant = onSaveAssistant,
                         onSaveUser = onSaveUser,
@@ -7012,6 +7079,9 @@ private fun SendStopButton(
     onStop: () -> Unit,
     onQueue: () -> Unit,
     queued: Int,
+    /** 长按菜单里进"待办清单"那一层（D544）。`null` = 这一屏不接。 */
+    onTodo: (() -> Unit)? = null,
+    todoPending: Int = 0,
     onSaveAssistant: () -> Unit,
     onSaveUser: () -> Unit,
     /** 这条会话现在的托管状态（D541）。`null` = 没开。 */
@@ -7074,6 +7144,19 @@ private fun SendStopButton(
                     onQueue()
                 },
             )
+            // 待办清单（D544）：**只读**。从前它只存在于库里和托管那条"继续"消息里，
+            // 界面上指不出来（违反铁律 ②）。
+            if (onTodo != null) {
+                DropdownMenuItem(
+                    text = {
+                        Text(if (todoPending > 0) "待办清单 · 还剩 $todoPending 条" else "待办清单")
+                    },
+                    onClick = {
+                        menuOpen = false
+                        onTodo?.invoke()
+                    },
+                )
+            }
             // 托管（D541）：分会话、手动开。两种模式分开列，因为"什么时候停"完全不同。
             DropdownMenuItem(
                 text = { Text(if (watch?.mode == Watch.Mode.Task) "任务托管 · 已开" else "任务托管") },

@@ -1,7 +1,6 @@
 package com.nmoi.agent.ui
 
 import android.content.Context
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -12,10 +11,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -381,21 +378,4 @@ internal fun searchSummary(context: Context): String? {
     if (!SearchRepository.configured(context)) return null
     val tools = if (settings.tools.isEmpty()) "还没连过" else "${settings.tools.size} 个工具"
     return "${settings.providerName} · $tools"
-}
-
-/** 小圆点：配好了是主色，没配是灰的。给那颗放大镜用。 */
-@Composable
-internal fun SearchDot(ready: Boolean) {
-    Box(
-        modifier = Modifier
-            .size(6.dp)
-            .background(
-                if (ready) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                },
-                CircleShape,
-            ),
-    )
 }

@@ -1550,9 +1550,10 @@ mod tests {
     }
 
     #[test]
-    fn tool_specs_declare_four_tools_with_schemas() {
+    fn tool_specs_cover_every_draft_tool() {
         let specs = tool_specs(DraftLimits::default());
-        assert_eq!(specs.len(), 4);
+        // 从 `DRAFT_TOOLS` 取，不写死条数（D544）：加一个草稿工具不该改这里。
+        assert_eq!(specs.len(), DRAFT_TOOLS.len());
         for name in DRAFT_TOOLS {
             assert!(specs.iter().any(|spec| spec.name == name), "{name}");
         }
