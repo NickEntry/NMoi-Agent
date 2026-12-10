@@ -1120,16 +1120,74 @@ fn media_of<'a>(
         .unwrap_or(&[])
 }
 
+/// 末尾链上那个"必须带 `reasoning_content`"的下标（D538）。
+///
+/// 从末尾往回找第一条 assistant：末尾是 `assistant` 就是它自己，末尾是 `tool` 就跳过
+/// 工具结果继续往回，末尾是 `user` 就**没有**（实测那种情况不检查）。
+///
+/// 为什么只看这一条而不是每条：实测 3 段工具往返里，只有最后那条带字段是 200，
+/// 全都不带、或者只有第一条带，都是 400。要求"每条都带"会把上下文白涨一倍，
+/// 而要求"一条都不带"根本过不去。
+fn reasoning_tail(request: &ChatRequest, wire: &[crate::wire::WireMessage]) -> Option<usize> {
+    // 三个前提缺一不可（每个都实测过）：
+    // ① 这一轮真的发 `tools`（文本协议那一支不发，也就不检查）；
+    // ② 模型有这个规矩；
+    // ③ 思考没被显式关掉（`thinking.type=disabled` 时缺字段照样 200）。
+    if request.tools.is_empty() || request.text_tools {
+        return None;
+    }
+    if !request.provider.capabilities.reasoning_content_required {
+        return None;
+    }
+    if !thinking_on(request) {
+        return None;
+    }
+    if wire.last()?.role == Role::User {
+        return None;
+    }
+    wire.iter()
+        .rposition(|message| message.role == Role::Assistant)
+}
+
+/// 这一轮到底有没有开着思考（D538）。
+///
+/// 现在**恒为 true**，而且这是如实的，不是偷懒：`ThinkingSetting::disabled()` 是
+/// `field: None` + `effort: None`，对 OpenAI 兼容端点等于一个思考字段都不发——
+/// 而 DeepSeek 的默认是"开着、effort 默认 high"。所以从上游看，思考从来没有被关掉过。
+///
+/// 所以判据不能写成 `effort.is_some()`：那是"我们没指定"，不是"关掉了"。
+/// 等哪天真发 `{"thinking":{"type":"disabled"}}`（见 D538 的欠账），这一行要改成读那个状态。
+fn thinking_on(_request: &ChatRequest) -> bool {
+    true
+}
+
 fn openai_body(
     request: &ChatRequest,
     wire: &[crate::wire::WireMessage],
 ) -> Result<Value, ChatError> {
     let replay = request.effective_replay();
+    // 末尾链（D538）：带 tools 时，末尾那条 assistant 必须带 `reasoning_content`。
+    // 判据是**位置**，不是内容——值是空串也算数（实测，见 ProviderCapabilities 那条注释）。
+    let tail = reasoning_tail(request, wire);
     let mut messages = Vec::new();
-    for message in wire {
+    for (index, message) in wire.iter().enumerate() {
         ensure_representable(message)?;
         let images = media_of(request, &message.id);
-        messages.push(openai_message(message, replay, images)?);
+        let mut item = openai_message(message, replay, images)?;
+        if let Some(at) = tail {
+            if at == index {
+                // 有原文且这一档允许回传就用原文；否则空串。
+                // **不是**"没有就不写"：缺这个字段本身就会 400。
+                let value = match &message.reasoning {
+                    Some(text) if replay == ReasoningReplay::Always => text.clone(),
+                    _ => String::new(),
+                };
+                if item.get("reasoning_content").is_none() {
+                    item["reasoning_content"] = Value::String(value);
+                }
+            }
+        }
+        messages.push(item);
     }
 
     let mut body = json!({
@@ -1714,6 +1772,88 @@ mod tests {
         let error = build_body(&request).unwrap_err();
         assert!(matches!(error, ChatError::Unsupported(_)));
         assert!(error.to_string().contains("messages 是空的"));
+    }
+
+    /// D538：带 `tools` 时，末尾那条 assistant 必须带 `reasoning_content` 字段。
+    ///
+    /// 判据来自实测（2026-12-10，DeepSeek 官方端点）：末尾是 `user` 时缺字段照样 200；
+    /// 末尾是 `assistant`（续话）或 `tool`（工具往返）时缺字段 400，而**值给空串就过**。
+    #[test]
+    fn deepseek_needs_reasoning_content_on_the_tail_assistant() {
+        let session = SessionId::new();
+        let mut provider = ProviderConfig::new("p", ProviderKind::OpenAiCompatible, "https://x/v1");
+        provider.capabilities = ProviderCapabilities {
+            reasoning_content_required: true,
+            ..ProviderCapabilities::openai_like()
+        };
+        let spec =
+            crate::runtime::ToolSpec::new("get_date", json!({"type": "object", "properties": {}}));
+
+        // ① 工具往返：末尾是 tool → 它前面那条 assistant 要有字段（空串）
+        let call = tool_call_with_output(session, 2, "c1", "get_date", "{}", "2026-12-10");
+        let request = ChatRequest::new(provider.clone(), "test-model")
+            .messages(vec![message(session, 1, Role::User, "今天几号"), call])
+            .tools(vec![spec.clone()]);
+        let body = build_body(&request).unwrap();
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages[0]["role"], json!("user"));
+        assert_eq!(
+            messages[1]["reasoning_content"],
+            json!(""),
+            "末尾是 tool，它前面那条 assistant 必须带空串：{body}"
+        );
+
+        // ② 续话：末尾就是 assistant，而且它**不是**这个端点生成的（没有原文）
+        let request = ChatRequest::new(provider.clone(), "test-model")
+            .messages(vec![
+                message(session, 1, Role::User, "写个开头"),
+                message(session, 2, Role::Assistant, "猫坐在窗台上"),
+            ])
+            .tools(vec![spec.clone()]);
+        let body = build_body(&request).unwrap();
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages[1]["reasoning_content"], json!(""), "{body}");
+
+        // ③ 末尾是 user：**不加**（实测那种情况不检查，加了只是白占上下文）
+        let request = ChatRequest::new(provider.clone(), "test-model")
+            .messages(vec![
+                message(session, 1, Role::Assistant, "猫坐在窗台上"),
+                message(session, 2, Role::User, "继续"),
+            ])
+            .tools(vec![spec.clone()]);
+        let body = build_body(&request).unwrap();
+        let messages = body["messages"].as_array().unwrap();
+        assert!(
+            messages[0].get("reasoning_content").is_none(),
+            "末尾是 user 时不该补：{body}"
+        );
+
+        // ④ 这一轮不带 tools：不加（文本协议也一样）
+        let request = ChatRequest::new(provider.clone(), "test-model").messages(vec![
+            message(session, 1, Role::User, "写个开头"),
+            message(session, 2, Role::Assistant, "猫坐在窗台上"),
+        ]);
+        let body = build_body(&request).unwrap();
+        let messages = body["messages"].as_array().unwrap();
+        assert!(
+            messages[1].get("reasoning_content").is_none(),
+            "不带 tools 时不检查：{body}"
+        );
+
+        // ⑤ 模型没有这个规矩：不加
+        let plain = ProviderConfig::new("p", ProviderKind::OpenAiCompatible, "https://x/v1");
+        let request = ChatRequest::new(plain, "test-model")
+            .messages(vec![
+                message(session, 1, Role::User, "写个开头"),
+                message(session, 2, Role::Assistant, "猫坐在窗台上"),
+            ])
+            .tools(vec![spec]);
+        let body = build_body(&request).unwrap();
+        let messages = body["messages"].as_array().unwrap();
+        assert!(
+            messages[1].get("reasoning_content").is_none(),
+            "没这个规矩的模型不该被塞字段：{body}"
+        );
     }
 
     #[test]

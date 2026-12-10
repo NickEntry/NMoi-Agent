@@ -350,6 +350,10 @@ pub struct CapabilityOverrides {
     pub structured_output: OverrideState<bool>,
     pub assistant_prefill: OverrideState<bool>,
     pub reasoning_replay_required: OverrideState<bool>,
+    /// DeepSeek 那种「带 tools 时末尾那条必须带 `reasoning_content`」的规矩（D538）。
+    /// 老 JSON 没有这一格，按 `Default` 读（= 不需要）。
+    #[serde(default)]
+    pub reasoning_content_required: OverrideState<bool>,
 }
 
 impl CapabilityOverrides {
@@ -366,6 +370,9 @@ impl CapabilityOverrides {
             assistant_prefill: OverrideState::default_value(capabilities.assistant_prefill),
             reasoning_replay_required: OverrideState::default_value(
                 capabilities.reasoning_replay_required,
+            ),
+            reasoning_content_required: OverrideState::default_value(
+                capabilities.reasoning_content_required,
             ),
         }
     }
@@ -384,6 +391,8 @@ impl CapabilityOverrides {
             .follow(capabilities.assistant_prefill);
         self.reasoning_replay_required
             .follow(capabilities.reasoning_replay_required);
+        self.reasoning_content_required
+            .follow(capabilities.reasoning_content_required);
     }
 
     pub fn effective(&self) -> ProviderCapabilities {
@@ -398,6 +407,7 @@ impl CapabilityOverrides {
             structured_output: *self.structured_output.value(),
             assistant_prefill: *self.assistant_prefill.value(),
             reasoning_replay_required: *self.reasoning_replay_required.value(),
+            reasoning_content_required: *self.reasoning_content_required.value(),
         }
     }
 
@@ -414,6 +424,10 @@ impl CapabilityOverrides {
             ("structured_output", &self.structured_output),
             ("assistant_prefill", &self.assistant_prefill),
             ("reasoning_replay_required", &self.reasoning_replay_required),
+            (
+                "reasoning_content_required",
+                &self.reasoning_content_required,
+            ),
         ] {
             if state.is_modified() {
                 out.push(name);

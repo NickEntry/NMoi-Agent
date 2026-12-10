@@ -584,7 +584,12 @@ pub fn seed_registry() -> ModelRegistry {
             "deepseek-v4",
             Some(Version::new([4, 1])),
             ModelProfile {
-                capabilities: ProviderCapabilities::openai_like(),
+                capabilities: ProviderCapabilities {
+                    // 带 tools 时末尾那条 assistant 必须带 `reasoning_content`（D538）。
+                    // 实测 2026-12-10：工具往返与续话都会 400，补一个空串就过。
+                    reasoning_content_required: true,
+                    ..ProviderCapabilities::openai_like()
+                },
                 thinking: ThinkingSetting::disabled(),
                 reasoning: true,
                 // 实测：DeepSeek V4 系是 low / high / max，没有 medium

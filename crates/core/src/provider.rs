@@ -94,6 +94,20 @@ pub struct ProviderCapabilities {
     pub assistant_prefill: bool,
     /// 协议要求回传历史思考内容（D20）；为真时思考内容不允许删除。
     pub reasoning_replay_required: bool,
+    /// 只要请求带了 `tools`，末尾那条 assistant 就必须带 `reasoning_content` 字段（D538）。
+    ///
+    /// 与 [`Self::reasoning_replay_required`] 是**两件事**，别合并：
+    ///
+    /// - `reasoning_replay_required`（Claude）：**所有**历史 assistant 的思考都要回传，
+    ///   少一条就报错，而且那些思考会进上下文；
+    /// - `reasoning_content_required`（DeepSeek）：只有**末尾那条**（末尾是 `tool` 时往回
+    ///   找到带 `tool_calls` 的那条）必须有这个字段，**值是空串也算数**。
+    ///
+    /// 实测（2026-12-10，官方端点）：历史里前面几十条全缺这个字段、只要末尾是 `user` 就 200；
+    /// 末尾是 `assistant`（续话）或 `tool`（工具往返）时缺字段就 400
+    /// `The reasoning_content in the thinking mode must be passed back to the API.`
+    #[serde(default)]
+    pub reasoning_content_required: bool,
 }
 
 impl ProviderCapabilities {
@@ -110,6 +124,7 @@ impl ProviderCapabilities {
             structured_output: false,
             assistant_prefill: false,
             reasoning_replay_required: false,
+            reasoning_content_required: false,
         }
     }
 
@@ -128,6 +143,7 @@ impl ProviderCapabilities {
             structured_output: true,
             assistant_prefill: false,
             reasoning_replay_required: false,
+            reasoning_content_required: false,
         }
     }
 }
