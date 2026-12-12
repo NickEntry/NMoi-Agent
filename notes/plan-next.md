@@ -1060,3 +1060,27 @@ APK **22,819,950** / `7ec3129e`，JNI **107**（+3）。**未实测**：V265 那
 
 **下一步**：`notes/todo.md` 一类里 P7.5 只剩第 7（蜜罐，优先级低）与第 8（storage L3 检查）。
 二类那两件（`SelectionTopBar` 的"复制到新会话"、`remote_images`/`builtin_tools` 进请求）还没动。
+
+---
+
+## 2.47 MCP 工具返回的图片（D550，2026-12-12）
+
+用户：MCP 输出的图像要能直接进上下文，而且进之前要按尺寸压一遍；base64 PNG 也要兼容。
+
+原来 `text_of` 只认 `text` 块，图片块被写成一句"这一版只显示文本"——图直接丢了。
+WinMCP 的 `screenshot` 返回的正是 `{type:"image", data:裸base64, mimeType:"image/png"}`。
+
+**两半分工**：core 不解码图像（引 `image` crate 几 MB），平台侧本来就有 `BitmapFactory`。
+所以 core 里加 `image_shrink` 钩子（线程局部，与 `progress` 同一套），
+平台侧加 `ImageShrinkQueue`——轮询拍里扫 `sessions/<id>/images/mcp-*`，按用户设置压完
+**原地覆盖**。`attach_context_images` 每次请求前按文件名重读盘上的字节，所以下一次
+带上去的就是压过的。不需要跨线程 JNI 回调。
+
+容错两条（服务端写错时要能解）：剥 `data:` 前缀、`mimeType` 缺了按魔数猜。
+
+验证：core **1213 条全过**（新增 22 条，含适配器整条路的 3 条）；clippy 干净；
+`verify` / `ci` 48992590779 / `android-check` 全绿；APK **22,829,774** / `ec298147`。
+**未实测**：V266 七条。
+
+**下一步**：`notes/todo.md` 二类那两件（`SelectionTopBar` 的"复制到新会话"、
+`remote_images`/`builtin_tools` 进请求）。

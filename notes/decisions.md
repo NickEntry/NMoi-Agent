@@ -10877,3 +10877,96 @@ HTTP 由 App 进程发出。UDS、CA、shim、证书信任问题**全部消失**
   `ci` 48980710323、`android-check` 48979043830 三份全绿。
 - APK：**22,817,130** / `6c06c774`；七样齐、`cmp` 一致；JNI **107**（+3）。
 - **未实测**：V265 那八条（真机）。尤其第 4 条（容器里 clone）与第 6 条（令牌不进容器）。
+
+---
+
+## D550 MCP 工具返回的图片：进上下文 + 按设置压尺寸（2026-12-12）
+
+用户两条要求：
+
+> 客户端对于 MCP 输出的图像应该有适配兼容……工具在别的客户端输出的图像可以直接进上下文
+> （虽说进上下文，但是还是会经过尺寸检测压一遍像素，避免像素过大模型无法输入）
+
+> 对于 base64 png 也做好相关兼容。至于要是不清楚具体实现或许可以看看其他客户端如何实现？
+
+WinMCP 那边只读不改（用户说"别的会话在改进"）。
+
+### 一、原来断在哪儿
+
+`mcp.rs` 的 `text_of` 只认 `text` 块，图片块被写成一句
+`[image 块：这一版只显示文本]`——**图直接丢了**。WinMCP 的 `screenshot` 返回的正是
+`mcp.ImageContent{MIMEType:"image/png", Data:原始PNG}`，一张主图 + 一张放大图 + 一段文字。
+
+### 二、协议形状（核对过，2026-12-12）
+
+```json
+{ "content": [ { "type": "image", "data": "<裸 base64>", "mimeType": "image/png" } ] }
+```
+
+两个坑，都是**服务端**该守的规矩，但我们是客户端，要容错：
+
+- `data` 是裸 base64，不是 `data:image/png;base64,…`。带了前缀的会在客户端校验失败。
+- `mimeType` 必填。缺了不会默认成 PNG，是整个块不合法。
+
+所以 `images_of` 做两件容错：**剥前缀**、**`mimeType` 缺了或不是 `image/*` 就按魔数猜**
+（PNG / JPEG / WebP / GIF 四个）。猜不出来就跳过并计数——一个坏块不该让整次调用失败，
+但也不能假装它不存在。
+
+另外 `base64` 里的换行也剥掉：有的实现按 76 列折行。
+
+### 三、进上下文走的是 `View-Media` 那条路
+
+抽了 `view_media::adopt`：落盘到 `sessions/<id>/images/mcp-<序号>.<ext>`，然后
+查上限、查模型收不收图、登记、算位次。与 `View-Media` 的区别只有"字节从哪来"——
+那个从盘上读，这个从内存里拿。
+
+**文件名不带服务器 id**：出现 `winmcp` 这类字样会把"谁给的"变成一条侧信道，
+而模型刚调完那个工具，自己记得。
+
+回执把 `text_of` 里那几个 `[图片]` 占位逐个换成"第 N 张：已加入上下文（第 x/y 份）"。
+三种情况分开说（正常 / 临时额度 / 挤掉了谁）——合成一句"已加入"会让模型以为那张图会一直在。
+
+### 四、尺寸处理：压在哪一层
+
+**core 不解码图像**（引一个 `image` crate 就是几 MB），而平台侧本来就有
+`BitmapFactory` + `Bitmap.compress`（`ImageCompress.kt` 一直在给聊天发图用）。
+所以分两半：
+
+```text
+core    image_shrink 钩子（线程局部，与 progress 同一套）：落盘前问一句"要不要换字节"
+平台    ImageShrinkQueue：轮询拍里扫 sessions/<id>/images/mcp-*，按用户设置压完原地覆盖
+```
+
+**为什么压盘上的文件而不是拦字节流**：`attach_context_images` 每次请求前都按
+**文件名**重读盘上的字节。所以在两次请求之间把盘上那份压好，下一次带上去的就是压过的。
+不需要跨线程 JNI 回调（那件事这一层没有先例，风险也高）。
+
+时机与 `FrameQueue` 同一个位置（轮询那一拍）：那边 core 在**等**帧出现，
+这边 core 不等——压不压得成都不拦这一轮。
+
+`ImageLimits.enabled = false` 时直接跳过：关掉压缩是用户的明确选择，不该被
+"这是 MCP 的图"绕过。
+
+### 五、踩的三个坑
+
+- **`synchronized { continue }`**：`synchronized` 是 inline 函数，里面 `continue`
+  要开实验性的 `break continue in inline lambdas`。改成先取一个布尔再判。
+- **MCP 的 id 顺序**：`connect` 只做 handshake（id 1）+ 通知（**不占 id**），
+  所以 `tools/call` 是 id **2**。我一开始按 1/2/3 给回包，报"回包的 id 不是 2"。
+- **`too_many_arguments`**：`adopt` 有八项，clippy 1.75 那档是阻塞的。收成 `Adopt` 结构体。
+
+### 验证
+
+- core：**1213 条全过**（新增 22 条：`images_of` 13 条 + `adopt` 6 条 + 适配器端到端 3 条）。
+  适配器那三条是**整条路**的：假 MCP 服务器回一张真 PNG，走完
+  `invoke` → 解码 → 落盘 → 进清单 → 回执。
+- `cargo clippy -p nmoi-core --all-targets` 干净。
+- CI：`verify` / `ci` 48992590779 / `android-check` 三份全绿。
+- APK：**22,829,774** / `ec298147`；七样齐、`cmp` 一致；JNI 107（这一轮没加符号）。
+- **未实测**：V266 那七条（真机）。尤其第 2 条（图真的进上下文）与第 4 条（压过尺寸）。
+
+### 明确不做
+
+- **`resource_link` 不主动取**：取它要再发一次 `resources/read`，那一层还没接。
+  现在只把链接的名字、mime、uri 写进文本，模型据此决定值不值得让人去开。
+- **不认 SVG**：它是文本、能带脚本，端点那边对 `image/svg+xml` 的支持参差不齐。
