@@ -116,6 +116,8 @@ mod tests {
                 bytes: 10,
                 kind: nmoi_core::message::MediaKind::Image,
                 duration_ms: None,
+                // 盘上那一份：字节在我们这儿，按内联发（D552）。
+                url: None,
             },
             images::MediaLimits::of(20, 4, 4, 4),
             0,
