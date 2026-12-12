@@ -11134,3 +11134,23 @@ Anthropic 用 `web_search_20250305`（基础版）：带日期的新版本要 co
 - `remote_images` 关着时**没有**"下载下来转内联"那条路：core 不发网络请求，
   要下载得在平台侧。现在的行为是"不登记 + 说清为什么"，而那句报错里也明写了
   "现在没有这条路"——不能让人以为关掉就会自动转内联。
+
+### 一次 CI 往返（记下来，别再犯）
+
+第一次推上去 `verify` 红了，撞的是 `crates/ffi/src/images.rs:112` 的 E0063
+（`ContextImage` 缺 `url`）。原因很直白：本机只跑了 `-p nmoi-core` 与 `-p nmoi-storage`，
+**没覆盖 `crates/ffi` 的测试模块**。
+
+改了一处结构体的字段，本机该跑的判据是：
+
+```bash
+cargo test --workspace --all-targets --locked --offline --no-run   # 全量编译
+cargo clippy -p nmoi-ffi -p nmoi-storage -p nmoi-core --all-targets --offline
+```
+
+`--no-run` 那条只编译不跑，几十秒，但它覆盖的是**所有** crate 的**所有** target
+（含 `#[cfg(test)]` 模块）——而 `-p <crate>` 只覆盖一个。加字段、改签名这类
+"构造点会漏"的改动，值得先跑它。
+
+修完那一版 CI：`verify` 49012069045 / `ci` 49012069155 全绿；
+APK **22,849,158** / `55f291cf`；JNI 108 全在、0 MISSING；七样齐、词表 6,367,257。
