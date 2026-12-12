@@ -892,6 +892,18 @@ internal fun ChatScreen(
                         FrameQueue.handle(context, sid, call.callId, call.arguments)
                     }
                 }
+            // MCP 图片的尺寸处理（D550）：工具刚写进 `/images` 的那几张，按用户设置压一遍。
+            //
+            // 放在这一拍是因为**它必须赶在下一次请求之前**：`attach_context_images`
+            // 每次请求前按文件名重读盘上的字节，所以在这之间压好，下一次带上去的就是压过的。
+            // 与抽帧不同，core **不等**这个——压不压得成都不拦这一轮。
+            //
+            // 只在有工具在跑时扫：没有工具就没有新图，扫一遍目录是白费。
+            if (snapshot.calls.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    ImageShrinkQueue.handle(context, sid, ImageLimits.of(context))
+                }
+            }
             // 询问跟着同一拍刷新：`asks` 空了就是已经答过 / 超时了，面板自己收掉。
             commandAsk = asksOf(info).firstOrNull()
             when (val step = advanceLive(reply, poll, snapshot)) {

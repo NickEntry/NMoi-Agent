@@ -30,6 +30,7 @@ pub mod gate;
 pub mod iconpack;
 pub mod icons;
 pub mod ids;
+pub mod image_shrink;
 pub mod images;
 pub mod kills;
 pub mod lorebook;

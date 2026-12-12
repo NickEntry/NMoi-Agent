@@ -290,6 +290,154 @@ pub const fn default_limit() -> usize {
     DEFAULT_LIMIT
 }
 
+/// 一张**不在盘上**的图（MCP 工具返回的 base64）进上下文（D550）。
+///
+/// 与 `View-Media` 的区别只有"字节从哪来"：那个从 `/images` 里读，这个从内存里拿。
+/// 落盘、查上限、查模型收不收、登记、算位次——全部是同一套，所以抽在这里。
+///
+/// # 为什么必须落盘
+///
+/// 上下文清单里的 `ContextImage` 只有 `file`（文件名），发请求时按名字去目录里读字节。
+/// 不落盘的话那一项在清单里、请求里却是空的——模型看到"第 3 份图"却收不到图。
+///
+/// # 文件名
+///
+/// `mcp-<序号>.<ext>`：序号是这一批里的第几张，`ext` 由 mime 推。
+/// **不带服务器 id**：名字里出现 `winmcp` 这类字样会把"谁给的"变成一条侧信道，
+/// 而模型不需要知道（它刚调完那个工具，自己记得）。
+pub fn adopt(spec: Adopt<'_>) -> Result<Adopted, String> {
+    let Adopt {
+        session,
+        dir,
+        mime,
+        bytes,
+        index,
+        limits,
+        room,
+        media,
+    } = spec;
+    let kind = crate::message::kind_of_mime(mime);
+    // 这一层只收图片：别的类型从 MCP 回来时是 `audio` / `resource` 块，
+    // 形状与判据都不一样，等真需要了再各自接。
+    if kind != crate::message::MediaKind::Image {
+        return Err(format!("`{mime}` 不是图片"));
+    }
+    let cap = max_bytes_for(kind);
+    if bytes.len() as u64 > cap {
+        return Err(format!(
+            "这张图 {} MB，超过 {} MB 的上限（先在服务端压一下，或者换更小的尺寸）",
+            bytes.len() / 1024 / 1024,
+            cap / 1024 / 1024
+        ));
+    }
+    // 模型收不收这一类（D524）：收不了就不登记——登记了也发不出去，
+    // 而"登记成功"会让模型以为它已经看过了。
+    if let Some(media) = media {
+        if !media.images {
+            return Err(
+                "这个模型收不了图片，所以我没有把它加进上下文（加了也发不出去）。\
+                 ① 换一个收图的模型；② 让它把图里的内容用文字写出来"
+                    .to_string(),
+            );
+        }
+    }
+    std::fs::create_dir_all(dir).map_err(|error| format!("建不了目录：{error}"))?;
+    let ext = match mime {
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "png",
+    };
+    let file = format!("mcp-{index}.{ext}");
+    std::fs::write(dir.join(&file), bytes).map_err(|error| format!("写不进盘：{error}"))?;
+
+    let id = file.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&file);
+    let limit = limits.for_kind(kind);
+    let (at, dropped) = images::add(
+        session,
+        ContextImage {
+            id: id.to_string(),
+            file: file.clone(),
+            mime: mime.to_string(),
+            bytes: bytes.len() as u64,
+            kind,
+            duration_ms: None,
+        },
+        limits,
+        room,
+    );
+    let count = images::list(session)
+        .into_iter()
+        .filter(|item| item.kind == kind)
+        .count();
+    Ok(Adopted {
+        file,
+        at,
+        limit,
+        count,
+        temporary: images::temporary_count(session, kind, limit),
+        dropped: dropped.into_iter().map(|image| image.id).collect(),
+    })
+}
+
+/// [`adopt`] 的入参。收成一个结构体是因为它有八项——
+/// clippy 的 `too_many_arguments`（7 项起）在 CI 上是阻塞的，而拆成两半更难读。
+pub struct Adopt<'a> {
+    pub session: &'a str,
+    pub dir: &'a std::path::Path,
+    pub mime: &'a str,
+    pub bytes: &'a [u8],
+    /// 这一批里的第几张（1 起）。只用来拼文件名。
+    pub index: usize,
+    pub limits: images::MediaLimits,
+    /// 临时多留的额度（D272）。
+    pub room: usize,
+    /// 这个模型收不收图。`None` = 不知道（按收处理）。
+    pub media: Option<&'a crate::provider::ProviderCapabilities>,
+}
+
+/// [`adopt`] 的结果。界面与工具回执都读它。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Adopted {
+    pub file: String,
+    /// 同类里的第几份（1 起）。
+    pub at: usize,
+    pub limit: usize,
+    /// 同类共几份。
+    pub count: usize,
+    /// 其中几份是临时的（超出正常上限那几张）。
+    pub temporary: usize,
+    /// 被挤掉的（连临时额度也满了）。
+    pub dropped: Vec<String>,
+}
+
+impl Adopted {
+    /// 回执那一句。三种情况分开说——合成一句"已加入"会让模型以为那张图会一直在。
+    pub fn note(&self) -> String {
+        if !self.dropped.is_empty() {
+            format!(
+                "已加入上下文（第 {} 份，清单 {} 份）；连临时额度也满了，移出了最旧的：{}",
+                self.at,
+                self.count,
+                self.dropped.join("、")
+            )
+        } else if self.temporary > 0 {
+            format!(
+                "已加入上下文（第 {} 份，清单 {} 份，其中 {} 份是**临时**的：\n\
+                 正常上限是 {} 份——临时这几份在**下一次思考结束**时就掉出去。\n\
+                 要留结论就现在写进正文，别只留在工具结果里。",
+                self.at, self.count, self.temporary, self.limit
+            )
+        } else {
+            format!(
+                "已加入上下文（第 {}/{} 份）。**同一条回答里的下一次请求**就会带上它——\
+                 你马上就能看到，不用等下一句对话。",
+                self.at, self.limit
+            )
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,5 +462,155 @@ mod tests {
         assert_eq!(mime_of("a.gif"), Some("image/gif"));
         assert_eq!(mime_of("a.heic"), None);
         assert_eq!(mime_of("a"), None);
+    }
+}
+
+#[cfg(test)]
+mod adopt_tests {
+    use super::*;
+    use crate::provider::ProviderCapabilities;
+
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    fn media(images: bool) -> ProviderCapabilities {
+        // `ProviderCapabilities` 没有 `Default`（每一项都要显式表态），
+        // 从 `openai_like()` 起手再改那一格。
+        ProviderCapabilities {
+            images,
+            ..ProviderCapabilities::openai_like()
+        }
+    }
+
+    #[test]
+    fn a_mcp_image_lands_on_disk_and_in_the_list() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let session = "adopt-basic";
+        crate::images::clear(session);
+        let adopted = adopt(Adopt {
+            session,
+            dir: dir.path(),
+            mime: "image/png",
+            bytes: PNG,
+            index: 1,
+            limits: crate::images::MediaLimits::default(),
+            room: 0,
+            media: Some(&media(true)),
+        })
+        .expect("该成");
+        assert_eq!(adopted.file, "mcp-1.png");
+        assert_eq!(adopted.at, 1);
+        // 落盘：清单里只有文件名，发请求时按名字去目录里读字节。
+        let on_disk = std::fs::read(dir.path().join("mcp-1.png")).expect("盘上该有");
+        assert_eq!(on_disk, PNG);
+        // 清单里也有。
+        let listed = crate::images::list(session);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].file, "mcp-1.png");
+        assert_eq!(listed[0].mime, "image/png");
+        crate::images::clear(session);
+    }
+
+    #[test]
+    fn a_model_that_cannot_take_images_is_told_so() {
+        // 登记了也发不出去，而"登记成功"会让模型以为它已经看过了。
+        let dir = tempfile::tempdir().expect("临时目录");
+        let error = adopt(Adopt {
+            session: "adopt-no-image",
+            dir: dir.path(),
+            mime: "image/png",
+            bytes: PNG,
+            index: 1,
+            limits: crate::images::MediaLimits::default(),
+            room: 0,
+            media: Some(&media(false)),
+        })
+        .expect_err("该拒");
+        assert!(error.contains("收不了图片"), "{error}");
+        assert!(crate::images::list("adopt-no-image").is_empty());
+    }
+
+    #[test]
+    fn an_oversized_image_is_refused_with_the_numbers() {
+        // 5 MB 是 Anthropic 的单张上限，取最弱的那家。
+        let dir = tempfile::tempdir().expect("临时目录");
+        let big = vec![0u8; (MAX_IMAGE_BYTES + 1) as usize];
+        let error = adopt(Adopt {
+            session: "adopt-big",
+            dir: dir.path(),
+            mime: "image/png",
+            bytes: &big,
+            index: 1,
+            limits: crate::images::MediaLimits::default(),
+            room: 0,
+            media: Some(&media(true)),
+        })
+        .expect_err("该拒");
+        assert!(error.contains("超过"), "{error}");
+        assert!(error.contains("5 MB"), "{error}");
+    }
+
+    #[test]
+    fn a_non_image_mime_is_refused() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let error = adopt(Adopt {
+            session: "adopt-audio",
+            dir: dir.path(),
+            mime: "audio/wav",
+            bytes: PNG,
+            index: 1,
+            limits: crate::images::MediaLimits::default(),
+            room: 0,
+            media: Some(&media(true)),
+        })
+        .expect_err("该拒");
+        assert!(error.contains("不是图片"), "{error}");
+    }
+
+    #[test]
+    fn the_file_name_carries_no_server_identity() {
+        // 名字里出现 `winmcp` 这类字样会把"谁给的"变成一条侧信道。
+        let dir = tempfile::tempdir().expect("临时目录");
+        crate::images::clear("adopt-name");
+        let adopted = adopt(Adopt {
+            session: "adopt-name",
+            dir: dir.path(),
+            mime: "image/png",
+            bytes: PNG,
+            index: 2,
+            limits: crate::images::MediaLimits::default(),
+            room: 0,
+            media: Some(&media(true)),
+        })
+        .expect("该成");
+        assert_eq!(adopted.file, "mcp-2.png");
+        assert!(!adopted.file.contains("winmcp"), "{}", adopted.file);
+        crate::images::clear("adopt-name");
+    }
+
+    #[test]
+    fn the_note_says_where_it_landed() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        crate::images::clear("adopt-note");
+        let adopted = adopt(Adopt {
+            session: "adopt-note",
+            dir: dir.path(),
+            mime: "image/png",
+            bytes: PNG,
+            index: 1,
+            limits: crate::images::MediaLimits::default(),
+            room: 0,
+            media: Some(&media(true)),
+        })
+        .expect("该成");
+        let note = adopted.note();
+        assert!(note.contains("已加入上下文"), "{note}");
+        assert!(note.contains("下一次请求"), "{note}");
+        crate::images::clear("adopt-note");
     }
 }

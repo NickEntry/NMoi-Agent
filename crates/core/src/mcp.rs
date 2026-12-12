@@ -262,6 +262,18 @@ impl<'a> McpClient<'a> {
     ///
     /// MCP 的 `content` 是一组块，我们只认 `text`；别的类型如实写一句"这一块是什么"，
     /// 不静默丢——模型需要知道"这里还有一张图"，而不是以为结果就这么点。
+    /// 调一个工具，返回**整份结果**（含图片块）。`call` 是它的文本版。
+    pub fn call_raw(&mut self, tool: &str, arguments: Value) -> Result<Value, McpError> {
+        let result = self.request(
+            "tools/call",
+            json!({ "name": tool, "arguments": arguments }),
+        )?;
+        if result.get("isError").and_then(Value::as_bool) == Some(true) {
+            return Err(McpError::Server(text_of(&result)));
+        }
+        Ok(result)
+    }
+
     pub fn call(&mut self, tool: &str, arguments: Value) -> Result<String, McpError> {
         let result = self.request(
             "tools/call",
@@ -664,6 +676,10 @@ fn parse_message(text: &str, id: u64) -> Result<Value, McpError> {
 }
 
 /// 把 MCP 的 `content` 块拼成一段文字。
+///
+/// **图片块不在这里落地**——它由 [`images_of`] 单独取出来交给上下文清单。
+/// 这里对图片只说一句"还有一张图"，因为调用方（`McpToolAdapter`）会把它换成
+/// "已加入上下文（第 N 份）"那一句更准确的话。
 fn text_of(result: &Value) -> String {
     let Some(items) = result.get("content").and_then(Value::as_array) else {
         return String::new();
@@ -676,6 +692,30 @@ fn text_of(result: &Value) -> String {
                     out.push(text.to_string());
                 }
             }
+            // 图片：这里只留一个占位。真正的那一句由调用方按"加进去了没有"来写。
+            "image" => out.push(IMAGE_PLACEHOLDER.to_string()),
+            // `resource_link` 指着一份客户端可以自己取的东西。这一版不主动取
+            // （取它要再发一次 `resources/read`，而那一层还没接），但**要说清**
+            // 它是什么——模型据此决定值不值得让人去开。
+            "resource_link" => {
+                let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+                let mime = item.get("mimeType").and_then(Value::as_str).unwrap_or("");
+                let uri = item.get("uri").and_then(Value::as_str).unwrap_or("");
+                out.push(format!(
+                    "[资源链接：{}{}{}]",
+                    if name.is_empty() { "未命名" } else { name },
+                    if mime.is_empty() {
+                        String::new()
+                    } else {
+                        format!("（{mime}）")
+                    },
+                    if uri.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {uri}")
+                    },
+                ));
+            }
             other => out.push(format!(
                 "[{} 块：这一版只显示文本]",
                 if other.is_empty() { "未知" } else { other }
@@ -683,6 +723,115 @@ fn text_of(result: &Value) -> String {
         }
     }
     out.join("\n")
+}
+
+/// 图片块在 `text_of` 里的占位。调用方拿到 [`images_of`] 之后把它替换掉。
+pub const IMAGE_PLACEHOLDER: &str = "[图片]";
+
+/// MCP 结果里的一张图。
+///
+/// # 协议形状（核对过，2026-12-12）
+///
+/// ```json
+/// { "type": "image", "data": "<裸 base64>", "mimeType": "image/png" }
+/// ```
+///
+/// 两个坑：
+///
+/// - `data` 是**裸 base64**，不是 `data:image/png;base64,…`。带了前缀的会在
+///   客户端那一步校验失败（"Invalid tools/call result"）。
+/// - `mimeType` 是**必填**。缺了不会默认成 PNG，而是整个块不合法。
+///
+/// 但这两条是**服务端**该守的规矩。我们这边是客户端，对面写错的时候要能容错：
+/// 前缀剥掉、`mimeType` 缺了就按字节头猜（PNG/JPEG/WebP/GIF 四个魔数）。
+/// 容错不是纵容——猜不出来就**不登记**，并说清"这一块看起来是图但认不出格式"。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpImage {
+    /// 声明的 mime（可能是猜出来的）。
+    pub mime: String,
+    /// 原始字节。**已经解过 base64**。
+    pub bytes: Vec<u8>,
+    /// 这一块原本有没有 `mimeType`。没写的话回执里要提一句。
+    pub declared_mime: bool,
+}
+
+/// 取出结果里所有的图片块。
+///
+/// 解不出来、或者认不出格式的那几块**跳过**（并计数）——一个坏块不该让整次调用失败，
+/// 但也不能假装它不存在。调用方拿 `skipped` 说一句话。
+pub fn images_of(result: &Value) -> (Vec<McpImage>, usize) {
+    let Some(items) = result.get("content").and_then(Value::as_array) else {
+        return (Vec::new(), 0);
+    };
+    let mut images = Vec::new();
+    let mut skipped = 0usize;
+    for item in items {
+        if item.get("type").and_then(Value::as_str) != Some("image") {
+            continue;
+        }
+        let Some(raw) = item.get("data").and_then(Value::as_str) else {
+            skipped += 1;
+            continue;
+        };
+        // 容错一：剥掉 `data:…;base64,` 前缀。对面写成数据 URL 的不少。
+        let bare = match raw.split_once(";base64,") {
+            Some((_, tail)) => tail,
+            None => raw,
+        };
+        // 空白与换行不该让解码失败（有的实现按 76 列折行）。
+        let cleaned: String = bare.chars().filter(|ch| !ch.is_whitespace()).collect();
+        let Some(bytes) = crate::base64::decode(&cleaned) else {
+            skipped += 1;
+            continue;
+        };
+        if bytes.is_empty() {
+            skipped += 1;
+            continue;
+        }
+        // 容错二：`mimeType` 缺了或者明显不对时按魔数猜。
+        let declared = item
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let mime = match declared {
+            // 声明了就用它，但要它确实是 `image/*`：`application/octet-stream`
+            // 那种在请求体里会被端点拒掉。
+            Some(value) if value.to_ascii_lowercase().starts_with("image/") => value.to_string(),
+            _ => match sniff_image_mime(&bytes) {
+                Some(guessed) => guessed.to_string(),
+                None => {
+                    skipped += 1;
+                    continue;
+                }
+            },
+        };
+        images.push(McpImage {
+            mime,
+            bytes,
+            declared_mime: declared.is_some(),
+        });
+    }
+    (images, skipped)
+}
+
+/// 按魔数认格式。只认我们后面真会发出去的那四种。
+///
+/// 不认 SVG：它是文本、能带脚本，而端点那边对 `image/svg+xml` 的支持参差不齐。
+fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -792,12 +941,95 @@ impl crate::tools::Tool for McpToolAdapter {
                 return ToolOutcome::failed(format!("连不上「{}」：{error}", self.server.id))
             }
         };
-        let called = client.call(&self.tool.name, arguments.clone());
+        // 拿**整份结果**，不是文本：图片块要单独取出来落进上下文（D550）。
+        let called = client.call_raw(&self.tool.name, arguments.clone());
         client.close();
-        match called {
-            Ok(text) => ToolOutcome::ok(text),
-            Err(error) => ToolOutcome::failed(format!("{}：{error}", self.tool.name)),
+        let result = match called {
+            Ok(result) => result,
+            Err(error) => return ToolOutcome::failed(format!("{}：{error}", self.tool.name)),
+        };
+        let mut text = text_of(&result);
+        let (images, skipped) = images_of(&result);
+        if images.is_empty() {
+            // 没有图：把跳过的那几块说清楚，别让模型以为结果就这么点。
+            if skipped > 0 {
+                text.push_str(&format!(
+                    "\n（另外 {skipped} 块图片没能取出来：数据不是合法 base64，或者格式认不出）"
+                ));
+            }
+            return ToolOutcome::ok(text);
         }
+        // 有图：逐张落盘并登记。**一张失败不拦其余**——工具已经跑完了，
+        // 把能用的那几张给出去比整次失败有用。
+        let Some(dir) = ctx.chat_images else {
+            return ToolOutcome::ok(format!(
+                "{text}\n\n（这个会话没有附件目录，{n} 张图没进上下文）",
+                n = images.len()
+            ));
+        };
+        let Some(session) = ctx.call_session else {
+            return ToolOutcome::ok(format!(
+                "{text}\n\n（没有会话上下文，{n} 张图没进上下文）",
+                n = images.len()
+            ));
+        };
+        let limits = ctx.media_limits;
+        let room = crate::images::room_of(ctx.image_temp_limit);
+        let mut lines: Vec<String> = Vec::new();
+        for (index, image) in images.iter().enumerate() {
+            // **落盘之前**过一遍尺寸处理（D550）：平台侧按用户的设置压。
+            //
+            // 为什么在落盘前：清单里只有文件名，发请求时按名字读字节。
+            // 落盘之后才压的话，压过的字节和盘上那份就不一致了——
+            // 而"盘上那份"才是真正发出去的东西。
+            //
+            // 钩子返回 `None`（没装、解码失败、压完更大）就照原样用。
+            let (mime, bytes) = match crate::image_shrink::apply(&image.mime, &image.bytes) {
+                Some((mime, bytes)) => (mime, bytes),
+                None => (image.mime.clone(), image.bytes.clone()),
+            };
+            match crate::view_media::adopt(crate::view_media::Adopt {
+                session,
+                dir,
+                mime: &mime,
+                bytes: &bytes,
+                index: index + 1,
+                limits,
+                room,
+                media: ctx.media,
+            }) {
+                Ok(adopted) => {
+                    let mut line =
+                        format!("第 {} 张（{}）：{}", index + 1, image.mime, adopted.note());
+                    // 对面没写 `mimeType` 的话说一句：我们自己猜的，猜错了要能看出来。
+                    if !image.declared_mime {
+                        line.push_str("\n（这一块没写 mimeType，格式是按字节头猜的）");
+                    }
+                    lines.push(line);
+                }
+                Err(message) => lines.push(format!("第 {} 张没进上下文：{message}", index + 1)),
+            }
+        }
+        if skipped > 0 {
+            lines.push(format!(
+                "另外 {skipped} 块图片没能取出来（不是合法 base64，或格式认不出）"
+            ));
+        }
+        // 把 `text_of` 里那几个占位换成"这一张的下场"。
+        let mut replaced = 0usize;
+        while replaced < lines.len() && text.contains(IMAGE_PLACEHOLDER) {
+            text = text.replacen(IMAGE_PLACEHOLDER, &lines[replaced], 1);
+            replaced += 1;
+        }
+        // 剩下的占位（图比占位多，或者文字里本来没有占位）统一追加在末尾。
+        if replaced < lines.len() {
+            let rest: Vec<&str> = lines[replaced..].iter().map(String::as_str).collect();
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&rest.join("\n"));
+        }
+        ToolOutcome::ok(text)
     }
 }
 
@@ -917,8 +1149,9 @@ mod tests {
             .call("read", json!({ "path": "a.txt" }))
             .expect("调得通");
         assert!(text.contains("文件内容"));
-        // 非文本块要如实说出来，不静默丢。
-        assert!(text.contains("image"), "{text}");
+        // 图片块留一个占位（D550）：真正那一句由适配器按"加进去了没有"来写，
+        // 而 `call` 这条纯文本的路只说"这里有一张图"。
+        assert!(text.contains(IMAGE_PLACEHOLDER), "{text}");
 
         let seen = fake.seen.lock().unwrap();
         assert!(
@@ -1106,5 +1339,351 @@ mod tests {
         let mut registry = crate::tools::ToolRegistry::new();
         assert!(registry.register_mcp(std::slice::from_ref(&row)).is_empty());
         assert!(registry.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    /// 一张真的 1×1 PNG（67 字节）。用它而不是随便几个字节：
+    /// 魔数要能认出来，`adopt` 那条路也真的会写盘。
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    fn b64(bytes: &[u8]) -> String {
+        crate::base64::encode(bytes)
+    }
+
+    fn result(blocks: Value) -> Value {
+        json!({ "content": blocks })
+    }
+
+    // ---- 取图 ----
+
+    #[test]
+    fn an_image_block_is_decoded() {
+        let value = result(json!([
+            { "type": "image", "data": b64(PNG), "mimeType": "image/png" },
+            { "type": "text", "text": "看这张" }
+        ]));
+        let (images, skipped) = images_of(&value);
+        assert_eq!(skipped, 0);
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].mime, "image/png");
+        assert_eq!(images[0].bytes, PNG);
+        assert!(images[0].declared_mime);
+    }
+
+    #[test]
+    fn two_images_keep_their_order() {
+        // WinMCP 的 screenshot 会返回两张（主图 + 放大图）。顺序不能乱：
+        // 回执里"第 1 张是完整画面、第 2 张是放大图"这句话靠的就是它。
+        let value = result(json!([
+            { "type": "image", "data": b64(PNG), "mimeType": "image/png" },
+            { "type": "image", "data": b64(PNG), "mimeType": "image/png" },
+            { "type": "text", "text": "第 2 张是放大图" }
+        ]));
+        let (images, _) = images_of(&value);
+        assert_eq!(images.len(), 2);
+    }
+
+    #[test]
+    fn a_data_url_prefix_is_tolerated() {
+        // 服务端写成 `data:image/png;base64,…` 是常见错误（协议要裸 base64）。
+        // 我们是客户端：能解就解，不为对端的笔误让用户丢一张图。
+        let value = result(json!([
+            { "type": "image", "data": format!("data:image/png;base64,{}", b64(PNG)), "mimeType": "image/png" }
+        ]));
+        let (images, skipped) = images_of(&value);
+        assert_eq!(skipped, 0);
+        assert_eq!(images[0].bytes, PNG);
+    }
+
+    #[test]
+    fn wrapped_base64_is_tolerated() {
+        // 有的实现按 76 列折行。换行不该让解码失败。
+        let encoded = b64(PNG);
+        let mut wrapped = String::new();
+        for chunk in encoded.as_bytes().chunks(20) {
+            wrapped.push_str(std::str::from_utf8(chunk).expect("base64 是 ASCII"));
+            wrapped.push('\n');
+        }
+        let value = result(json!([
+            { "type": "image", "data": wrapped, "mimeType": "image/png" }
+        ]));
+        let (images, skipped) = images_of(&value);
+        assert_eq!(skipped, 0);
+        assert_eq!(images[0].bytes, PNG);
+    }
+
+    #[test]
+    fn a_missing_mime_is_guessed_from_the_magic() {
+        // `mimeType` 是必填字段，但对面漏了的时候不能整块丢掉。
+        let value = result(json!([{ "type": "image", "data": b64(PNG) }]));
+        let (images, skipped) = images_of(&value);
+        assert_eq!(skipped, 0);
+        assert_eq!(images[0].mime, "image/png");
+        assert!(!images[0].declared_mime, "要记下这是猜的");
+    }
+
+    #[test]
+    fn a_bogus_mime_falls_back_to_the_magic() {
+        // `application/octet-stream` 在请求体里会被端点拒掉。
+        let value = result(json!([
+            { "type": "image", "data": b64(PNG), "mimeType": "application/octet-stream" }
+        ]));
+        let (images, _) = images_of(&value);
+        assert_eq!(images[0].mime, "image/png");
+    }
+
+    #[test]
+    fn jpeg_is_sniffed() {
+        let jpeg = [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46];
+        let value = result(json!([{ "type": "image", "data": b64(&jpeg) }]));
+        let (images, _) = images_of(&value);
+        assert_eq!(images[0].mime, "image/jpeg");
+    }
+
+    #[test]
+    fn webp_is_sniffed() {
+        let mut webp = b"RIFF".to_vec();
+        webp.extend_from_slice(&[0, 0, 0, 0]);
+        webp.extend_from_slice(b"WEBP");
+        let value = result(json!([{ "type": "image", "data": b64(&webp) }]));
+        let (images, _) = images_of(&value);
+        assert_eq!(images[0].mime, "image/webp");
+    }
+
+    #[test]
+    fn garbage_is_skipped_and_counted() {
+        // 协议不校验字节是不是真图。认不出的要跳过并计数——不能假装没有。
+        let value = result(json!([
+            { "type": "image", "data": b64(b"not an image at all") },
+            { "type": "image", "data": b64(PNG), "mimeType": "image/png" }
+        ]));
+        let (images, skipped) = images_of(&value);
+        assert_eq!(skipped, 1);
+        assert_eq!(images.len(), 1, "好的那一张照样要拿到");
+    }
+
+    #[test]
+    fn bad_base64_is_skipped() {
+        let value = result(json!([{ "type": "image", "data": "!!!!" }]));
+        let (images, skipped) = images_of(&value);
+        assert_eq!(skipped, 1);
+        assert!(images.is_empty());
+    }
+
+    #[test]
+    fn an_empty_payload_is_skipped() {
+        let value = result(json!([{ "type": "image", "data": "", "mimeType": "image/png" }]));
+        let (_, skipped) = images_of(&value);
+        assert_eq!(skipped, 1);
+    }
+
+    #[test]
+    fn text_and_links_still_come_through() {
+        let value = result(json!([
+            { "type": "text", "text": "一句说明" },
+            { "type": "resource_link", "uri": "chart://x", "name": "c.png", "mimeType": "image/png" }
+        ]));
+        let text = text_of(&value);
+        assert!(text.contains("一句说明"), "{text}");
+        assert!(text.contains("资源链接"), "{text}");
+        assert!(text.contains("c.png"), "{text}");
+    }
+
+    #[test]
+    fn the_placeholder_is_left_for_the_caller() {
+        // `text_of` 只留占位；"加进去了没有"那句话由适配器写。
+        let value = result(json!([
+            { "type": "image", "data": b64(PNG), "mimeType": "image/png" }
+        ]));
+        assert_eq!(text_of(&value), IMAGE_PLACEHOLDER);
+    }
+}
+
+/// 适配器**整条路**的测试（D550）：假的 MCP 服务器回一张图，走完
+/// `invoke` → 解码 → 落盘 → 进上下文清单 → 回执。
+#[cfg(test)]
+mod adapter_image_tests {
+    use super::*;
+    use crate::provider::ProviderCapabilities;
+    use crate::tools::{Tool, ToolContext};
+
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    /// 一个按顺序回话的假传输。
+    struct Scripted {
+        replies: std::sync::Mutex<std::collections::VecDeque<String>>,
+    }
+
+    impl Transport for Scripted {
+        fn execute(
+            &self,
+            _request: HttpRequest,
+        ) -> Result<crate::transport::HttpResponse, crate::transport::TransportError> {
+            let body = self
+                .replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| "{}".to_string());
+            Ok(crate::transport::HttpResponse {
+                status: 200,
+                headers: vec![("Content-Type".into(), "application/json".into())],
+                body: Box::new(std::io::Cursor::new(body.into_bytes())),
+            })
+        }
+    }
+
+    fn server_row() -> McpRegistration {
+        McpRegistration {
+            server: McpServer {
+                id: "shot".into(),
+                transport: McpTransport::Http,
+                url: "http://127.0.0.1:9/mcp".into(),
+                headers: Vec::new(),
+                command: String::new(),
+                args: Vec::new(),
+                cwd: None,
+                env: BTreeMap::new(),
+                shell: McpShell::System,
+                argv_prefix: Vec::new(),
+                env_remove: Vec::new(),
+                timeout: Duration::from_secs(5),
+            },
+            tools: vec![McpToolEntry {
+                name: "screenshot".into(),
+                description: "截一张图".into(),
+                input_schema: json!({ "type": "object", "properties": {} }),
+            }],
+        }
+    }
+
+    /// 一次完整连接的三个回包：`initialize`（id 1）→ 通知（无回包，给一包空的）→ `tools/call`（id 2）。
+    ///
+    /// 适配器每次调用都会**重新连一次**（`McpClient::connect`），所以这三步每次都要给。
+    /// id 必须对上：客户端按 id 对回包，错一个就报"可能是另一条请求的响应"。
+    /// 注意 `connect` 只做 handshake，**不列工具**——清单是界面 probe 回来的那一份。
+    fn replies(content: Value) -> Scripted {
+        let handshake = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": { "protocolVersion": "2024-11-05", "serverInfo": { "name": "fake" } }
+        });
+        // 通知**不占 id**（它没有回包），所以 `tools/call` 是 2。
+        let called = json!({
+            "jsonrpc": "2.0", "id": 2,
+            "result": { "content": content }
+        });
+        Scripted {
+            replies: std::sync::Mutex::new(
+                vec![handshake.to_string(), String::new(), called.to_string()].into(),
+            ),
+        }
+    }
+
+    fn capabilities() -> ProviderCapabilities {
+        ProviderCapabilities {
+            images: true,
+            ..ProviderCapabilities::openai_like()
+        }
+    }
+
+    #[test]
+    fn an_image_from_a_tool_lands_in_the_context() {
+        let fake = replies(json!([
+            { "type": "image", "data": crate::base64::encode(PNG), "mimeType": "image/png" },
+            { "type": "text", "text": "本图 1920x1080" }
+        ]));
+        let row = server_row();
+        let adapter = McpToolAdapter::new(&row, &row.tools[0]);
+        let dir = tempfile::tempdir().expect("临时目录");
+        let policy = crate::policy::AssistantPolicy::locked_down();
+        let caps = capabilities();
+        let ctx = ToolContext::new(&policy, None)
+            .with_transport(Some(&fake))
+            .with_images(Some(dir.path()), crate::images::MediaLimits::default())
+            .with_call_session("mcp-image-session")
+            .with_media(Some(&caps));
+        crate::images::clear("mcp-image-session");
+
+        let outcome = adapter.invoke(&json!({}), &ctx);
+        let text = match outcome {
+            crate::tools::ToolOutcome::Ok { text, .. } => text,
+            other => panic!("该成：{other:?}"),
+        };
+        // 回执里既要有工具自己那段文字，也要说清图的下场。
+        assert!(text.contains("1920x1080"), "{text}");
+        assert!(text.contains("已加入上下文"), "{text}");
+        // 盘上真的有那一份。
+        assert_eq!(
+            std::fs::read(dir.path().join("mcp-1.png")).expect("盘上该有"),
+            PNG
+        );
+        // 清单里也有。
+        let listed = crate::images::list("mcp-image-session");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].mime, "image/png");
+        crate::images::clear("mcp-image-session");
+    }
+
+    #[test]
+    fn a_model_that_cannot_take_images_still_gets_the_text() {
+        let fake = replies(json!([
+            { "type": "image", "data": crate::base64::encode(PNG), "mimeType": "image/png" },
+            { "type": "text", "text": "本图 800x600" }
+        ]));
+        let row = server_row();
+        let adapter = McpToolAdapter::new(&row, &row.tools[0]);
+        let dir = tempfile::tempdir().expect("临时目录");
+        let policy = crate::policy::AssistantPolicy::locked_down();
+        let caps = ProviderCapabilities {
+            images: false,
+            ..ProviderCapabilities::openai_like()
+        };
+        let ctx = ToolContext::new(&policy, None)
+            .with_transport(Some(&fake))
+            .with_images(Some(dir.path()), crate::images::MediaLimits::default())
+            .with_call_session("mcp-no-image")
+            .with_media(Some(&caps));
+        crate::images::clear("mcp-no-image");
+
+        let outcome = adapter.invoke(&json!({}), &ctx);
+        let text = match outcome {
+            crate::tools::ToolOutcome::Ok { text, .. } => text,
+            other => panic!("该成：{other:?}"),
+        };
+        // 工具跑完了，文字照样要给；图进不去要说清为什么。
+        assert!(text.contains("800x600"), "{text}");
+        assert!(text.contains("收不了图片"), "{text}");
+        assert!(crate::images::list("mcp-no-image").is_empty());
+    }
+
+    #[test]
+    fn a_result_without_images_is_unchanged() {
+        let fake = replies(json!([{ "type": "text", "text": "只有文字" }]));
+        let row = server_row();
+        let adapter = McpToolAdapter::new(&row, &row.tools[0]);
+        let policy = crate::policy::AssistantPolicy::locked_down();
+        let ctx = ToolContext::new(&policy, None).with_transport(Some(&fake));
+        let outcome = adapter.invoke(&json!({}), &ctx);
+        let text = match outcome {
+            crate::tools::ToolOutcome::Ok { text, .. } => text,
+            other => panic!("该成：{other:?}"),
+        };
+        assert_eq!(text, "只有文字");
     }
 }
