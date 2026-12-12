@@ -2755,8 +2755,10 @@ private fun ModelEditPage(
                                 )
                             }
                             Hint(
-                                "直接发送 http(s) 图片链接；关闭后丢弃远程链接，只发送本地图片。" +
-                                    "（图片附件这条路还没接上，这一项现在是先记下来。）",
+                                "允许时，MCP 工具返回的**图片链接**按链接直接发（`image_url` 收 http 地址），" +
+                                    "不下载、不转 base64。关着时那些链接**不进上下文**，只在回执里说一句。" +
+                                    "只影响链接那一类；本地图片照旧内联。" +
+                                    "（Anthropic 与 Gemini 不收远程图片链接，那两家上开了也会被拒，并说清原因。）",
                             )
                         }
 
@@ -2764,8 +2766,12 @@ private fun ModelEditPage(
                             ModelFieldHead("内置工具", source(ModelField.BUILTIN_TOOLS), dirty(ModelField.BUILTIN_TOOLS), top = true) { reset(ModelField.BUILTIN_TOOLS) }
                             TriChoices(builtinTools, "允许", "不允许") { builtinTools = it }
                             Hint(
-                                "供应商侧自带的那类工具（联网搜索之类）。**现在只记录**，" +
-                                    "请求里还不会带；不知道就留「不知道」。",
+                                "供应商侧自带的那类工具（联网搜索）。**允许**时按端口加进请求：" +
+                                    "Anthropic 加 `web_search`、Responses 加 `web_search`、" +
+                                    "OpenAI 兼容加 `web_search_options`。" +
+                                    "Gemini 的搜索与自定义工具**不能同发**（上游 400），" +
+                                    "而这一版每轮都声明工具，所以那条路上开不开都不会发出去。" +
+                                    "不知道就留「不知道」——不会替你去开。",
                             )
                         }
                     }

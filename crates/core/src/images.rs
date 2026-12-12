@@ -58,6 +58,11 @@ pub struct ContextImage {
     /// 时长（毫秒）。只有视频用得上：它的代价由**时长**决定，与文件大小无关
     /// （10 秒 4K 与 10 秒 480p，帧数一样）。`None` = 没量过，按字节折一个保守值。
     pub duration_ms: Option<u64>,
+    /// 这个媒体的地址（D552）：`http(s)://…`。空 = 盘上有字节、按内联发。
+    ///
+    /// 有值的时候 `file` 是空的——字节根本不在我们这儿。`remote_images` 那个开关
+    /// 决定"允不允许这样发"：不允许时调用方会先把它下载下来，转成有 `file` 的那一种。
+    pub url: Option<String>,
 }
 
 /// 四类各自的上限（D526）。**已经折好的值**（`0` 与超上限都在 [`MediaLimits::of`] 里处理）。
@@ -258,6 +263,7 @@ mod tests {
             bytes: 1024,
             kind: crate::message::MediaKind::Image,
             duration_ms: None,
+            url: None,
         }
     }
 
@@ -370,6 +376,7 @@ mod tests {
             bytes: 1024,
             kind,
             duration_ms: None,
+            url: None,
         }
     }
 

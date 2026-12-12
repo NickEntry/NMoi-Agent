@@ -69,6 +69,13 @@ pub struct TurnConfig {
     pub image_mode: ImageMode,
     /// 图片清单满了之后还能临时多留几张（D272）：`0` = 关。
     pub image_temp_limit: u32,
+    /// 允不允许把**远程图片链接**直接发出去（D552，模型编辑页那一格）。
+    ///
+    /// 默认关。关着时 MCP 返回的图片链接**不进清单**——只在回执里说一句"这一份是链接，
+    /// 没带进来"。开着时它按链接发（`image_url` 收 http 地址），不下载、不 base64。
+    ///
+    /// 为什么默认关：这是"把用户上下文里的东西指向别人的服务器"这件事，得他点头。
+    pub remote_images: bool,
 }
 
 /// 用户发的图怎么进请求（D270）。
@@ -687,6 +694,15 @@ fn attach_context_images(
     cache.retain(|(id, _)| listed.iter().any(|image| &image.id == id));
     for image in &listed {
         if cache.iter().any(|(id, _)| id == &image.id) {
+            continue;
+        }
+        // 链接形态（D552）：字节在别人的服务器上，我们只有地址。
+        // 直接把它包成一个"只给 url"的部件——**不读盘、不下载**。
+        if let Some(url) = &image.url {
+            cache.push((
+                image.id.clone(),
+                crate::message::ImagePart::link(image.mime.clone(), url.clone()),
+            ));
             continue;
         }
         let Ok(bytes) = std::fs::read(dir.join(&image.file)) else {
@@ -2081,6 +2097,7 @@ mod image_shrink_tests {
                 bytes: 1000,
                 kind: MediaKind::Image,
                 duration_ms: None,
+                url: None,
             },
             crate::images::MediaLimits::of(20, 4, 4, 4),
             0,

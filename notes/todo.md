@@ -44,8 +44,8 @@
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| `SelectionTopBar` 加"移动 / 置顶" | 未开始 | 抽屉里已有批量移动/置顶（`MainActivity` 的 `onMoveMany` / 批量置顶），消息这一层只有删除。**注意这两件事的对象不同**：抽屉里选的是"会话"，消息这一层选的是"消息"——所以这里能加的其实是"复制到新会话 / 删除"，不是移动 |
-| `remote_images` 与 `builtin_tools` 进请求 | 未开始 | 两个模型字段存了但没进请求。前者要改"发不发远程图片链接"的判据；后者要按三家供应商各拼一份工具声明。**只做一半会变成假开关**，所以要么两家都做，要么都不做 |
+| `SelectionTopBar` 加"复制到新会话" | **已完成**（D552） | 走 `copy_messages`（`CopyScope::Only`）：只要选中的那几条，序号重排成 1..N，附件跟着走。顶栏同时从四颗图标收成两颗（一颗「更多」+ 删除） |
+| `remote_images` 与 `builtin_tools` 进请求 | **已完成**（D552） | `builtin_tools`：OpenAI 兼容发顶层 `web_search_options`、Responses / Anthropic 进 `tools`；**Gemini 与自定义工具互斥**，那条路上发不出去（`builtin_coexists_with_custom`）。`remote_images`：补了整条数据路径（`ImagePart.url` + MCP `resource_link` + `adopt_link`），关着时链接不进上下文 |
 
 ---
 

@@ -749,16 +749,40 @@ pub const IMAGE_PLACEHOLDER: &str = "[图片]";
 pub struct McpImage {
     /// 声明的 mime（可能是猜出来的）。
     pub mime: String,
-    /// 原始字节。**已经解过 base64**。
+    /// 原始字节。**已经解过 base64**。走链接那一份是空的。
     pub bytes: Vec<u8>,
     /// 这一块原本有没有 `mimeType`。没写的话回执里要提一句。
     pub declared_mime: bool,
+    /// 这一块给的是**地址**而不是字节（D552）：`resource_link` 里的 `http(s)` uri，
+    /// 或者 `image` 块里写了 `url` 而不是 `data` 的那些实现。
+    ///
+    /// 有值时 `bytes` 是空的。用不用它由 `remote_images` 决定：允许就直接把地址发出去，
+    /// 不允许就下载下来转成字节（这一步在平台侧，core 不发网络请求）。
+    pub url: Option<String>,
+}
+
+impl McpImage {
+    /// 这一份是不是"只有地址"。
+    pub fn is_link(&self) -> bool {
+        self.url.is_some() && self.bytes.is_empty()
+    }
 }
 
 /// 取出结果里所有的图片块。
 ///
 /// 解不出来、或者认不出格式的那几块**跳过**（并计数）——一个坏块不该让整次调用失败，
 /// 但也不能假装它不存在。调用方拿 `skipped` 说一句话。
+///
+/// **三种形状都认**（D552）：
+///
+/// | 块 | 取什么 |
+/// |---|---|
+/// | `{"type":"image","data":"<base64>"}` | 字节 |
+/// | `{"type":"image","url":"https://…"}` | 地址 |
+/// | `{"type":"resource_link","uri":"https://…","mimeType":"image/png"}` | 地址 |
+///
+/// 第三种是 MCP 里"这份东西客户端自己去取"的写法。以前它只被写成一行文字，
+/// 模型看得见地址、看不见图——`remote_images` 那个开关就是为它准备的。
 pub fn images_of(result: &Value) -> (Vec<McpImage>, usize) {
     let Some(items) = result.get("content").and_then(Value::as_array) else {
         return (Vec::new(), 0);
@@ -766,8 +790,61 @@ pub fn images_of(result: &Value) -> (Vec<McpImage>, usize) {
     let mut images = Vec::new();
     let mut skipped = 0usize;
     for item in items {
-        if item.get("type").and_then(Value::as_str) != Some("image") {
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+        // `resource_link` 只有在 mime 明确是图片时才算一张图；别的链接留给 `text_of`
+        // 写那一行文字（PDF 之类，发不出去也不该悄悄消失）。
+        let is_link_block = kind == "resource_link";
+        if kind != "image" && !is_link_block {
             continue;
+        }
+        let declared = item
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if is_link_block {
+            let is_image = declared
+                .map(|value| value.to_ascii_lowercase().starts_with("image/"))
+                .unwrap_or(false);
+            let uri = item
+                .get("uri")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if !is_image || !is_fetchable(uri) {
+                // 不是图片，或者不是我们能取的地址：留给 `text_of` 那一行。
+                continue;
+            }
+            images.push(McpImage {
+                mime: declared.unwrap_or("image/png").to_string(),
+                bytes: Vec::new(),
+                declared_mime: true,
+                url: Some(uri.to_string()),
+            });
+            continue;
+        }
+        // 先看有没有 `url`（有的实现用这个字段给地址，而不是 `data`）。
+        let linked = item
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| is_fetchable(value));
+        if let Some(url) = linked {
+            if item
+                .get("data")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+            {
+                images.push(McpImage {
+                    mime: declared.unwrap_or("image/png").to_string(),
+                    bytes: Vec::new(),
+                    declared_mime: declared.is_some(),
+                    url: Some(url.to_string()),
+                });
+                continue;
+            }
         }
         let Some(raw) = item.get("data").and_then(Value::as_str) else {
             skipped += 1;
@@ -789,11 +866,6 @@ pub fn images_of(result: &Value) -> (Vec<McpImage>, usize) {
             continue;
         }
         // 容错二：`mimeType` 缺了或者明显不对时按魔数猜。
-        let declared = item
-            .get("mimeType")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
         let mime = match declared {
             // 声明了就用它，但要它确实是 `image/*`：`application/octet-stream`
             // 那种在请求体里会被端点拒掉。
@@ -810,9 +882,19 @@ pub fn images_of(result: &Value) -> (Vec<McpImage>, usize) {
             mime,
             bytes,
             declared_mime: declared.is_some(),
+            url: None,
         });
     }
     (images, skipped)
+}
+
+/// 这个地址能不能直接交给上游（D552）。
+///
+/// 只认 `http(s)`：`file:` 与 `data:` 不是"远程链接"，把它们当链接发出去，
+/// 上游那边要么拒、要么把它当成一段普通文本。
+fn is_fetchable(uri: &str) -> bool {
+    let lower = uri.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
 }
 
 /// 按魔数认格式。只认我们后面真会发出去的那四种。
@@ -983,6 +1065,44 @@ impl crate::tools::Tool for McpToolAdapter {
             .unwrap_or(0);
         let mut lines: Vec<String> = Vec::new();
         for (index, image) in images.iter().enumerate() {
+            // 链接形态（D552）：字节在别人的服务器上，我们手上只有地址。
+            //
+            // 分两种走法，判据是用户那一格 `remote_images`：
+            // - **开**：按链接登记进清单，发请求时 `image_url` 直接给地址。
+            //   不下载、不 base64——那本来就是这条路的全部意义。
+            // - **关**：**不登记**，只在回执里说一句。静默丢掉会让模型以为它看过那张图；
+            //   悄悄下载下来又违背了用户"不发远程链接"的意思（下载也是一次对外请求）。
+            if image.is_link() {
+                let url = image.url.clone().unwrap_or_default();
+                if !ctx.remote_images {
+                    lines.push(format!(
+                        "第 {} 张没进上下文：这一份是远程链接（{url}），\
+                         而「远程图片链接」那一格是关着的。\
+                         要用它：到模型编辑页打开那一格，或者让它把字节直接发过来。",
+                        index + 1
+                    ));
+                    continue;
+                }
+                match crate::view_media::adopt_link(crate::view_media::AdoptLink {
+                    session,
+                    mime: &image.mime,
+                    url: &url,
+                    index: index + 1,
+                    batch,
+                    limits,
+                    room,
+                    media: ctx.media,
+                }) {
+                    Ok(adopted) => lines.push(format!(
+                        "第 {} 张（{}）：{}",
+                        index + 1,
+                        image.mime,
+                        adopted.note()
+                    )),
+                    Err(message) => lines.push(format!("第 {} 张没进上下文：{message}", index + 1)),
+                }
+                continue;
+            }
             // **落盘之前**过一遍尺寸处理（D550）：平台侧按用户的设置压。
             //
             // 为什么在落盘前：清单里只有文件名，发请求时按名字读字节。
@@ -1514,6 +1634,84 @@ mod image_tests {
         ]));
         assert_eq!(text_of(&value), IMAGE_PLACEHOLDER);
     }
+
+    // ---- 链接形态的图（D552） ----
+
+    /// `resource_link` 指着图片：以前只写成一行文字，现在要能被认出来是一张图。
+    #[test]
+    fn a_resource_link_to_an_image_is_a_link_image() {
+        let value = result(json!([
+            {
+                "type": "resource_link",
+                "uri": "https://cdn.example/chart.png",
+                "name": "chart.png",
+                "mimeType": "image/png"
+            }
+        ]));
+        let (images, skipped) = images_of(&value);
+        assert_eq!(skipped, 0);
+        assert_eq!(images.len(), 1, "{images:?}");
+        assert!(images[0].is_link());
+        assert_eq!(
+            images[0].url.as_deref(),
+            Some("https://cdn.example/chart.png")
+        );
+        assert_eq!(images[0].mime, "image/png");
+        assert!(images[0].bytes.is_empty(), "链接形态不带字节");
+    }
+
+    /// 不是图片的 `resource_link` 不算一张图：它该留给 `text_of` 写成一行文字。
+    #[test]
+    fn a_resource_link_to_a_pdf_is_not_an_image() {
+        let value = result(json!([
+            { "type": "resource_link", "uri": "https://x/a.pdf", "mimeType": "application/pdf" }
+        ]));
+        let (images, _) = images_of(&value);
+        assert!(images.is_empty(), "{images:?}");
+        // 文字那一支仍然写得出它是什么。
+        assert!(text_of(&value).contains("a.pdf"));
+    }
+
+    /// `file:` / `data:` 不是"远程链接"：发出去上游要么拒、要么当普通文本。
+    #[test]
+    fn a_non_http_uri_is_not_taken_as_a_link() {
+        let value = result(json!([
+            { "type": "resource_link", "uri": "file:///etc/passwd", "mimeType": "image/png" }
+        ]));
+        let (images, _) = images_of(&value);
+        assert!(images.is_empty(), "{images:?}");
+    }
+
+    /// 有的实现在 `image` 块里用 `url` 而不是 `data`。那也是链接形态。
+    #[test]
+    fn an_image_block_with_a_url_and_no_data_is_a_link() {
+        let value = result(json!([
+            { "type": "image", "url": "https://cdn.example/b.jpg", "mimeType": "image/jpeg" }
+        ]));
+        let (images, skipped) = images_of(&value);
+        assert_eq!(skipped, 0);
+        assert_eq!(images.len(), 1, "{images:?}");
+        assert!(images[0].is_link());
+        assert_eq!(images[0].url.as_deref(), Some("https://cdn.example/b.jpg"));
+    }
+
+    /// `data` 与 `url` 同时有时**优先 data**：字节在手，没有理由再走一次网络。
+    #[test]
+    fn bytes_win_when_a_block_has_both_data_and_url() {
+        let value = result(json!([
+            {
+                "type": "image",
+                "data": b64(PNG),
+                "url": "https://cdn.example/c.png",
+                "mimeType": "image/png"
+            }
+        ]));
+        let (images, _) = images_of(&value);
+        assert_eq!(images.len(), 1);
+        assert!(!images[0].is_link());
+        assert_eq!(images[0].bytes, PNG);
+        assert!(images[0].url.is_none());
+    }
 }
 
 /// 适配器**整条路**的测试（D550）：假的 MCP 服务器回一张图，走完
@@ -1695,5 +1893,85 @@ mod adapter_image_tests {
             other => panic!("该成：{other:?}"),
         };
         assert_eq!(text, "只有文字");
+    }
+
+    /// 链接形态（D552）：`remote_images` 关着时**不进清单**，只在回执里说一句。
+    ///
+    /// 判据是"用户那一格"而不是"我们能不能下载"：下载也是一次对外请求，
+    /// 关着的意思就是"别替我发这个请求"。
+    #[test]
+    fn a_link_is_refused_when_remote_images_is_off() {
+        let fake = replies(json!([
+            { "type": "resource_link", "uri": "https://cdn.example/a.png", "mimeType": "image/png" }
+        ]));
+        let row = server_row();
+        let adapter = McpToolAdapter::new(&row, &row.tools[0]);
+        let dir = tempfile::tempdir().expect("临时目录");
+        let policy = crate::policy::AssistantPolicy::locked_down();
+        let caps = capabilities();
+        let ctx = ToolContext::new(&policy, None)
+            .with_transport(Some(&fake))
+            .with_images(Some(dir.path()), crate::images::MediaLimits::default())
+            .with_call_session("mcp-link-off")
+            .with_media(Some(&caps));
+        crate::images::clear("mcp-link-off");
+
+        let outcome = adapter.invoke(&json!({}), &ctx);
+        let text = match outcome {
+            crate::tools::ToolOutcome::Ok { text, .. } => text,
+            other => panic!("该成：{other:?}"),
+        };
+        assert!(text.contains("没进上下文"), "{text}");
+        assert!(text.contains("远程图片链接"), "要说清是哪一格: {text}");
+        assert!(text.contains("https://cdn.example/a.png"), "{text}");
+        assert!(
+            crate::images::list("mcp-link-off").is_empty(),
+            "关着时一份都不该登记"
+        );
+        assert!(
+            std::fs::read_dir(dir.path())
+                .map(|mut d| d.next().is_none())
+                .unwrap_or(false),
+            "关着时也不该往盘上写东西"
+        );
+    }
+
+    /// 开着时：进清单，而且是**链接形态**（没有落盘、没有字节）。
+    #[test]
+    fn a_link_lands_as_a_link_when_remote_images_is_on() {
+        let fake = replies(json!([
+            { "type": "resource_link", "uri": "https://cdn.example/b.png", "mimeType": "image/png" }
+        ]));
+        let row = server_row();
+        let adapter = McpToolAdapter::new(&row, &row.tools[0]);
+        let dir = tempfile::tempdir().expect("临时目录");
+        let policy = crate::policy::AssistantPolicy::locked_down();
+        let caps = capabilities();
+        let ctx = ToolContext::new(&policy, None)
+            .with_transport(Some(&fake))
+            .with_images(Some(dir.path()), crate::images::MediaLimits::default())
+            .with_call_session("mcp-link-on")
+            .with_media(Some(&caps))
+            .with_remote_images(true);
+        crate::images::clear("mcp-link-on");
+
+        let outcome = adapter.invoke(&json!({}), &ctx);
+        let text = match outcome {
+            crate::tools::ToolOutcome::Ok { text, .. } => text,
+            other => panic!("该成：{other:?}"),
+        };
+        assert!(text.contains("已加入上下文"), "{text}");
+
+        let listed = crate::images::list("mcp-link-on");
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].url.as_deref(), Some("https://cdn.example/b.png"));
+        assert_eq!(listed[0].bytes, 0, "链接形态没有字节数");
+        assert!(
+            std::fs::read_dir(dir.path())
+                .map(|mut d| d.next().is_none())
+                .unwrap_or(false),
+            "链接形态不落盘"
+        );
+        crate::images::clear("mcp-link-on");
     }
 }

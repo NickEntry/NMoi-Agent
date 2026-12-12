@@ -268,6 +268,9 @@ pub struct ImagePart {
     /// 例如 `image/jpeg`、`audio/mpeg`。上游按它拼 `data:` URL。
     pub mime: String,
     /// 原始字节的 base64。
+    ///
+    /// 走链接那一份（[`ImagePart::link`]）这里是空串——那时候字节在别人服务器上，
+    /// 我们手上只有地址。两样至少有一个非空，判据见 [`ImagePart::url`]。
     pub data: String,
     /// 走哪种块。老库里没有这一列，读出来按 mime 推（[`kind_of_mime`]）。
     #[serde(default = "default_media_kind")]
@@ -275,6 +278,14 @@ pub struct ImagePart {
     /// 给上游看的文件名（`file` 块要它）。空 = 没有。
     #[serde(default)]
     pub name: String,
+    /// 这个媒体的地址（D552）：`http(s)://…`。空 = 走内联的 base64。
+    ///
+    /// 为什么要有这一格：有些图片本来就在别人的服务器上（MCP 的 `resource_link`），
+    /// 把它整份下载下来再 base64 一遍，等于为一个链接付一次流量加一次 4/3 的膨胀。
+    /// 而 `remote_images` 那个开关说的是"**允不允许**这样发"——
+    /// 不允许的时候由调用方把它下下来转成 base64，不允许走这条路。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
 }
 
 fn default_media_kind() -> MediaKind {
@@ -290,6 +301,23 @@ impl ImagePart {
             mime,
             data: data.into(),
             name: String::new(),
+            url: String::new(),
+        }
+    }
+
+    /// 一个**链接**形态的媒体（D552）：只给地址，不带字节。
+    ///
+    /// 只对图片有意义：三家里只有图片的 `image_url` 收一个 http(s) 地址，
+    /// 音频与文档都得内联（见 `media_wire` 那张表）。所以别的种类在这里直接退化成
+    /// "没有这一份"——调用方该先把它下载下来。
+    pub fn link(mime: impl Into<String>, url: impl Into<String>) -> Self {
+        let mime = mime.into();
+        Self {
+            kind: kind_of_mime(&mime),
+            mime,
+            data: String::new(),
+            name: String::new(),
+            url: url.into(),
         }
     }
 
@@ -297,6 +325,22 @@ impl ImagePart {
     pub fn named(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self
+    }
+
+    /// 发给上游的那个"地址"：有 `url` 就用它，否则把 base64 拼成 `data:` URL。
+    ///
+    /// 两个消费点（`media_wire` 的四个块、`media_tokens` 的估算）都读这一个函数，
+    /// 免得两处各判一次、迟早分叉。
+    pub fn url(&self) -> String {
+        if !self.url.is_empty() {
+            return self.url.clone();
+        }
+        format!("data:{};base64,{}", self.mime, self.data)
+    }
+
+    /// 这一份是不是"只给了链接"（手上没有字节）。
+    pub fn is_link(&self) -> bool {
+        !self.url.is_empty() && self.data.is_empty()
     }
 }
 

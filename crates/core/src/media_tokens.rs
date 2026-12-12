@@ -79,7 +79,14 @@ pub fn tokens_of(image: &ContextImage) -> u64 {
 
 /// 请求上挂的那一份（只有 base64 长度）。base64 比原字节多 4/3，先折回去再算，
 /// 免得同一张图在"清单"与"请求"两处算出两个数。
+///
+/// 走链接的那一份（D552）没有 base64 可量：字节在别人服务器上，我们手上只有地址。
+/// 那时候按**一张图的下限**算——不按 0 算，因为上游那边它照样占几百 token，
+/// 报 0 会让界面上的占用百分比少掉一块，而那一块是真实存在的。
 pub fn tokens_of_part(part: &ImagePart) -> u64 {
+    if part.is_link() {
+        return tokens_of_kind(part.kind, 0);
+    }
     let encoded = part.data.len() as u64;
     let bytes = encoded.saturating_mul(3) / 4;
     tokens_of_kind(part.kind, bytes)
@@ -106,6 +113,7 @@ mod tests {
             bytes,
             kind: MediaKind::Image,
             duration_ms: None,
+            url: None,
         }
     }
 

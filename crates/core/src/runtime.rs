@@ -143,6 +143,20 @@ pub struct ChatRequest {
     pub api_key: Option<ApiKey>,
     /// 单次读超时。SSE 两帧之间的静默上限，不是整轮上限。
     pub read_timeout: Option<Duration>,
+    /// 供应商侧自带的那类工具（`builtin_tools`，D552）：联网搜索之类。
+    ///
+    /// **默认关**。三态在界面那边（`null` = 不知道 → 不发），到这里只剩一位：
+    /// 只有用户明确开了，才往请求里加那一项。
+    ///
+    /// 三家形状不一样，而且**能力也不一样**：
+    ///
+    /// | 端口 | 加什么 | 能不能与自定义工具并存 |
+    /// |---|---|---|
+    /// | OpenAI 兼容 | `web_search_options: {}` | 能，但这个字段只有 search 系模型认 |
+    /// | Responses | `tools` 里加 `{"type":"web_search"}` | 能 |
+    /// | Anthropic | `tools` 里加 `{"type":"web_search_20250305","name":"web_search"}` | 能 |
+    /// | Gemini | `tools` 里加 `{"google_search":{}}` | **不能**，与 `functionDeclarations` 同发 400 |
+    pub builtin_tools: bool,
 }
 
 impl ChatRequest {
@@ -164,6 +178,7 @@ impl ChatRequest {
             reasoning_replay: ReasoningReplay::Auto,
             api_key: None,
             read_timeout: None,
+            builtin_tools: false,
         }
     }
 
@@ -1161,6 +1176,41 @@ fn thinking_on(_request: &ChatRequest) -> bool {
     true
 }
 
+/// 内置工具那一项（D552）。三家形状不一样，所以分开写、分开测。
+///
+/// 为什么是一个纯函数：这四个 JSON 的形状是本轮查文档定下来的（见 [`ChatRequest::builtin_tools`]
+/// 那张表），而写错了的表现是上游 400 加一句含糊的话。纯函数能一条一条钉住。
+///
+/// 返回 `None` 有两种意思，界面上说得清：这个端口没有这个能力（OpenAI 兼容的
+/// `web_search_options` 只有 search 系模型认，所以那里给 `Some`），或者这一轮不该加。
+pub fn builtin_tool_entry(kind: ProviderKind) -> Option<Value> {
+    match kind {
+        // chat/completions 的联网搜索不是 `tools` 里的一项，是一个顶层字段。
+        // 所以这里给 `None`，由 `openai_body` 单独写那个字段。
+        ProviderKind::OpenAiCompatible => None,
+        ProviderKind::OpenAiResponses => Some(json!({"type": "web_search"})),
+        // 带日期的那一版是"基础搜索"，不带动态过滤——那一种要 code execution 配合，
+        // 而这一层不发 code execution 工具。
+        ProviderKind::Anthropic => Some(json!({
+            "type": "web_search_20250305",
+            "name": "web_search",
+        })),
+        ProviderKind::Gemini => Some(json!({"google_search": {}})),
+    }
+}
+
+/// 这个端口的内置工具能不能和自定义工具同发（D552）。
+///
+/// 只有 Gemini 说不能：`google_search` 与 `functionDeclarations` 放在同一个 `tools` 里，
+/// 它直接回 400 `Built-in tools ({google_search}) and Custom tools (Function Calling)
+/// cannot be combined in the same request`。
+///
+/// 所以那一支的判据是**二选一**，而且要让调用方知道选的是哪个——静默丢掉一边，
+/// 用户看到的是"我开了搜索，它没搜"或者"工具不调了"，两样都追不回来。
+pub fn builtin_coexists_with_custom(kind: ProviderKind) -> bool {
+    !matches!(kind, ProviderKind::Gemini)
+}
+
 fn openai_body(
     request: &ChatRequest,
     wire: &[crate::wire::WireMessage],
@@ -1222,6 +1272,12 @@ fn openai_body(
         // 从头到尾都是空串——模型照样"调"了，但名字丢了，一个工具也跑不起来。
         // 省略它按规范等于 auto，可这个网关显然不是这么实现的。
         body["tool_choice"] = Value::String("auto".into());
+    }
+    // 内置联网搜索（D552）：chat/completions 里它不是 `tools` 的一项，是一个**顶层字段**。
+    // 只有 search 系模型（`gpt-4o-search-preview` 那一类）认它；别的模型收到这个字段
+    // 会 400，所以它是用户显式打开才发，不是默认值。
+    if request.builtin_tools {
+        body["web_search_options"] = json!({});
     }
     if !request.stop.is_empty() {
         body["stop"] = json!(request.stop);
@@ -1364,6 +1420,15 @@ fn responses_body(
             .collect();
         body["tools"] = Value::Array(tools);
     }
+    // 内置联网搜索（D552）：Responses 里它是 `tools` 的一项，与 function 并列。
+    if request.builtin_tools {
+        if let Some(entry) = builtin_tool_entry(ProviderKind::OpenAiResponses) {
+            match body["tools"].as_array_mut() {
+                Some(list) => list.push(entry),
+                None => body["tools"] = Value::Array(vec![entry]),
+            }
+        }
+    }
     // Responses 没有 stop 参数：给了也发不出去（记在 docs 的未做项里）
     apply_sampling(&mut body, request);
     Ok(body)
@@ -1458,6 +1523,17 @@ fn anthropic_body(
             })
             .collect();
         body["tools"] = Value::Array(tools);
+    }
+    // 内置联网搜索（D552）：Anthropic 的 server tool 与 user-defined 工具同一个数组，
+    // 所以这里只是往那份列表里再推一项。`web_search_20250305` 是基础版：
+    // 带日期的新版本要 code execution 配合做动态过滤，而这一层不发那个工具。
+    if request.builtin_tools {
+        if let Some(entry) = builtin_tool_entry(ProviderKind::Anthropic) {
+            match body["tools"].as_array_mut() {
+                Some(list) => list.push(entry),
+                None => body["tools"] = Value::Array(vec![entry]),
+            }
+        }
     }
     if !request.stop.is_empty() {
         body["stop_sequences"] = json!(request.stop);
@@ -1585,6 +1661,20 @@ fn gemini_body(
     // 即使为空也留着 generationConfig：思考字段要往里写（ThinkingSetting 会自己建，
     // 但显式给一个空对象能让"我们确实想设生成参数"这件事在日志里看得出来）
     body["generationConfig"] = Value::Object(generation);
+    // 内置联网搜索（D552）：Gemini 的 `google_search` 与自定义 function declaration
+    // **不能同发**——同一个 `tools` 里两样都有时它回 400 `Built-in tools ({google_search})
+    // and Custom tools (Function Calling) cannot be combined in the same request`。
+    //
+    // 而这一支上面已经因为"要 OpenAPI 子集、转换还没做"把自定义工具拒掉了（D41），
+    // 所以这里能到的都是"没有自定义工具"的情形，加进去不冲突。
+    //
+    // 反过来，等哪天 D41 做完了（自定义工具也能发），这一行必须先看
+    // `builtin_coexists_with_custom` 再决定——那时候是二选一，不是叠加。
+    if request.builtin_tools {
+        if let Some(entry) = builtin_tool_entry(ProviderKind::Gemini) {
+            body["tools"] = Value::Array(vec![entry]);
+        }
+    }
     Ok(body)
 }
 
@@ -2852,5 +2942,90 @@ mod tests {
             .headers
             .iter()
             .any(|(name, value)| name == "x-trace" && value == "abc"));
+    }
+
+    // ---- 内置工具（D552） ----
+
+    /// 四家形状各不一样，而且只有 Gemini 与自定义工具互斥。这一条钉的是形状本身：
+    /// 四个 JSON 是查文档定下来的，写错了的表现是上游 400 加一句含糊的话。
+    #[test]
+    fn builtin_tool_entry_matches_each_provider() {
+        // chat/completions 不是 `tools` 的一项，是顶层字段——所以这里给 None，
+        // 由 `openai_body` 单独写。
+        assert!(builtin_tool_entry(ProviderKind::OpenAiCompatible).is_none());
+
+        let responses = builtin_tool_entry(ProviderKind::OpenAiResponses).unwrap();
+        assert_eq!(responses["type"], json!("web_search"));
+
+        let anthropic = builtin_tool_entry(ProviderKind::Anthropic).unwrap();
+        assert_eq!(anthropic["type"], json!("web_search_20250305"));
+        assert_eq!(anthropic["name"], json!("web_search"));
+
+        let gemini = builtin_tool_entry(ProviderKind::Gemini).unwrap();
+        assert_eq!(gemini["google_search"], json!({}));
+
+        // 只有 Gemini 说不能与自定义工具同发。
+        assert!(builtin_coexists_with_custom(ProviderKind::Anthropic));
+        assert!(builtin_coexists_with_custom(ProviderKind::OpenAiResponses));
+        assert!(!builtin_coexists_with_custom(ProviderKind::Gemini));
+    }
+
+    /// 开了内置搜索之后，三个端口的 `tools` 里各多一项；关着时一个字段都不多。
+    ///
+    /// 关着那一半同样重要：多发的字段会让上游 400，而用户什么都没点。
+    #[test]
+    fn builtin_tools_are_opt_in_and_land_in_the_right_place() {
+        let session = SessionId::new();
+        let spec = ToolSpec::new("get_date", json!({"type": "object", "properties": {}}));
+
+        // Anthropic：与自定义工具同一个 `tools` 数组。
+        let mut request = request_with(ProviderKind::Anthropic, "https://api.anthropic.com/v1")
+            .messages(vec![message(session, 1, Role::User, "查一下")])
+            .tools(vec![spec.clone()]);
+        let off = build_body(&request).unwrap();
+        assert_eq!(off["tools"].as_array().unwrap().len(), 1, "{off}");
+        request.builtin_tools = true;
+        let on = build_body(&request).unwrap();
+        let tools = on["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 2, "{on}");
+        assert_eq!(tools[1]["type"], json!("web_search_20250305"));
+
+        // Responses：同样是 `tools` 里多一项。
+        let mut request = request_with(ProviderKind::OpenAiResponses, "https://api.openai.com/v1")
+            .messages(vec![message(session, 1, Role::User, "查一下")])
+            .tools(vec![spec.clone()]);
+        request.builtin_tools = true;
+        let body = build_body(&request).unwrap();
+        let tools = body["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 2, "{body}");
+        assert_eq!(tools[1]["type"], json!("web_search"));
+
+        // OpenAI 兼容：不是 `tools` 的一项，是顶层 `web_search_options`。
+        let mut request = request_with(ProviderKind::OpenAiCompatible, "https://api.example/v1")
+            .messages(vec![message(session, 1, Role::User, "查一下")])
+            .tools(vec![spec.clone()]);
+        let off = build_body(&request).unwrap();
+        assert!(off.get("web_search_options").is_none(), "{off}");
+        request.builtin_tools = true;
+        let on = build_body(&request).unwrap();
+        assert_eq!(on["web_search_options"], json!({}), "{on}");
+        assert_eq!(
+            on["tools"].as_array().unwrap().len(),
+            1,
+            "chat/completions 的搜索不进 tools：{on}"
+        );
+    }
+
+    /// 一个工具都没有时也照样能开内置搜索：那是两件事。
+    #[test]
+    fn builtin_tools_work_without_any_custom_tool() {
+        let session = SessionId::new();
+        let mut request = request_with(ProviderKind::Anthropic, "https://api.anthropic.com/v1")
+            .messages(vec![message(session, 1, Role::User, "今天有什么新闻")]);
+        request.builtin_tools = true;
+        let body = build_body(&request).unwrap();
+        let tools = body["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1, "{body}");
+        assert_eq!(tools[0]["name"], json!("web_search"));
     }
 }

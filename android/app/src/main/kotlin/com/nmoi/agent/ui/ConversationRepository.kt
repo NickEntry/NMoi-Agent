@@ -206,6 +206,39 @@ internal object ConversationRepository {
         }
 
     /**
+     * 只把选中的这几条复制到一条新会话（D552）。
+     *
+     * 与 [branch] 的区别是判据：分叉是"从这条往前都算"，这里是"就这几条，
+     * 中间隔着的不要"。`messageIds` 的顺序就是副本里的顺序（调用方已按 seq 排过），
+     * 副本里的序号会重排成 1..N——选第 2、第 7 条时留着原号会跳号。
+     *
+     * 图片与文件附件跟着走（字节在副本目录下落一份），否则副本里那条消息还在、图没了。
+     */
+    suspend fun copyMessages(
+        databasePath: String,
+        sessionId: String,
+        messageIds: List<String>,
+        title: String? = null,
+    ): Result<ConversationBranch> {
+        if (messageIds.isEmpty()) return Result.failure(IllegalArgumentException("先选一条消息"))
+        return withStorageHandle(databasePath) { handle ->
+            val spec = JSONObject()
+                .put("session", sessionId)
+                .put("messages", JSONArray(messageIds))
+            if (!title.isNullOrBlank()) spec.put("title", title.trim())
+            NmoiFfi.copyMessages(handle, spec).mapCatching { envelope ->
+                val id = envelope.optString("session", "")
+                if (id.isEmpty()) error("原生层没给新会话 id")
+                ConversationBranch(
+                    sessionId = id,
+                    title = envelope.optString("title", ""),
+                    copied = envelope.optInt("copied", 0),
+                )
+            }
+        }
+    }
+
+    /**
      * 会话搜索（D510）：在**当前版本的正文**里找，返回带上下文的一段。
      *
      * `limit` 是上限不是目标（FFI 那边最多 200）。空查询回空表——不是"全部"。

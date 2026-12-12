@@ -243,11 +243,24 @@ internal object ActionIcons {
         stroke("M14 18h6")
     }
 
-    /** Lucide `git-branch.svg`：创建分支（现在灰着：分支还没有数据模型）。 */
+    /** Lucide `git-branch.svg`：创建分支。 */
     val GitBranch: ImageVector = buildVector("git-branch") {
         stroke("M15 6a9 9 0 0 0-9 9V3")
         stroke("M21 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0")
         stroke("M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0")
+    }
+
+    /**
+     * Lucide `copy-plus.svg`：把选中的几条复制到一条新会话（D552）。
+     *
+     * 不用 [Copy]（那是"复制到剪贴板"）：同一屏里两颗一模一样的图标做两件不同的事，
+     * 用户分不出来。这里右边那个加号说的是"到一条**新的**会话里去"。
+     */
+    val CopyPlus: ImageVector = buildVector("copy-plus") {
+        stroke("M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2Z")
+        stroke("M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2")
+        stroke("M15 12v6")
+        stroke("M12 15h6")
     }
     /** Lucide `cpu.svg`：模型选择。 */
     val Cpu: ImageVector = buildVector("cpu") {

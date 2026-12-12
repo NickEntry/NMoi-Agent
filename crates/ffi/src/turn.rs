@@ -266,6 +266,8 @@ struct TurnInput {
     image_mode: nmoi_core::agent::ImageMode,
     /// 图片清单满了之后还能临时多留几张（D272）：`0` = 关。
     image_temp_limit: u32,
+    /// 允不允许把远程图片链接直接发出去（D552，模型编辑页那一格）。默认关。
+    remote_images: bool,
     /// 上下文档位（D275）：`F1`–`F4`。默认 F1（跟以前一模一样）。
     form_level: nmoi_core::message::FormLevel,
     /// 世界书（D279 / D281）：整份 JSON 解析后**合并成一册**再往下走。
@@ -309,6 +311,11 @@ struct TurnInput {
     /// 擅自换成文本，等于把对方可能认的结构化声明撤掉，而"撤掉"不会报错，只会变成
     /// "模型这次不调工具了"，没人能追回来。
     supports_tools: Option<bool>,
+    /// 供应商侧自带的那类工具（`builtin_tools`，D552）：联网搜索之类。
+    ///
+    /// 三态在界面那一层（`null` = 不知道 → 不发字段），到这里只剩一位。
+    /// 只有 `Some(true)` 才往请求里加那一项——不知道就按老路走，别替用户开一个会花钱的东西。
+    builtin_tools: bool,
     /// 技能根目录（D379）：`/skills` 前缀映射到它，可写。`None` = 这一轮没装技能。
     skills_root: Option<PathBuf>,
     /// 语音现状（0.17c）：选中的 TTS / ASR 与唱歌能不能用。
@@ -648,6 +655,7 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
             &optional_str(&root, "image_mode")?.unwrap_or_default(),
         ),
         image_temp_limit: optional_u64(&root, "image_temp_limit")?.unwrap_or(0) as u32,
+        remote_images: optional_bool(&root, "remote_images")?.unwrap_or(false),
         form_level: nmoi_core::message::FormLevel::parse(
             &optional_str(&root, "context_form")?.unwrap_or_default(),
         ),
@@ -686,6 +694,7 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
         voice: parse_voice(&root)?,
         tools_off: parse_str_list(&root, "tools_off")?,
         supports_tools: optional_bool(&root, "supports_tools")?,
+        builtin_tools: optional_bool(&root, "builtin_tools")?.unwrap_or(false),
         skills_root: match root.get("skills_root") {
             None | Some(Value::Null) => None,
             Some(_) => Some(PathBuf::from(envir_path(&root, "skills_root")?)),
@@ -1772,6 +1781,9 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
             None => ChatRequest::new(provider, &input.model),
         };
         request.text_tools = text_tools;
+        // 内置工具（D552）：两位一起给。`text_tools` 是"这个模型收不了结构化声明"，
+        // `builtin_tools` 是"用户开了供应商侧那一类工具"——两件事，但都要在发请求前定下来。
+        request.builtin_tools = input.builtin_tools;
         if let Some(key) = input.api_key.as_deref() {
             if !key.trim().is_empty() {
                 request = request.api_key(key);
@@ -1821,6 +1833,7 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
                 media_limits: input.media_limits,
                 image_mode: input.image_mode,
                 image_temp_limit: input.image_temp_limit,
+                remote_images: input.remote_images,
                 ..TurnConfig::default()
             },
             // 这条路只跑新的一轮，不涉及"重试落成哪一版"；重试走 `regenerate_turn`。
@@ -2188,6 +2201,9 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
             None => ChatRequest::new(provider, &input.model),
         };
         request.text_tools = text_tools;
+        // 内置工具（D552）：两位一起给。`text_tools` 是"这个模型收不了结构化声明"，
+        // `builtin_tools` 是"用户开了供应商侧那一类工具"——两件事，但都要在发请求前定下来。
+        request.builtin_tools = input.builtin_tools;
         if let Some(key) = input.api_key.as_deref() {
             if !key.trim().is_empty() {
                 request = request.api_key(key);
@@ -2238,6 +2254,7 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
                 media_limits: input.media_limits,
                 image_mode: input.image_mode,
                 image_temp_limit: input.image_temp_limit,
+                remote_images: input.remote_images,
                 ..TurnConfig::default()
             },
             budget: input.budget.as_ref(),

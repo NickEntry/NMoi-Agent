@@ -1647,6 +1647,7 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
     ctx = ctx
         .with_images(images_dir.as_deref(), config.turn.media_limits)
         .with_image_room(config.turn.image_temp_limit)
+        .with_remote_images(config.turn.remote_images)
         .with_session_tmp(session_tmp.as_deref())
         .with_session_archive(session_archive.as_deref())
         .with_session_chat(session_chat.as_deref())
@@ -1969,6 +1970,7 @@ pub fn regenerate_turn<T: Transport, S: HistoryStore>(
     ctx = ctx
         .with_images(images_dir.as_deref(), config.turn.media_limits)
         .with_image_room(config.turn.image_temp_limit)
+        .with_remote_images(config.turn.remote_images)
         .with_session_tmp(session_tmp.as_deref())
         .with_session_archive(session_archive.as_deref())
         .with_session_chat(session_chat.as_deref())

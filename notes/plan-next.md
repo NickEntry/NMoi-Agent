@@ -1084,3 +1084,35 @@ WinMCP 的 `screenshot` 返回的正是 `{type:"image", data:裸base64, mimeType
 
 **下一步**：`notes/todo.md` 二类那两件（`SelectionTopBar` 的"复制到新会话"、
 `remote_images`/`builtin_tools` 进请求）。
+
+---
+
+## 2.48 二类那两件收口（D552，2026-12-13）
+
+用户：「读取 compress.md 和相关需要的文件…然后删除 compress.md 然后继续任务」。
+
+**先补了一个洞**：`copy_conversation` 从来没搬过附件。带图的消息复制过去之后，
+副本里那条消息还在、图没了——铁律② 那种形状。`clone_attachments` 按
+「旧消息 id → 新消息 id」把字节在新会话目录下落一份。
+
+**复制范围抽成三种**（`All` / `Upto` / `Only`）：判据本来就不同，用一个切点表达不了
+"就这几条，中间隔着的不要"。`Only` 重排号（`seq` 与 `logical_clock` 排成 1..N）。
+
+**顶栏从四颗图标改成两颗**：加上"复制到新会话"就是五颗排一排，每颗都看不清。
+现在一颗「更多」装下复制 / 复制到新会话 / 分享，一颗删除。
+
+**`builtin_tools`**：三家形状都不一样，Gemini 那条还是硬冲突
+（`google_search` 与 `functionDeclarations` 同发 400）。判据单独一个函数
+`builtin_coexists_with_custom`，等 D41 做完时那一处要先看它。
+
+**`remote_images`**：原来是假开关——系统里根本没有地方能产出 http 链接。
+这一轮补了整条路：`ImagePart.url` + `media_wire` 四家分流 +
+`ContextImage.url` + `McpImage.url`（认 `resource_link`）+ `adopt_link` +
+适配器按开关分流。Anthropic 与 Gemini 不收链接，明确报错并指出该关哪个开关。
+
+验证：core **1233 条**（新增 13）、storage **102 + 9 组**（新增 3）全过；
+关键几条都先见红；Kotlin 类型检查只剩 `R`/`icons`/`Icons` 三类；
+JNI **108**；`fmt --check` 与六个脚本全 OK。**未实测**：真机。
+
+**下一步**：`notes/todo.md` 一类剩第 7（蜜罐，优先级低）与第 8（storage L3 检查）；
+三类里那几件没排期的。Gemini 的内置搜索要变成"二选一"得先让用户选，那是另一个界面决定。

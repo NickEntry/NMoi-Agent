@@ -483,6 +483,13 @@ internal object TurnRepository {
                     // 只有用户明确填了"不支持"，core 才把工具说明渲染进提示词、不发 `tools`。
                     // 这里把 `null` 也塞进去的话，等于替用户回答了一次他还没回答的问题。
                     .also { row -> model.tools?.let { row.put("supports_tools", it) } }
+                    // 供应商侧内置工具（D552）：三态里只有"明确允许"才发。
+                    // `null`（不知道）与 `false` 都不发——替用户开一个会花钱的搜索，
+                    // 与替他关掉一样，都是替他回答了他没回答的问题。
+                    .also { row -> if (model.builtinTools == true) row.put("builtin_tools", true) }
+                    // 远程图片链接（D552）：只有明确允许才发。
+                    // 关着时 core 那边 MCP 返回的图片链接不进上下文——这一位就是那个开关。
+                    .also { row -> if (model.sendRemoteImages == true) row.put("remote_images", true) }
                     .also { row ->
                         envir?.let {
                             // **顺序**（D549）：先把网关起好，再拼 envir。

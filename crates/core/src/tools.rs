@@ -153,6 +153,11 @@ pub struct ToolContext<'a> {
     pub media_limits: crate::images::MediaLimits,
     /// 满了之后还能临时多留几张（D272）：`0` = 关。见 [`crate::images::room_of`]。
     pub image_temp_limit: u32,
+    /// 允不允许把远程图片链接直接发出去（D552）。默认关。
+    ///
+    /// 关着时 MCP 返回的图片链接**不进清单**，只在回执里说一句；开着时按链接发
+    /// （`image_url` 收 http 地址），不下载、不 base64。
+    pub remote_images: bool,
     /// 这个模型收哪些媒体（D524）：图 / 音频 / 视频 / 文档。
     ///
     /// `None` = 不知道（直接 `invoke`、没有 turn 上下文的那种调用）。
@@ -250,6 +255,7 @@ impl<'a> ToolContext<'a> {
             session_chat: None,
             media_limits: crate::images::MediaLimits::default(),
             image_temp_limit: 0,
+            remote_images: false,
             voice: None,
             media: None,
             transport: None,
@@ -388,6 +394,12 @@ impl<'a> ToolContext<'a> {
     /// 临时多留几张图（D272）：满了之后还能多放几张，那几张活到下一次思考结束。
     pub fn with_image_room(mut self, temp: u32) -> Self {
         self.image_temp_limit = temp;
+        self
+    }
+
+    /// 远程图片链接允不允许直接发（D552）。缺省关——那是"把上下文指向别人服务器"这件事。
+    pub fn with_remote_images(mut self, allow: bool) -> Self {
+        self.remote_images = allow;
         self
     }
 

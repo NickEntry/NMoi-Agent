@@ -187,6 +187,8 @@ impl Tool for ViewMediaTool {
                 bytes: meta.len(),
                 kind,
                 duration_ms: None,
+                // 从盘上读进来的：字节在手，按内联发（D552）。
+                url: None,
             },
             limits,
             room,
@@ -371,6 +373,91 @@ pub fn adopt(spec: Adopt<'_>) -> Result<Adopted, String> {
             bytes: bytes.len() as u64,
             kind,
             duration_ms: None,
+            // MCP 落盘那一份：字节已经写进盘了，按内联发（D552）。
+            url: None,
+        },
+        limits,
+        room,
+    );
+    let count = images::list(session)
+        .into_iter()
+        .filter(|item| item.kind == kind)
+        .count();
+    Ok(Adopted {
+        file,
+        at,
+        limit,
+        count,
+        temporary: images::temporary_count(session, kind, limit),
+        dropped: dropped.into_iter().map(|image| image.id).collect(),
+    })
+}
+
+/// [`adopt_link`] 的入参（D552）：只给地址，不带字节。
+///
+/// 与 [`Adopt`] 分开而不是"让 `bytes` 可空"：两条路要做的事本来就不一样——
+/// 一条写盘，一条不写盘。合成一个结构体会让每个读它的人都要先判"这一份到底有没有字节"。
+pub struct AdoptLink<'a> {
+    pub session: &'a str,
+    pub mime: &'a str,
+    pub url: &'a str,
+    pub index: usize,
+    pub batch: u32,
+    pub limits: images::MediaLimits,
+    pub room: usize,
+    pub media: Option<&'a crate::provider::ProviderCapabilities>,
+}
+
+/// 把一个**远程图片链接**登记进上下文（D552）。不下载、不落盘。
+///
+/// 只有用户开了 `remote_images` 才会走到这里（判据在 MCP 适配器那一侧）——
+/// 这个函数本身不再判一次：同一个判据写两处，迟早一边说开、一边说关。
+///
+/// 文件名仍然是 `mcp-<批次>-<序号>`：清单里每一项都要有个名字，而链接那一份
+/// 没有扩展名可推（mime 里可能写着 `image/png`，但地址末尾不一定有 `.png`）。
+/// 文件名不带扩展名时，`attach_context_images` 会走 `url` 那一支而不是读盘。
+pub fn adopt_link(spec: AdoptLink<'_>) -> Result<Adopted, String> {
+    let AdoptLink {
+        session,
+        mime,
+        url,
+        index,
+        batch,
+        limits,
+        room,
+        media,
+    } = spec;
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err(format!(
+            "这一份的地址不是 http(s)（`{url}`）：只有这两种能交给上游"
+        ));
+    }
+    // 模型收不收图：收不了就不登记，理由与内联那一支完全相同（D524）。
+    if let Some(media) = media {
+        if !media.images {
+            return Err(
+                "这个模型收不了图片，所以我没有把它加进上下文（加了也发不出去）。\
+                 ① 换一个收图的模型；② 让它把图里的内容用文字写出来"
+                    .to_string(),
+            );
+        }
+    }
+    let kind = crate::message::MediaKind::Image;
+    // 名字里带 `link`：清单里一眼看得出"这一份的字节不在这台机器上"。
+    let file = format!("mcp-{batch:08x}-{index}-link");
+    let limit = limits.for_kind(kind);
+    let (at, dropped) = images::add(
+        session,
+        ContextImage {
+            id: file.clone(),
+            file: file.clone(),
+            mime: mime.to_string(),
+            // 字节数不知道：上游那边才拿得到。报 0 而不是猜一个数——
+            // 猜出来的数会进 token 估算，而估算错了比不估更麻烦。
+            bytes: 0,
+            kind,
+            duration_ms: None,
+            url: Some(url.to_string()),
         },
         limits,
         room,

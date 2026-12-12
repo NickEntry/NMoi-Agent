@@ -260,6 +260,29 @@ pub struct BranchOutcome {
     pub units: usize,
 }
 
+/// 复制哪些东西（D552）。
+///
+/// 三种范围对应界面上三个动作，判据各不相同：
+///
+/// | 范围 | 界面上的入口 | 结果是 |
+/// |---|---|---|
+/// | [`CopyScope::All`] | 抽屉「复制会话」 | 一整条副本 |
+/// | [`CopyScope::Upto`] | 消息「更多 → 创建分支」 | 到某条为止的一支 |
+/// | [`CopyScope::Only`] | 多选「复制到新会话」 | **只有选中的那几条** |
+///
+/// 为什么后两种要分成两个范围而不是一个"切点"：分叉是"从这里往前都算"，
+/// 多选是"就这几条，中间隔着的不要"。用一个切点表达不了后者——用户选第 2、
+/// 第 7 条，中间那 5 条不该跟着过去。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopyScope {
+    /// 整条会话。
+    All,
+    /// 到这条消息（含）为止——按单元切。
+    Upto(MessageId),
+    /// 只要这几条（按给定顺序）。给出的顺序就是副本里的顺序。
+    Only(Vec<MessageId>),
+}
+
 impl Storage {
     /// 新建会话。`device` 写进 `device_origin`，同步时用来判断来源设备；
     /// `assistant` 写进 `assistant_id`（D174）——列表按它过滤，所以不能省。
@@ -376,12 +399,16 @@ impl Storage {
     /// 为什么走 `load_units` → 按新会话重赋 id → `append_unit`，而不是一条
     /// `INSERT ... SELECT`：单元是"调用 + 结果成对闭合"的整体，直接抄 SQL 会绕过
     /// `validate()` 与 `append_unit` 自带的写后读回比对；抄漏一行就是铁律 ② 里的
-    /// "不可见消息"。`seq` 原样保留，所以副本里的消息顺序与原件一一对应。
+    /// "不可见消息"。
     ///
     /// **不复制**的东西，理由各自不同：
     /// - 分界线：`summary_ref` 指向原会话压出来的摘要，搬过去就悬空（`load_window` 会直接报错）；
     /// - 置顶位：那是"我怎么看这个列表"，不是会话本身的事实；
     /// - 草稿：根本不在库里（`DraftStore` 走 SharedPreferences）。
+    ///
+    /// **附件跟着走**（D552）：`sessions/<会话>/images/` 与 `chat/attachments/` 里那份字节
+    /// 也要在副本目录下落一份。不搬的话副本里那条消息还在、图没了——库里指着一份不存在的东西，
+    /// 正是铁律 ② 要挡的那种"界面上指不出来"。
     ///
     /// 标题：调用方给了非空就用它，否则「原标题 副本」。给这个默认值是因为
     /// 列表里两条同名会话根本分不出哪条是新的。
@@ -390,8 +417,31 @@ impl Storage {
         session: SessionId,
         title: Option<&str>,
     ) -> Result<SessionId, StorageError> {
-        self.copy_conversation_upto(session, None, title, "副本")
+        self.copy_with_scope(session, CopyScope::All, title, "副本")
             .map(|outcome| outcome.session)
+    }
+
+    /// 只把选中的那几条消息复制到一条新会话（D552，界面上的「复制到新会话」）。
+    ///
+    /// 与「分支」的区别是判据不同：分支是"从这条往前都算"，这里是"就这几条，
+    /// 中间隔着的不要"。所以 `seq` 与 `logical_clock` 都要**重排成 1..N**——
+    /// 原样留着会跳号（选第 2、第 7 条），而 `seq` 是消息 id 的一部分，
+    /// 跳号的库读出来是对的、只是难认；重排之后副本自己是一条干净的会话。
+    ///
+    /// 顺序按 `ids` 给的顺序：界面传进来时已经按 `seq` 排过（用户看到的就是那个顺序）。
+    /// 同一条重复给只算一次。
+    pub fn copy_messages(
+        &mut self,
+        session: SessionId,
+        ids: Vec<MessageId>,
+        title: Option<&str>,
+    ) -> Result<BranchOutcome, StorageError> {
+        if ids.is_empty() {
+            return Err(StorageError::Inconsistent(
+                "没有选中任何消息：先勾一条".to_string(),
+            ));
+        }
+        self.copy_with_scope(session, CopyScope::Only(ids), title, "节选")
     }
 
     /// 从某条消息**分叉**（D512）：把这条消息（含）之前的单元整份复制到一条新会话。
@@ -408,13 +458,13 @@ impl Storage {
         upto: MessageId,
         title: Option<&str>,
     ) -> Result<BranchOutcome, StorageError> {
-        self.copy_conversation_upto(session, Some(upto), title, "分支")
+        self.copy_with_scope(session, CopyScope::Upto(upto), title, "分支")
     }
 
-    fn copy_conversation_upto(
+    fn copy_with_scope(
         &mut self,
         session: SessionId,
-        upto: Option<MessageId>,
+        scope: CopyScope,
         title: Option<&str>,
         suffix: &str,
     ) -> Result<BranchOutcome, StorageError> {
@@ -429,30 +479,73 @@ impl Storage {
         let (source_title, device, assistant, model) =
             found.ok_or_else(|| StorageError::Inconsistent(format!("会话 {session} 不存在")))?;
 
-        let mut units = self.load_units(session)?;
-        if let Some(upto) = upto {
-            if upto.session() != session {
-                return Err(StorageError::Inconsistent(format!(
-                    "消息 {upto} 不属于会话 {session}"
-                )));
+        let all_units = self.load_units(session)?;
+        let mut units = all_units.clone();
+        // 只有「节选」要重排号：另外两种是"整条的前缀"，原号留着才对得上。
+        let mut renumber = false;
+        match &scope {
+            CopyScope::All => {}
+            CopyScope::Upto(upto) => {
+                if upto.session() != session {
+                    return Err(StorageError::Inconsistent(format!(
+                        "消息 {upto} 不属于会话 {session}"
+                    )));
+                }
+                // 切点：这条消息所在单元的 seq。找不到就是库不一致——不猜一个位置切下去。
+                let cutoff: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT seq FROM messages WHERE id = ?1",
+                        [upto.to_string()],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let cutoff = cutoff.ok_or_else(|| {
+                    StorageError::Inconsistent(format!("消息 {upto} 不存在：分不清切在哪儿"))
+                })?;
+                units.retain(|unit| unit.id.seq() as i64 <= cutoff);
+                if units.is_empty() {
+                    return Err(StorageError::Inconsistent(format!(
+                        "消息 {upto} 之前没有任何单元：分不出一个分支"
+                    )));
+                }
             }
-            // 切点：这条消息所在单元的 seq。找不到就是库不一致——不猜一个位置切下去。
-            let cutoff: Option<i64> = self
-                .conn
-                .query_row(
-                    "SELECT seq FROM messages WHERE id = ?1",
-                    [upto.to_string()],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let cutoff = cutoff.ok_or_else(|| {
-                StorageError::Inconsistent(format!("消息 {upto} 不存在：分不清切在哪儿"))
-            })?;
-            units.retain(|unit| unit.id.seq() as i64 <= cutoff);
-            if units.is_empty() {
-                return Err(StorageError::Inconsistent(format!(
-                    "消息 {upto} 之前没有任何单元：分不出一个分支"
-                )));
+            CopyScope::Only(ids) => {
+                renumber = true;
+                let mut picked: Vec<AtomicUnit> = Vec::new();
+                for id in ids {
+                    if id.session() != session {
+                        return Err(StorageError::Inconsistent(format!(
+                            "消息 {id} 不属于会话 {session}"
+                        )));
+                    }
+                    let unit = all_units
+                        .iter()
+                        .find(|unit| unit.messages.iter().any(|message| &message.id == id))
+                        .ok_or_else(|| {
+                            StorageError::Inconsistent(format!(
+                                "消息 {id} 不在会话 {session} 里：勾中的那条可能已经被删了"
+                            ))
+                        })?;
+                    // 同一条给两次只算一次（界面那边是多选，理论上不会重复，这里不赌）。
+                    if picked.iter().any(|kept| kept.id == unit.id) {
+                        continue;
+                    }
+                    // 带着没结果的调用进库会被 `append_unit` 拦下，但那时报的是单元 id；
+                    // 这里点名是哪条消息——用户勾的是一条消息，不是单元。
+                    if let Some(call) = unit.pending_calls().first() {
+                        return Err(StorageError::Inconsistent(format!(
+                            "消息 {id} 的调用 {call} 还没有结果，不能复制：只存结束，不存进行时"
+                        )));
+                    }
+                    picked.push(unit.clone());
+                }
+                if picked.is_empty() {
+                    return Err(StorageError::Inconsistent(
+                        "没有选中任何消息：先勾一条".to_string(),
+                    ));
+                }
+                units = picked;
             }
         }
         let copy_title = match title.map(str::trim) {
@@ -460,16 +553,46 @@ impl Storage {
             _ => format!("{source_title} {suffix}"),
         };
         let target = self.create_conversation(&copy_title, &device, &assistant)?;
+        // 旧 id → 新 id：搬附件时按这张表挂到副本的那条消息上。
+        let mut renamed: Vec<(MessageId, MessageId)> = Vec::new();
+        // 重排用的游标：按**消息**走。单元 id 的 seq 必须等于它首条消息的 seq
+        // （`MessageId::unit()` 就是这么算的），所以先给消息排号，再拿第一条的号当单元号。
+        let mut next = 0u64;
         for unit in &units {
-            let new_unit = UnitId::new(target, unit.id.seq());
             let mut copy = unit.clone();
+            let mut seqs: Vec<u64> = Vec::with_capacity(copy.messages.len());
+            for message in copy.messages.iter_mut() {
+                let message_seq = if renumber {
+                    next += 1;
+                    next
+                } else {
+                    message.id.seq()
+                };
+                seqs.push(message_seq);
+                message.id = MessageId::new(target, message_seq);
+                if renumber {
+                    message.logical_clock = LogicalClock::new(message_seq);
+                }
+            }
+            let first = seqs.first().copied().unwrap_or(unit.id.seq());
+            let new_unit = UnitId::new(target, first);
             copy.id = new_unit.clone();
-            for message in &mut copy.messages {
-                message.id = MessageId::new(target, message.id.seq());
+            // 单元的时钟跟着**首条消息**走：`validate()` 要求单元内严格递增，
+            // 而首条就是下界。重排时消息已经各就各位，这里只把单元那一格对齐。
+            copy.logical_clock = LogicalClock::new(first);
+            for message in copy.messages.iter_mut() {
                 message.unit_id = new_unit.clone();
             }
+            renamed.extend(
+                unit.messages
+                    .iter()
+                    .map(|message| message.id.clone())
+                    .zip(copy.messages.iter().map(|message| message.id.clone())),
+            );
             self.append_unit(target, &copy)?;
         }
+        // 附件（D552）：字节在盘上、库里只有路径，所以两边都要落一份。
+        self.clone_attachments(target, &renamed)?;
         // 归档（D317）：副本里的标记行写着 `/archive/<hex>.txt`，那条文件在这个会话的
         // 目录下也得有一份。ref 是内容寻址的全局主键，内容本来就还在库里，照抄一份即可——
         // 不抄的话，副本里每一处"已归档"都会变成"取不到了"。
@@ -502,6 +625,104 @@ impl Storage {
             title: copy_title,
             units: units.len(),
         })
+    }
+
+    /// 把 `pairs`（旧消息 id → 新消息 id）上挂着的附件照抄一份到 `target` 的目录下（D552）。
+    ///
+    /// 为什么不复用 `put_attachment` / `put_file_attachment`：那两个是**收新东西**的入口，
+    /// 会重新校验 mime 与大小。这里的字节已经在库里通过过一次校验了，再挡一道只会让
+    /// "一张能看见的图复制不过去"。落点仍然用同一套目录函数，所以文件页与存储页照旧翻得到。
+    ///
+    /// 读字节优先走 `path`（D216 之后的正常形状），老库的 BLOB 行读 `bytes`。
+    /// 库写入失败就把刚落下的文件删掉——不留没人认领的字节。
+    fn clone_attachments(
+        &mut self,
+        target: SessionId,
+        pairs: &[(MessageId, MessageId)],
+    ) -> Result<usize, StorageError> {
+        let mut copied = 0;
+        for (old, new) in pairs {
+            type Row = (
+                String,
+                String,
+                String,
+                i64,
+                Option<Vec<u8>>,
+                Option<String>,
+                String,
+            );
+            let rows: Vec<Row> = {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, COALESCE(name, ''), mime, size, bytes, path, kind
+                       FROM attachments WHERE message_id = ?1 ORDER BY created_at ASC, id ASC",
+                )?;
+                let mapped = stmt.query_map([old.to_string()], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                })?;
+                let mut out = Vec::new();
+                for row in mapped {
+                    out.push(row?);
+                }
+                out
+            };
+            for (_old_id, name, mime, size, bytes, path, kind) in rows {
+                let data = match (&path, &bytes) {
+                    (Some(path), _) => std::fs::read(path).map_err(|error| {
+                        StorageError::Inconsistent(format!(
+                            "附件 {_old_id} 的文件读不出来（{path}）：{error}"
+                        ))
+                    })?,
+                    (None, Some(bytes)) => bytes.clone(),
+                    (None, None) => {
+                        return Err(StorageError::Inconsistent(format!(
+                            "附件 {_old_id} 既没有路径也没有字节"
+                        )))
+                    }
+                };
+                let id = Uuid::now_v7().to_string();
+                let file = if kind == "file" {
+                    let short = &id[id.len().saturating_sub(8)..];
+                    let dir = self.chat_dir(target).join(CHAT_ATTACHMENTS_DIR);
+                    std::fs::create_dir_all(&dir)?;
+                    dir.join(format!("{short}-{name}"))
+                } else {
+                    let dir = self.attachment_dir(target);
+                    std::fs::create_dir_all(&dir)?;
+                    dir.join(format!("{id}.{}", extension_for(&mime)))
+                };
+                std::fs::write(&file, &data)?;
+                let written = file.to_string_lossy().to_string();
+                let inserted = self.conn.execute(
+                    "INSERT INTO attachments(id, conv_id, message_id, name, mime, bytes, path, size, created_at, kind)
+                     VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9)",
+                    params![
+                        id,
+                        target.to_string(),
+                        new.to_string(),
+                        name,
+                        mime,
+                        written,
+                        size,
+                        crate::validate::now_ms(),
+                        kind,
+                    ],
+                );
+                if let Err(error) = inserted {
+                    let _ = std::fs::remove_file(&file);
+                    return Err(error.into());
+                }
+                copied += 1;
+            }
+        }
+        Ok(copied)
     }
 
     /// 存一张图片（D208 / D216）。返回附件 id。

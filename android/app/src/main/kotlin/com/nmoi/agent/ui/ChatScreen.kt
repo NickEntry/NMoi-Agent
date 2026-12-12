@@ -323,9 +323,12 @@ internal fun ChatScreen(
     var runningSession by remember(sessionId) {
         mutableStateOf(sessionId?.let { GeneratingTracker.sessionFor(it) })
     }
-    // 选择模式：长按任意一条进入，点别的消息加选，顶部条上复制 / 分享。
+    // 选择模式：长按任意一条进入，点别的消息加选，顶部条上「更多」/ 删除。
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<String>()) }
+    // 选择模式顶栏那颗「更多」（D552）：装的是"带走这一族"——复制、复制到新会话、分享。
+    // 不收进顶栏那排图标里，是因为加上它就是四颗并排，每颗都看不清是干什么的。
+    var selectionMoreOpen by remember { mutableStateOf(false) }
     // 分享底部两排：上排两个开关（思考调用 / 详细信息），下排两个动作（MD / 图片）。
     var shareOpen by remember { mutableStateOf(false) }
     // 「更多」是一个**自己画的底部面板**（不是 DropdownMenu）：要带图标、要盖住整屏。
@@ -1329,6 +1332,44 @@ internal fun ChatScreen(
         }
     }
 
+    /**
+     * 把选中的这几条复制到一条**新会话**（D552）。
+     *
+     * 与「更多 → 创建分支」不是同一件事，别照抄那边的语义：
+     * - 分支是"从这条往前都算"，切点按单元算；
+     * - 这里是"就这几条，中间隔着的不要"。
+     *
+     * 所以它走 `copyMessages`（storage 那边 `CopyScope::Only`），副本里的序号会重排成 1..N。
+     *
+     * **不自动跳过去**：用户点的是"搬一份出去"，搬完他还在原地看原来的会话；
+     * 想接着在新会话里写，抽屉顶上就是它（`updated_at` 是刚写的）。
+     * 复制成功要说清条数与标题——只说"已复制"的话他得翻列表自己确认。
+     */
+    val copySelectedToNewChat: () -> Unit = {
+        val target = sessionId
+        when {
+            selectedMessages.isEmpty() -> notice = "先选一条消息"
+            target == null -> notice = "这条会话还没落库：先发一句，再回来复制"
+            else -> scope.launch {
+                // 源按 id 现取（铁律①）：`selectedMessages` 是这一拍的列表快照，
+                // 而复制要用的必须是库里此刻的那几条。storage 那边还会再核一遍归属。
+                val ids = selectedMessages.map { it.id }
+                ConversationRepository.copyMessages(
+                    databasePath = databasePath,
+                    sessionId = target,
+                    messageIds = ids,
+                ).fold(
+                    onSuccess = { made ->
+                        notice = "已复制 ${made.copied} 条到「${made.title}」"
+                        selecting = false
+                        selected = emptySet()
+                    },
+                    onFailure = { notice = "没复制成：${it.message}" },
+                )
+            }
+        }
+    }
+
     // 切版本 / 切原文-编辑（D137）：成功后重读，界面只看库里的状态，不做本地猜测。
     val switchVersion: (String, Long, String) -> Unit = { id, versionNo, view ->
         scope.launch {
@@ -1504,7 +1545,7 @@ internal fun ChatScreen(
     // 优先级按叠放层次从高到低：编辑对话框 → 「更多」面板 → 分享面板 → 选择模式。
     // 抽屉与页面栈的返回在 MainActivity 里；ChatScreen 后注册，所以内层先轮到它。
     val overlayOpen = confirmDelete != null || confirmDeleteMany.isNotEmpty() ||
-        editingId != null || moreForId != null || shareOpen ||
+        editingId != null || moreForId != null || shareOpen || selectionMoreOpen ||
         selecting || modelSheet || thinkingSheet || queueSheet || todoSheet || plusMenu || regenFailure != null ||
         stopPrompt != null || toolsPanel || filesPanel || filesPreview != null ||
             archivePreview != null || recording != null || searchOpen || asrOpen
@@ -1535,7 +1576,10 @@ internal fun ChatScreen(
             confirmDeleteMany.isNotEmpty() -> confirmDeleteMany = emptyList()
             editingId != null -> editingId = null
             moreForId != null -> moreForId = null
+            // 顺序按叠放：分享是从「更多」里点开的，它压在上面，先关它。
             shareOpen -> shareOpen = false
+            // 选择模式那颗「更多」：关掉它，选择模式本身还在（再按一次才退选择）。
+            selectionMoreOpen -> selectionMoreOpen = false
             else -> {
                 selecting = false
                 selected = emptySet()
@@ -2158,8 +2202,7 @@ internal fun ChatScreen(
                         selecting = false
                         selected = emptySet()
                     },
-                    onCopy = copySelected,
-                    onShare = { shareOpen = true },
+                    onMore = { selectionMoreOpen = true },
                     onDelete = { confirmDeleteMany = selectedMessages },
                 )
                 // 选择模式下输入区是藏起来的，所以"已复制 N 条"这类提示要放在这儿。
@@ -3149,6 +3192,42 @@ internal fun ChatScreen(
             )
         }
 
+        if (selectionMoreOpen) {
+            // 选择模式的「带走这一族」（D552）。三项的对象都是"勾中的那几条消息"，
+            // 所以放在一个面板里；顶栏只留一颗「更多」，否则四颗图标并排谁也看不清。
+            MenuSheet(
+                title = "已选 ${selectedMessages.size} 条",
+                items = listOf(
+                    SheetItem(
+                        label = "复制",
+                        icon = ActionIcons.Copy,
+                        onClick = {
+                            selectionMoreOpen = false
+                            copySelected()
+                        },
+                    ),
+                    SheetItem(
+                        label = "复制到新会话",
+                        icon = ActionIcons.CopyPlus,
+                        onClick = {
+                            selectionMoreOpen = false
+                            copySelectedToNewChat()
+                        },
+                    ),
+                    SheetItem(
+                        label = "分享",
+                        icon = ActionIcons.Share2,
+                        onClick = {
+                            selectionMoreOpen = false
+                            shareOpen = true
+                        },
+                    ),
+                ),
+                onHint = { notice = it },
+                onDismiss = { selectionMoreOpen = false },
+            )
+        }
+
         if (shareOpen) {
             ShareOptionsSheet(
                 count = selectedMessages.size,
@@ -3606,7 +3685,11 @@ private fun SheetToggle(
 }
 
 /**
- * 选择模式的顶栏：取消 + 已选条数 + 复制 / 分享 / 删除。
+ * 选择模式的顶栏：取消 + 已选条数 + 更多 + 删除。
+ *
+ * 为什么"带走"那一族收进「更多」（D552）：原来这里是三颗图标（复制 / 分享 / 删除），
+ * 加上"复制到新会话"就是四颗排一排——四颗并排等于每颗都看不清是干什么的。
+ * 现在右边只剩两颗：一颗装着一族的「更多」，一颗是破坏性的删除（破坏性动作要一眼看见）。
  *
  * 删除从前是灰的（注释写着"`delete` 的 FFI 还没有"）——而那个动词 D152 就落地了，
  * 只是单条删除走的是「更多 → 删除」那条路，多选这条路一直没接（D546）。
@@ -3615,8 +3698,7 @@ private fun SheetToggle(
 private fun SelectionTopBar(
     count: Int,
     onCancel: () -> Unit,
-    onCopy: () -> Unit,
-    onShare: () -> Unit,
+    onMore: () -> Unit,
     onDelete: () -> Unit,
 ) {
     Row(
@@ -3636,15 +3718,9 @@ private fun SelectionTopBar(
             maxLines = 1,
         )
         IconActionButton(
-            image = ActionIcons.Copy,
-            description = "复制选中的消息",
-            onClick = onCopy,
-            enabled = count > 0,
-        )
-        IconActionButton(
-            image = ActionIcons.Share2,
-            description = "分享选中的消息",
-            onClick = onShare,
+            image = ActionIcons.Ellipsis,
+            description = "复制、复制到新会话、分享",
+            onClick = onMore,
             enabled = count > 0,
         )
         IconActionButton(

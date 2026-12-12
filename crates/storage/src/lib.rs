@@ -1412,7 +1412,7 @@ mod tests {
             .is_empty());
     }
 
-    /// 不存在的会话复制不了：静默建出一个空会话比报错更难查。    /// 不存在的会话复制不了：静默建出一个空会话比报错更难查。
+    /// 不存在的会话复制不了：静默建出一个空会话比报错更难查。
     #[test]
     fn copy_conversation_refuses_unknown_session() {
         let dir = tempfile::tempdir().unwrap();
@@ -1420,5 +1420,150 @@ mod tests {
         let stranger = nmoi_core::ids::SessionId::new();
         let refused = storage.copy_conversation(stranger, None);
         assert!(refused.is_err());
+    }
+
+    /// 附件跟着副本走（D552）：图与文件都要在新会话目录下落一份，
+    /// 而且副本里那条消息能按自己的 id 读到它。
+    ///
+    /// 这一条钉的是"复制完之后副本能自己活着"——不搬字节的话，副本里那条消息还在、
+    /// 图没了，界面上是一块空框，而原件里那张好好的。
+    #[test]
+    fn copy_conversation_brings_attachments_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = open_ready(&dir.path().join("app.db"));
+        let (session, unit) = seed(&mut storage);
+        let message = unit.messages[0].id.clone();
+
+        let png = vec![0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
+        let image_id = storage
+            .put_attachment(session, &message, "image/png", &png)
+            .unwrap();
+        let file_id = storage
+            .put_file_attachment(
+                session,
+                &message,
+                "笔记.txt",
+                "text/plain",
+                "正文".as_bytes(),
+            )
+            .unwrap();
+
+        let copy = storage.copy_conversation(session, None).unwrap();
+
+        // 副本里那一条带着两份附件，id 是新的（同一行主键不能被两条会话抢）。
+        let listed = storage.attachments_of(copy).unwrap();
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        let copied_image = listed
+            .iter()
+            .find(|info| info.kind == "image")
+            .expect("副本里少了那张图");
+        assert_ne!(copied_image.id, image_id, "附件 id 必须换新的");
+        assert_eq!(copied_image.message.session(), copy);
+
+        // 字节读得回来，而且落在副本自己的目录下。
+        let (mime, read_back) = storage.attachment(&copied_image.id).unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(read_back, png);
+        let path = copied_image.path.clone().expect("新附件必须有路径");
+        assert!(
+            path.contains(&copy.to_string()),
+            "副本的附件要落在副本目录下：{path}"
+        );
+
+        // 文件那一份也搬了：相对路径按 `/chat/attachments/<名>` 算得出来。
+        let files = storage.files_for(&MessageId::new(copy, 1)).unwrap();
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert_eq!(files[0].name, "笔记.txt");
+        assert!(files[0].relative.starts_with("attachments/"), "{files:?}");
+        assert_ne!(files[0].id, file_id);
+
+        // 原件一个字节没动。
+        assert_eq!(storage.attachments_of(session).unwrap().len(), 2);
+        assert_eq!(storage.attachment(&image_id).unwrap().1, png);
+    }
+
+    /// 只复制选中的那几条（D552）：中间隔着的不要，序号重排成 1..N。
+    #[test]
+    fn copy_messages_takes_only_the_picked_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = open_ready(&dir.path().join("app.db"));
+        let session = storage
+            .create_conversation("节选", "device-a", "default")
+            .unwrap();
+        let mut ids = Vec::new();
+        for seq in 1..=4u64 {
+            let id = MessageId::new(session, seq);
+            let message = Message::text(
+                id.clone(),
+                Role::User,
+                SourceTag::History,
+                format!("第 {seq} 条"),
+                2,
+                1_700_000_000_000 + seq as i64,
+                LogicalClock::new(seq),
+            );
+            storage
+                .append_unit(session, &AtomicUnit::turn(message).unwrap())
+                .unwrap();
+            ids.push(id);
+        }
+
+        // 选第 2、第 4 条：中间第 3 条不该跟过去。
+        let outcome = storage
+            .copy_messages(session, vec![ids[1].clone(), ids[3].clone()], None)
+            .unwrap();
+        assert_eq!(outcome.units, 2);
+        assert!(outcome.title.ends_with("节选"), "{}", outcome.title);
+
+        let copied = storage.load_units(outcome.session).unwrap();
+        assert_eq!(copied.len(), 2, "只要两条");
+        let texts: Vec<String> = copied.iter().map(|u| u.messages[0].content()).collect();
+        assert_eq!(texts, vec!["第 2 条".to_string(), "第 4 条".to_string()]);
+
+        // 序号重排成 1、2：留着原来的 2 与 4 会跳号。
+        let seqs: Vec<u64> = copied.iter().map(|u| u.id.seq()).collect();
+        assert_eq!(seqs, vec![1, 2], "节选要重排号");
+        assert_eq!(copied[0].messages[0].id.seq(), 1);
+        assert_eq!(copied[1].messages[0].id.seq(), 2);
+        // 时钟跟着重排：L3 的单调检查按 seq 顺序比，跳号的时钟会被判成坏数据。
+        assert_eq!(copied[0].messages[0].logical_clock, LogicalClock::new(1));
+        assert_eq!(copied[1].messages[0].logical_clock, LogicalClock::new(2));
+
+        // 原件四条一条没少。
+        assert_eq!(storage.load_units(session).unwrap().len(), 4);
+
+        // 同一条给两次只算一次。
+        let twice = storage
+            .copy_messages(session, vec![ids[0].clone(), ids[0].clone()], None)
+            .unwrap();
+        assert_eq!(twice.units, 1);
+
+        // 一条都没给：报错，不建一个空会话。
+        assert!(storage.copy_messages(session, Vec::new(), None).is_err());
+        // 勾中的那条已经被删了：报错，不静默少一条。
+        let gone = MessageId::new(session, 99);
+        assert!(storage.copy_messages(session, vec![gone], None).is_err());
+    }
+
+    /// 节选里带图片：字节也要落到副本目录下（与整条复制同一条路）。
+    #[test]
+    fn copy_messages_brings_the_attachment_of_a_picked_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = open_ready(&dir.path().join("app.db"));
+        let (session, unit) = seed(&mut storage);
+        let message = unit.messages[0].id.clone();
+        let bytes = vec![9u8, 8, 7, 6];
+        storage
+            .put_attachment(session, &message, "image/jpeg", &bytes)
+            .unwrap();
+
+        let outcome = storage
+            .copy_messages(session, vec![message.clone()], Some("只要这一条"))
+            .unwrap();
+        let listed = storage.attachments_of(outcome.session).unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        let (mime, read_back) = storage.attachment(&listed[0].id).unwrap();
+        assert_eq!(mime, "image/jpeg");
+        assert_eq!(read_back, bytes);
     }
 }

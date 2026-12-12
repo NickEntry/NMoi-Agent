@@ -197,6 +197,31 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_branchConversationJso
     to_jstring(&mut env, text)
 }
 
+/// `NativeBridge.copyMessagesJson(handle, spec)`：只把选中的几条复制到新会话（D552）。
+///
+/// `spec` 是 `{"session":"…","messages":["…"],"title":"可选"}`；返回值与 C ABI 那条
+/// 同一份形状（`{session,title,copied,source}`）。这一层只做转发。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_copyMessagesJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match c_string(spec, "spec") {
+            Ok(c_spec) => take_json(crate::storage::nmoi_storage_copy_messages_json(
+                handle as u64,
+                c_spec.as_ptr(),
+            )),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
 /// `NativeBridge.storageSearchJson(handle, spec)`：会话搜索（D510）。
 ///
 /// `spec` 是 `{"query":"…","limit":50}`；返回值与 C ABI 那条同一份形状

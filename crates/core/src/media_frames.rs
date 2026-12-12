@@ -302,6 +302,8 @@ fn raw_outcome(dir: &Path, name: String, ctx: &ToolContext<'_>) -> ToolOutcome {
             kind: MediaKind::Video,
             // 有真时长就带上：预算那一层按它算，不必再拿字节猜。
             duration_ms,
+            // 盘上的视频：字节在我们这儿，按内联发（D552）。
+            url: None,
         },
         limits,
         room,
@@ -631,6 +633,7 @@ impl Tool for MediaFramesTool {
                         bytes: frame_meta.len(),
                         kind: MediaKind::Image,
                         duration_ms: None,
+                        url: None,
                     },
                     limits,
                     room,

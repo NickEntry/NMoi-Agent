@@ -305,6 +305,15 @@ internal object NativeBridge {
     external fun branchConversationJson(handle: Long, spec: String): String
 
     /**
+     * 只把选中的几条复制到新会话（D552）：`{"session":"…","messages":["…"],"title":"可选"}` →
+     * `{session,title,copied,source}`。
+     *
+     * 与 [branchConversationJson] 的判据不同：那条是"从这条往前都算"，
+     * 这条是"就这几条，中间隔着的不要"，副本里的序号会重排成 1..N。
+     */
+    external fun copyMessagesJson(handle: Long, spec: String): String
+
+    /**
      * 会话搜索（D510）：`{"query":"…","limit":50}` → `{query,count,hits:[{session,title,message,seq,role,snippet,at}]}`。
      *
      * 空 `query` 回 `count=0`，不是"全部"。

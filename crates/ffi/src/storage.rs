@@ -630,6 +630,62 @@ pub extern "C" fn nmoi_storage_copy_conversation_json(
     })
 }
 
+/// 只把选中的几条消息复制到一条新会话（D552，界面上的「复制到新会话」）。
+///
+/// 入参 `{"session":"…","messages":["<消息 id>",…],"title":"可选"}`；
+/// 出参 `{"session":"<新会话 id>","title":"…","copied":N,"source":"<原会话 id>"}`。
+///
+/// 与 `nmoi_storage_branch_json` 的区别是**判据**：那条是"从这条往前都算"，
+/// 这条是"就这几条，中间隔着的不要"。两条各一个动词，界面上也是两个入口
+/// （消息「更多 → 创建分支」与多选顶栏「复制到新会话」）。
+#[no_mangle]
+pub extern "C" fn nmoi_storage_copy_messages_json(handle: u64, spec: *const c_char) -> *mut c_char {
+    run_json(|| {
+        let text = read_str(spec, "spec")?;
+        let root: Value = serde_json::from_str(text)
+            .map_err(|error| FfiError::new("bad_argument", format!("spec 不是 JSON：{error}")))?;
+        let session = parse_session(
+            root.get("session")
+                .and_then(Value::as_str)
+                .ok_or_else(|| FfiError::new("bad_argument", "缺 `session`：从哪条会话里挑"))?,
+        )?;
+        let items = root
+            .get("messages")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                FfiError::new(
+                    "bad_argument",
+                    "缺 `messages`：要复制哪几条（消息 id 的数组）",
+                )
+            })?;
+        if items.is_empty() {
+            return Err(FfiError::new(
+                "bad_argument",
+                "`messages` 是空的：先勾一条".to_string(),
+            ));
+        }
+        let mut ids = Vec::with_capacity(items.len());
+        for item in items {
+            let raw = item.as_str().ok_or_else(|| {
+                FfiError::new("bad_argument", "messages 里每一项都要是消息 id 字符串")
+            })?;
+            ids.push(parse_message(raw)?);
+        }
+        let title = root.get("title").and_then(Value::as_str);
+        let outcome = with_storage(handle, |storage| {
+            storage
+                .copy_messages(session, ids, title)
+                .map_err(storage_error)
+        })?;
+        Ok(json!({
+            "session": outcome.session.to_string(),
+            "title": outcome.title,
+            "copied": outcome.units,
+            "source": session.to_string(),
+        }))
+    })
+}
+
 /// 存一张图片（D208）。`data` 是 base64（Kotlin 侧 `Base64.encodeToString` 会带换行，
 /// 解码时去掉）。出参 `{"id","message","mime","size"}`。
 #[no_mangle]

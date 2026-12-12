@@ -296,6 +296,10 @@ internal object NmoiFfi {
     suspend fun branchConversation(handle: Long, spec: JSONObject): Result<JSONObject> =
         call("branch_conversation") { NativeBridge.branchConversationJson(handle, spec.toString()) }
 
+    /** 只把选中的几条复制到新会话（D552）：副本里的序号重排成 1..N。 */
+    suspend fun copyMessages(handle: Long, spec: JSONObject): Result<JSONObject> =
+        call("copy_messages") { NativeBridge.copyMessagesJson(handle, spec.toString()) }
+
     suspend fun storageSearch(handle: Long, spec: JSONObject): Result<JSONObject> =
         call("storage_search") { NativeBridge.storageSearchJson(handle, spec.toString()) }
 

@@ -55,9 +55,9 @@ fn label_of(mime: &str) -> String {
     }
 }
 
-/// `data:` URL。Gemini 与 OpenAI 的图块都要它。
+/// `data:` URL 或者远程链接（D552）。两个消费点共用同一个判据。
 fn data_url(media: &ImagePart) -> String {
-    format!("data:{};base64,{}", media.mime, media.data)
+    media.url()
 }
 
 /// OpenAI 的 `input_audio.format` 是个小枚举（wav / mp3 两档最稳）。
@@ -96,6 +96,10 @@ pub fn gemini_mime(mime: &str) -> String {
 }
 
 /// OpenAI 兼容端口的一块。图 / 音频 / 文档三种形状，视频不收。
+///
+/// **图片可以只给链接**（D552）：`image_url.url` 收一个 http(s) 地址是这一家的能力，
+/// 而 `remote_images` 那个开关就是"允不允许这样发"。其余三类在四家里都得内联，
+/// 所以走链接的那一份到这里会明确报错，而不是发一个上游不认的形状。
 pub fn openai_block(media: &ImagePart) -> Result<Value, String> {
     match media.kind {
         MediaKind::Image => Ok(json!({
@@ -123,7 +127,17 @@ pub fn openai_block(media: &ImagePart) -> Result<Value, String> {
 }
 
 /// Responses 端口的一块：`input_image` / `input_audio` / `input_file`。
+///
+/// 图片可以只给链接（`input_image.image_url` 收 http 地址）；音频与文档必须内联，
+/// 所以那两类走链接时明确报错。
 pub fn responses_block(media: &ImagePart) -> Result<Value, String> {
+    if media.is_link() && media.kind != MediaKind::Image {
+        return Err(format!(
+            "Responses 端口的{}只能内联，不收链接（这一份是 {}）",
+            kind_label(media.kind),
+            label_of(&media.mime)
+        ));
+    }
     match media.kind {
         MediaKind::Image => Ok(json!({"type": "input_image", "image_url": data_url(media)})),
         MediaKind::Audio => Ok(json!({
@@ -144,7 +158,21 @@ pub fn responses_block(media: &ImagePart) -> Result<Value, String> {
 }
 
 /// Anthropic 的一块：`image` / `document`。音频与视频都不收。
+///
+/// **不收链接**（D552）：Anthropic 的 `image.source` 只有 `base64` 与 `url` 两种，
+/// 而 `url` 那一支要求的是它自己上传过的 file id，不是任意 http 地址。
+/// 所以走链接的那一份在这里明确报错——静默改成 base64 的话，`data` 是空的，
+/// 发出去是一个上游看不懂的块。
 pub fn anthropic_block(media: &ImagePart) -> Result<Value, String> {
+    if media.is_link() {
+        return Err(format!(
+            "Anthropic 端口不收远程图片链接（这一份是 {}）。\
+             两条路：① 把「远程图片链接」那一格关掉——那些链接就不会进上下文；\
+             ② 让工具把字节直接发过来（`data` 而不是 `url`）。\
+             现在**没有**\"下载下来再内联\"这条路。",
+            label_of(&media.mime)
+        ));
+    }
     match media.kind {
         MediaKind::Image => {
             let media_type = anthropic_image_type(&media.mime).ok_or_else(|| {
@@ -176,7 +204,19 @@ pub fn anthropic_block(media: &ImagePart) -> Result<Value, String> {
 }
 
 /// Gemini 的 part：四类全走 `inline_data`。
+///
+/// **不收链接**（D552）：`inline_data.data` 只认 base64。Gemini 有 `file_data`
+/// 收 `file_uri`，但那要求先经 Files API 上传，与"把别人的图片链接直接发过去"不是一回事。
 pub fn gemini_part(media: &ImagePart) -> Result<Value, String> {
+    if media.is_link() {
+        return Err(format!(
+            "Gemini 端口不收远程图片链接（这一份是 {}）。\
+             两条路：① 把「远程图片链接」那一格关掉——那些链接就不会进上下文；\
+             ② 让工具把字节直接发过来（`data` 而不是 `url`）。\
+             现在**没有**\"下载下来再内联\"这条路。",
+            label_of(&media.mime)
+        ));
+    }
     Ok(json!({
         "inline_data": {"mime_type": gemini_mime(&media.mime), "data": media.data},
     }))
@@ -326,5 +366,52 @@ mod tests {
         assert!(text.contains("1 张图"), "{text}");
         assert!(text.contains("1 段音频"), "{text}");
         assert!(text.contains("1 段视频"), "{text}");
+    }
+
+    // ---- 远程图片链接（D552） ----
+
+    /// 链接形态的图：OpenAI 兼容与 Responses 直接把地址放进 `image_url`，
+    /// 不带 `data:` 前缀、不带 base64。
+    #[test]
+    fn a_link_only_image_goes_out_as_the_url_itself() {
+        let linked = ImagePart::link("image/png", "https://cdn.example/a.png");
+        assert!(linked.is_link());
+        assert!(linked.data.is_empty());
+
+        let block = block_for(ProviderKind::OpenAiCompatible, &linked).unwrap();
+        assert_eq!(block["image_url"]["url"], "https://cdn.example/a.png");
+
+        let block = block_for(ProviderKind::OpenAiResponses, &linked).unwrap();
+        assert_eq!(block["image_url"], "https://cdn.example/a.png");
+    }
+
+    /// 两家不收链接的端口要**明确报错**，并说清怎么办。
+    ///
+    /// 静默把空的 `data` 拼成 `data:image/png;base64,` 发出去，上游只会回一句含糊的 400，
+    /// 而用户看到的是一张"发了但没显示"的图。
+    #[test]
+    fn anthropic_and_gemini_refuse_a_link_and_say_what_to_do() {
+        let linked = ImagePart::link("image/png", "https://cdn.example/a.png");
+        // 断言的是**三件事都在**，不是具体措辞：点名是哪一类、给出去处、不撒谎。
+        // 钉措辞的测试每改一次文案就红一次，而它想验的是"报错有没有给出路"。
+        for kind in [ProviderKind::Anthropic, ProviderKind::Gemini] {
+            let error = block_for(kind, &linked).unwrap_err();
+            assert!(error.contains("不收远程图片链接"), "{kind:?}: {error}");
+            assert!(error.contains("image/png"), "要点名是哪一份: {error}");
+            assert!(error.contains("那一格关掉"), "要给出去处: {error}");
+            assert!(error.contains("让工具把字节直接发过来"), "{error}");
+            assert!(
+                error.contains("没有"),
+                "没有下载那条路就说没有，别让用户以为关掉就会自动转内联: {error}"
+            );
+        }
+    }
+
+    /// 内联那一份不受影响：`url()` 还是 `data:` 前缀的老形状。
+    #[test]
+    fn inline_parts_still_become_data_urls() {
+        let inline = part("image/png");
+        assert!(!inline.is_link());
+        assert_eq!(inline.url(), "data:image/png;base64,aGVsbG8=");
     }
 }

@@ -11028,3 +11028,109 @@ mcp-<批次:8位hex>-<序号>.<ext>
 
 再加一道"一次最多几张"是多余的——超过清单容量的那几张会被
 `images::add` 按"挤掉最旧的"处理，而回执里会点名挤掉了谁。
+
+---
+
+## D552 二类那两件：复制到新会话、两个模型字段进请求（2026-12-13）
+
+用户：「读取 compress.md 和相关需要的文件…然后删除 compress.md 然后继续任务」。
+`compress.md` §7 列的就是这两件，这一轮都做完了。
+
+### 一、`SelectionTopBar` 的「复制到新会话」
+
+**先把底下的洞补上**：读代码时发现 `copy_conversation` **从来没搬过附件**。
+`load_units` → 重赋 id → `append_unit` 那条路只搬单元，而图片与文件的字节在
+`sessions/<会话>/images/` 与 `chat/attachments/` 里，库里只有路径。
+所以带图的消息复制过去之后，副本里那条消息还在、图没了——铁律② 那种形状。
+
+修法：`copy_with_scope` 里加 `clone_attachments`，按「旧消息 id → 新消息 id」的表
+把字节在新会话目录下落一份，行也插一条新的（附件 id 必须换：同一行主键不能被两条会话抢）。
+读字节优先走 `path`（D216 之后的正常形状），老库的 BLOB 行读 `bytes`。
+
+**范围抽成三种**（`CopyScope`），因为判据本来就不同：
+
+| 范围 | 入口 | 语义 |
+|---|---|---|
+| `All` | 抽屉「复制会话」 | 一整条副本 |
+| `Upto` | 消息「更多 → 创建分支」 | 到某条为止（按单元切） |
+| `Only` | 多选「复制到新会话」 | **只有选中的那几条**，中间隔着的不要 |
+
+`Only` 要**重排号**（`seq` 与 `logical_clock` 都排成 1..N）：选第 2、第 7 条时
+原号留着会跳号，而 `seq` 是消息 id 的一部分。另外单元的 `seq` 必须等于它首条消息的 `seq`
+（`MessageId::unit()` 就是这么算的），所以先给消息排号、再拿第一条的号当单元号——
+拿单元下标去推消息号，哪天单元又能装两条就会撞号。
+
+**界面**：顶栏原来有取消 / 复制 / 分享 / 删除四颗图标，再加一颗就是五颗排一排
+——四颗并排等于每颗都看不清是干什么的。改成右边只留两颗：一颗「更多」装下
+复制 / 复制到新会话 / 分享，一颗删除（破坏性动作要一眼看见）。
+
+**不自动跳过去**：用户点的是"搬一份出去"，搬完他还在原地。想接着写，
+抽屉顶上就是它（`updated_at` 是刚写的）。
+
+### 二、`builtin_tools` 进请求
+
+三家的形状**都不一样**，而且能力也不一样（2026-12-13 查文档核对）：
+
+| 端口 | 加什么 | 能否与自定义工具并存 |
+|---|---|---|
+| OpenAI 兼容 | 顶层 `web_search_options: {}` | 能，但这个字段只有 search 系模型认 |
+| Responses | `tools` 里加 `{"type":"web_search"}` | 能 |
+| Anthropic | `tools` 里加 `{"type":"web_search_20250305","name":"web_search"}` | 能 |
+| Gemini | `tools` 里加 `{"google_search":{}}` | **不能**，与 `functionDeclarations` 同发 400 |
+
+Gemini 那条是硬冲突：`Built-in tools ({google_search}) and Custom tools (Function Calling)
+cannot be combined in the same request`。而这个项目每轮都声明 21 个工具，所以那条路上
+`google_search` 发不出去——现在能到的都是"没有自定义工具"的情形（Gemini 的自定义工具
+本来就因为 D41 被拒掉了），加进去不冲突。判据单独一个函数 `builtin_coexists_with_custom`，
+等 D41 做完时那一处要先看它再决定，而不是直接叠加。
+
+Anthropic 用 `web_search_20250305`（基础版）：带日期的新版本要 code execution 配合做
+动态过滤，而这一层不发那个工具。
+
+### 三、`remote_images` 进请求
+
+这一项原来是**假的**——界面写着"图片附件这条路还没接上"，而系统里根本没有地方能
+产出 http(s) 图片链接。所以先补数据路径，再把开关接上：
+
+- `ImagePart` 加 `url` 字段 + `ImagePart::link()` + `url()` / `is_link()`。
+  内联那一份还是 `data:` 前缀的老形状，判据只写一处。
+- `media_wire`：OpenAI 兼容与 Responses 的图片块直接把地址放进 `image_url`；
+  Anthropic 与 Gemini **明确报错**并指出该关哪个开关（它们只收内联）。
+  静默把空的 `data` 拼成 `data:image/png;base64,` 发出去，上游只会回一句含糊的 400。
+- `ContextImage` 加 `url`：清单里可以有"只有地址、没有字节"的一份。
+- `McpImage` 加 `url` + `is_link()`，`images_of` 认三种形状：
+  `{"type":"image","data":…}`、`{"type":"image","url":…}`、
+  `{"type":"resource_link","uri":"https://…","mimeType":"image/png"}`。
+  第三种以前只被写成一行文字，模型看得见地址、看不见图。
+- `view_media::adopt_link`：不下载、不落盘，只登记。文件名带 `-link` 后缀，
+  清单里一眼看得出"这一份的字节不在这台机器上"。
+- 分流在 MCP 适配器：`ctx.remote_images` 开着才走 `adopt_link`；关着**不登记**，
+  只在回执里说一句。静默丢掉会让模型以为它看过；悄悄下载又违背了用户的意思
+  （下载也是一次对外请求）。
+- `attach_context_images`：清单里那一份有 `url` 就包成链接部件，不读盘。
+
+`file:` / `data:` 不算"远程链接"：上游要么拒、要么当普通文本。
+
+### 验证
+
+- core **1233 条全过**（新增 13 条）：4 条复制（附件跟着走 / 节选只拿选中的 /
+  节选重排号 / 节选带附件）、3 条内置工具（四个形状 / 三种端口的落点 / 没有自定义工具时也能开）、
+  3 条链接形态（`media_wire` 三家各一条）、3 条 `images_of` 认链接、2 条适配器分流。
+- storage **102 + 9 组**全过（新增 3 条复制）。
+- 关键几条都**先见它红**：摘掉 `clone_attachments` → 两条附件测试红在"0 对 1/2"；
+  摘掉两处内置工具的写入 → `builtin_tools_are_opt_in…` 红；
+  把 `remote_images` 判据分别写成 `false` 与 `true` → 两条分流测试各红一次。
+- Kotlin 类型检查：只有 `R` / `icons` / `Icons` 三类（没有 AGP 造成的），别的 error 0 条。
+- JNI 符号 **108**（+1，`copyMessagesJson`）。
+- `cargo fmt --check` 干净；`check_settings_groups` / `check_page_ready` /
+  `check_page_background` / `check_page_margins` / `check_swipe_row` / `check_app_icon_aliases`
+  六个脚本全 OK。
+- **未实测**：真机。V231–V266 一条都没跑（用户说不催）。
+
+### 还没做的
+
+- `builtin_tools` 在 Gemini 上发不出去（与自定义工具互斥）。要做成"二选一"得先让
+  用户选，那是另一个界面决定，这一轮不做。
+- `remote_images` 关着时**没有**"下载下来转内联"那条路：core 不发网络请求，
+  要下载得在平台侧。现在的行为是"不登记 + 说清为什么"，而那句报错里也明写了
+  "现在没有这条路"——不能让人以为关掉就会自动转内联。
