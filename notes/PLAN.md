@@ -548,7 +548,7 @@ C 侧 ABI **242 项**全部通过；`cargo fmt --all -- --check` 干净；
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| `core::secrets`（`SecretHandle` + Vault trait + 内存实现） | 未开始 | 打印任何句柄都不出明文 |
+| `core::secrets`（`SecretHandle` + Vault trait + 内存实现） | **已完成**（D548） | 打印任何句柄都不出明文（`Debug` / `Display` / 装进结构体 / panic 消息四条各有测试）；drop 时 zeroize；`expose()` 是唯一取明文的入口；名字校验挡路径穿越 |
 | Android Keystore 后端 / 桌面 keyring | 未开始 | StrongBox 优先；落盘只有密文 |
 | `core::broker`（UDS + 白名单 + 审计 + 吊销） | 未开始 | 未授权 host 一律拒绝 |
 | rootfs shim + `/etc/gitconfig`（A 方案） | 未开始 | 容器内 `git clone/push` 可用，且搜不到 `.git-credentials` |

@@ -58,6 +58,7 @@ pub mod router;
 pub mod runtime;
 pub mod scanner;
 pub mod search;
+pub mod secrets;
 pub mod session;
 pub mod settings;
 pub mod settle;

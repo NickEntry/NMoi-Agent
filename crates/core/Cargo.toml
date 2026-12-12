@@ -17,6 +17,9 @@ tls = ["dep:rustls", "dep:webpki-roots"]
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+# 密钥句柄 drop 时清零（P7.5 第 1 步，D548）。版本钉在 workspace 那一行：
+# 1.9 是 edition2024，MSRV 1.75 的 Cargo 连 manifest 都读不进来。
+zeroize.workspace = true
 uuid.workspace = true
 thiserror.workspace = true
 regex.workspace = true
