@@ -1023,3 +1023,40 @@ crate 用它——它当初就是为这一步铺的。
 
 **下一步**：第 3 步 `core::broker`（UDS + 长度前缀 JSON + 白名单与审计）。
 第 2 步（把 `Vault.kt` 包成能喂给 broker 的形状）等 broker 形状定了再动——那条要加 JNI 符号。
+
+---
+
+## 2.46 代码托管：两个工具 + 本机明文网关（D549，2026-12-12）
+
+用户四条要求 + 一个更好的形状。原计划（P7.5 的 broker / 透明代理 / SSH agent）全部放弃，
+因为用户那句「提供核心延伸出两套工具」把前提整个去掉了。
+
+**关键事实**：git 的智能 HTTP 协议本来就可以走明文 HTTP。所以：
+
+```text
+容器里 git → http://127.0.0.1:<port>/<prefix>/github.com/…  （明文，不出设备）
+                    ↓ App 补 Authorization
+             https://github.com/…                          （真 TLS，App 发）
+```
+
+令牌一步都不进容器，不用装 CA，不用改模型的使用习惯（`insteadOf` 一配，它照常敲
+`git clone https://…`）。
+
+**两个工具**：`GitHub` / `Codeberg`，各 13 个动作。读永远允许，写要用户显式开。
+描述第一句就是用户要的那句「请优先使用此工具。此工具有鉴权加密安全保护」。
+
+**顺带加固了 `Vault`**：StrongBox 优先 + TEE 回落 + `setUnlockedDeviceRequired`。
+
+**这一轮踩的四个坑**（都记进 pitfalls 了）：
+① `Vault` 的 KDoc 里写了 `vault/*.bin`，`/*` 开了一个嵌套注释，整个文件语法错；
+② push 第一步是 `GET info/refs?service=git-receive-pack`，先校验方法会报错成
+"不是 git 协议路径"而不是"没授权写"——先判写、再校验方法；
+③ 只取 `SystemTime::now()` 的高位做随机前缀，在毫秒精度容器里两次调用得到同一个串；
+④ clippy 1.75 那五条（未用 import / 未用方法 / 多余 `format!` / `contains` / 手写 `div_ceil`）。
+
+验证：core **1191 条全过**（新增 47 条，其中网关那 9 条是真的开 socket）；
+`verify` 48980710326 / `ci` 48982494429 / `android-check` 48982494425 全绿；
+APK **22,819,950** / `7ec3129e`，JNI **107**（+3）。**未实测**：V265 那十条。
+
+**下一步**：`notes/todo.md` 一类里 P7.5 只剩第 7（蜜罐，优先级低）与第 8（storage L3 检查）。
+二类那两件（`SelectionTopBar` 的"复制到新会话"、`remote_images`/`builtin_tools` 进请求）还没动。

@@ -72,23 +72,23 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      22,730,366
-sha256    19b2e031ecf50b994cab0222e20b14e9（前 32）
-commit   9618fdf（D548：core::secrets —— P7.5 第 1 步；Rust 侧，界面没动）
-CI run   48972791987（ci）；verify 48972792240 同 commit 全绿（clippy 1.75 + msrv 都过）
-         前一版 44a273c（D547）：ci 48655631930 / android-check 48655631970
+字节      22,819,950
+sha256    7ec3129e65b4bddd0b7b88fad235d3ab（前 32）
+commit   456e5f0（D549：GitHub/Codeberg 两个工具 + 本机明文网关）
+CI run   48982494429（ci）；android-check 48982494425 同 commit 全绿；
+         verify 48980710326（上一 commit，clippy 1.75 + msrv + JNI 都过）
+         前一版 9618fdf（D548）：ci 48972791987 / verify 48972792240
 schema   v23（+1：messages(conv_id, unit_id) 索引，D539）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
           assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
-          `cmp` 与下载件一致（22,730,366 / 19b2e031）
+          `cmp` 与下载件一致（22,819,950 / 7ec3129e）
 快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525），
-          这一版 **4671** 条、fetched_at 2026-12-12T12:12:59Z（就是这次构建那一刻）；
-          比上一版多 23 条——上游模型数据在这两天里更新过，属正常
+          这一版 **4671** 条、fetched_at 2026-12-12T13:37:32Z（就是这次构建那一刻）
 词表      assets/tokenizers/builtin-1017.json 在包里，解压后 **6,367,257 字节**
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里
-JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **104**（D548 没加符号），
-          用 `scripts/check_jni_symbols.sh <so>` 对过，Kotlin 那 104 个声明全在
+JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **107**（+3：forgeGatewayStart/
+          Stop/Audit），用 `scripts/check_jni_symbols.sh <so>` 对过，107 个声明全在
 权限      D545 那一版用 `aapt2 dump permissions` 验过；**D546–D548 都没动 manifest**，所以照旧：
           INTERNET / ACCESS_NETWORK_STATE / RECORD_AUDIO / POST_NOTIFICATIONS /
           FOREGROUND_SERVICE(+DATA_SYNC) / RECEIVE_BOOT_COMPLETED（D545 加的）/
@@ -97,6 +97,7 @@ JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **104**（D548 
           两个 receiver 用 `aapt2 dump xmltree` 核过：ScheduleReceiver exported=false、
           ScheduleBootReceiver exported=true（只收 BOOT_COMPLETED）
 
+上一份（D548）  22,730,366 / 19b2e031ecf50b994cab0222e20b14e9 / run 48972791987
 上一份（D547）  22,728,266 / 28e02f0a5aa32105f8d2815a23e67bba / run 48655631930
 上一份（D546）  22,708,062 / 41f330a8c75dd67c743b6ed482e1cb9f / run 48641945407
 上一份（D545）  22,702,766 / bbe98c6dc02b80d357aa6674caadb83c / run 48626493274
