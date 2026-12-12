@@ -312,6 +312,7 @@ pub fn adopt(spec: Adopt<'_>) -> Result<Adopted, String> {
         mime,
         bytes,
         index,
+        batch,
         limits,
         room,
         media,
@@ -348,7 +349,15 @@ pub fn adopt(spec: Adopt<'_>) -> Result<Adopted, String> {
         "image/gif" => "gif",
         _ => "png",
     };
-    let file = format!("mcp-{index}.{ext}");
+    // 文件名 = `mcp-<批次>-<序号>.<ext>`。
+    //
+    // **必须带批次**：只写序号的话，同一会话第二次调用 MCP 工具会生成
+    // 又一个 `mcp-1.png`，把上一轮那张覆盖掉——而清单里两条都指着同一个文件名，
+    // 于是"第 1 张"与"第 4 张"在请求里变成了同一张图。这个错在回执里看不出来。
+    //
+    // 批次取**毫秒时间戳的低 8 位十六进制**：同一毫秒内不会连调两次 MCP 工具
+    // （每次都要一次网络往返），而 8 位够短，文件名不至于难读。
+    let file = format!("mcp-{batch:08x}-{index}.{ext}");
     std::fs::write(dir.join(&file), bytes).map_err(|error| format!("写不进盘：{error}"))?;
 
     let id = file.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&file);
@@ -389,6 +398,9 @@ pub struct Adopt<'a> {
     pub bytes: &'a [u8],
     /// 这一批里的第几张（1 起）。只用来拼文件名。
     pub index: usize,
+    /// 这一批的批次号。**同一个会话里每次调用都要换一个**，否则会覆盖上一轮的图。
+    /// 调用方（MCP 适配器）取当时的时间戳。
+    pub batch: u32,
     pub limits: images::MediaLimits,
     /// 临时多留的额度（D272）。
     pub room: usize,
@@ -498,20 +510,21 @@ mod adopt_tests {
             mime: "image/png",
             bytes: PNG,
             index: 1,
+            batch: 0x0000_0001,
             limits: crate::images::MediaLimits::default(),
             room: 0,
             media: Some(&media(true)),
         })
         .expect("该成");
-        assert_eq!(adopted.file, "mcp-1.png");
+        assert_eq!(adopted.file, "mcp-00000001-1.png");
         assert_eq!(adopted.at, 1);
         // 落盘：清单里只有文件名，发请求时按名字去目录里读字节。
-        let on_disk = std::fs::read(dir.path().join("mcp-1.png")).expect("盘上该有");
+        let on_disk = std::fs::read(dir.path().join("mcp-00000001-1.png")).expect("盘上该有");
         assert_eq!(on_disk, PNG);
         // 清单里也有。
         let listed = crate::images::list(session);
         assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].file, "mcp-1.png");
+        assert_eq!(listed[0].file, "mcp-00000001-1.png");
         assert_eq!(listed[0].mime, "image/png");
         crate::images::clear(session);
     }
@@ -526,6 +539,7 @@ mod adopt_tests {
             mime: "image/png",
             bytes: PNG,
             index: 1,
+            batch: 0x0000_0001,
             limits: crate::images::MediaLimits::default(),
             room: 0,
             media: Some(&media(false)),
@@ -546,6 +560,7 @@ mod adopt_tests {
             mime: "image/png",
             bytes: &big,
             index: 1,
+            batch: 0x0000_0001,
             limits: crate::images::MediaLimits::default(),
             room: 0,
             media: Some(&media(true)),
@@ -564,6 +579,7 @@ mod adopt_tests {
             mime: "audio/wav",
             bytes: PNG,
             index: 1,
+            batch: 0x0000_0001,
             limits: crate::images::MediaLimits::default(),
             room: 0,
             media: Some(&media(true)),
@@ -583,12 +599,13 @@ mod adopt_tests {
             mime: "image/png",
             bytes: PNG,
             index: 2,
+            batch: 0x0000_0001,
             limits: crate::images::MediaLimits::default(),
             room: 0,
             media: Some(&media(true)),
         })
         .expect("该成");
-        assert_eq!(adopted.file, "mcp-2.png");
+        assert_eq!(adopted.file, "mcp-00000001-2.png");
         assert!(!adopted.file.contains("winmcp"), "{}", adopted.file);
         crate::images::clear("adopt-name");
     }
@@ -603,6 +620,7 @@ mod adopt_tests {
             mime: "image/png",
             bytes: PNG,
             index: 1,
+            batch: 0x0000_0001,
             limits: crate::images::MediaLimits::default(),
             room: 0,
             media: Some(&media(true)),
@@ -612,5 +630,101 @@ mod adopt_tests {
         assert!(note.contains("已加入上下文"), "{note}");
         assert!(note.contains("下一次请求"), "{note}");
         crate::images::clear("adopt-note");
+    }
+}
+
+#[cfg(test)]
+mod multi_batch_tests {
+    use super::*;
+    use crate::provider::ProviderCapabilities;
+
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    fn media() -> ProviderCapabilities {
+        ProviderCapabilities {
+            images: true,
+            ..ProviderCapabilities::openai_like()
+        }
+    }
+
+    /// 一次调用里给几张图：**每张都要独立落盘、独立登记**（D551）。
+    ///
+    /// WinMCP 的 `screenshot` 就是一次返回两张（主图 + 光标放大图）。
+    #[test]
+    fn several_images_from_one_call_all_land() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let session = "multi-one-call";
+        crate::images::clear(session);
+        let caps = media();
+        for index in 1..=3 {
+            let adopted = adopt(Adopt {
+                session,
+                dir: dir.path(),
+                mime: "image/png",
+                bytes: PNG,
+                index,
+                batch: 0xAAAA_AAAA,
+                limits: crate::images::MediaLimits::default(),
+                room: 0,
+                media: Some(&caps),
+            })
+            .expect("该成");
+            assert_eq!(adopted.file, format!("mcp-aaaaaaaa-{index}.png"));
+        }
+        let listed = crate::images::list(session);
+        assert_eq!(listed.len(), 3, "三张都要在清单里");
+        // 三份不同的文件，不是同一个名字。
+        let mut names: Vec<&str> = listed.iter().map(|row| row.file.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 3, "文件名不能重复：{names:?}");
+        crate::images::clear(session);
+    }
+
+    /// **两次调用不能互相覆盖**：第二轮的 `mcp-…-1` 不能盖掉第一轮那张。
+    ///
+    /// 只按序号命名的话会盖——而清单里两条都指着同一个文件名，
+    /// 于是"第 1 张"和"第 4 张"在请求里变成同一张图。这个错回执里看不出来。
+    #[test]
+    fn a_second_call_does_not_overwrite_the_first() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let session = "multi-two-calls";
+        crate::images::clear(session);
+        let caps = media();
+        let first = adopt(Adopt {
+            session,
+            dir: dir.path(),
+            mime: "image/png",
+            bytes: PNG,
+            index: 1,
+            batch: 0x0000_0001,
+            limits: crate::images::MediaLimits::default(),
+            room: 0,
+            media: Some(&caps),
+        })
+        .expect("该成");
+        let second = adopt(Adopt {
+            session,
+            dir: dir.path(),
+            mime: "image/png",
+            bytes: PNG,
+            index: 1,
+            batch: 0x0000_0002,
+            limits: crate::images::MediaLimits::default(),
+            room: 0,
+            media: Some(&caps),
+        })
+        .expect("该成");
+        assert_ne!(first.file, second.file, "两次调用要落到不同文件");
+        assert!(dir.path().join(&first.file).is_file(), "第一张还在");
+        assert!(dir.path().join(&second.file).is_file(), "第二张也在");
+        assert_eq!(crate::images::list(session).len(), 2);
+        crate::images::clear(session);
     }
 }

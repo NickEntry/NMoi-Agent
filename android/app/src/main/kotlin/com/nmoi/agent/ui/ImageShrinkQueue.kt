@@ -32,7 +32,12 @@ import java.io.File
  */
 internal object ImageShrinkQueue {
 
-    /** core 给 MCP 图用的文件名前缀，与 `view_media::adopt` 里那个拼法一字不差。 */
+    /**
+     * core 给 MCP 图用的文件名前缀，与 `view_media::adopt` 里那个拼法一字不差。
+     *
+     * 完整形状是 `mcp-<批次:8位hex>-<序号>.<ext>`——**带批次**是因为同一会话
+     * 第二次调用不能覆盖上一轮那张（D551）。前缀本身没变，所以这里不用跟着改。
+     */
     const val PREFIX = "mcp-"
 
     /** 已经处理过的文件（按会话）。同一个文件不压第二遍。 */

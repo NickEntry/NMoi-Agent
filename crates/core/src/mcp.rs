@@ -975,6 +975,12 @@ impl crate::tools::Tool for McpToolAdapter {
         };
         let limits = ctx.media_limits;
         let room = crate::images::room_of(ctx.image_temp_limit);
+        // 这一批的批次号：**同一会话里每次调用都要换**，否则第二次调用会生成
+        // 又一个 `mcp-…-1.png`，把上一轮那张覆盖掉（清单里两条指同一个文件）。
+        let batch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|span| span.subsec_millis() ^ ((span.as_secs() as u32) << 8))
+            .unwrap_or(0);
         let mut lines: Vec<String> = Vec::new();
         for (index, image) in images.iter().enumerate() {
             // **落盘之前**过一遍尺寸处理（D550）：平台侧按用户的设置压。
@@ -994,6 +1000,7 @@ impl crate::tools::Tool for McpToolAdapter {
                 mime: &mime,
                 bytes: &bytes,
                 index: index + 1,
+                batch,
                 limits,
                 room,
                 media: ctx.media,
@@ -1628,15 +1635,18 @@ mod adapter_image_tests {
         // 回执里既要有工具自己那段文字，也要说清图的下场。
         assert!(text.contains("1920x1080"), "{text}");
         assert!(text.contains("已加入上下文"), "{text}");
-        // 盘上真的有那一份。
-        assert_eq!(
-            std::fs::read(dir.path().join("mcp-1.png")).expect("盘上该有"),
-            PNG
-        );
-        // 清单里也有。
+        // 清单里有一份，而且**盘上真的有那个文件**。
+        //
+        // 文件名带批次（`mcp-<批次>-<序号>`，D551），所以这里从清单里取名字，
+        // 不硬编码——硬编码的话每换一次命名规则这条测试就红一次，而它想验的
+        // 是"清单里的每一项都读得到字节"。
         let listed = crate::images::list("mcp-image-session");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].mime, "image/png");
+        assert_eq!(
+            std::fs::read(dir.path().join(&listed[0].file)).expect("盘上该有"),
+            PNG
+        );
         crate::images::clear("mcp-image-session");
     }
 
