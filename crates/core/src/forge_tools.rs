@@ -38,7 +38,7 @@ use std::fmt::Write as _;
 
 use serde_json::{json, Value};
 
-use crate::forge::{AuditRow, Forge, ForgeCredential};
+use crate::forge::{AuditRow, Forge};
 use crate::policy::Capability;
 use crate::tools::{Lane, Tool, ToolContext, ToolOutcome};
 use crate::transport::{HttpRequest, Method};
@@ -628,6 +628,9 @@ impl ForgeTool {
         })
     }
 
+    /// 动态描述（带那一句"优先用它"）。`Tool::description` 返回静态兜底，
+    /// 而 `spec()` 走的是这一份——所以它只在测试与 `preferred_hint` 里被读到。
+    #[allow(dead_code)]
     fn description(&self) -> String {
         let forge = self.0;
         let mut out = String::new();
@@ -755,19 +758,20 @@ pub fn audit_row(at: i64, forge: Forge, action: Action, allowed: bool, reason: &
     }
 }
 
-/// 让 `ForgeCredential` 在测试里能直接建。
-#[cfg(test)]
-fn credential(forge: Forge, token: &str, allow_write: bool) -> ForgeCredential {
-    ForgeCredential::new(
-        forge,
-        crate::secrets::SecretHandle::new("forge", token),
-        allow_write,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 只在测试里用：正式代码只通过 `ToolContext` 拿凭据，不自己建。
+    use crate::forge::ForgeCredential;
+
+    /// 让 `ForgeCredential` 在测试里能直接建。
+    fn credential(forge: Forge, token: &str, allow_write: bool) -> ForgeCredential {
+        ForgeCredential::new(
+            forge,
+            crate::secrets::SecretHandle::new("forge", token),
+            allow_write,
+        )
+    }
 
     fn args(value: Value) -> Value {
         value

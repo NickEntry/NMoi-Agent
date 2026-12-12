@@ -94,7 +94,7 @@ impl Forge {
         let host = host.split(':').next().unwrap_or(&host);
         Self::ALL
             .into_iter()
-            .find(|forge| forge.hosts().iter().any(|known| *known == host))
+            .find(|forge| forge.hosts().contains(&host))
     }
 
     /// API 根。两家形状不同，工具拼 URL 时按它走。
@@ -140,10 +140,9 @@ impl fmt::Display for Forge {
 fn base64_of(text: &str) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let bytes = text.as_bytes();
-    // `div_ceil` 在 1.73 才稳定，而 MSRV 是 1.75——它其实能用，但 `usize::div_ceil`
-    // 是 1.73 才加的、clippy 1.75 那一档对它有 `manual_div_ceil` 的提示。
-    // 手算一行，省掉一次"CI 上 clippy 比本机新"的来回。
-    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    // `div_ceil` 在 1.73 就稳定了，MSRV 1.75 用得上；手写反而会被 clippy 的
+    // `manual_div_ceil` 拦下（那一档在 CI 上是阻塞的）。
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = u32::from(chunk[0]);
         let b1 = chunk.get(1).copied().map(u32::from).unwrap_or(0);

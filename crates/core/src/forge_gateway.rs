@@ -529,10 +529,8 @@ mod tests {
         let gateway = gateway(Arc::clone(&recorder), false);
         let (status, _) = hit(
             gateway.port(),
-            &format!(
-                "GET /abc123/github.com/o/r.git/info/refs?service=git-upload-pack HTTP/1.1\r\n\
-                 Host: 127.0.0.1\r\n\r\n"
-            ),
+            "GET /abc123/github.com/o/r.git/info/refs?service=git-upload-pack HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\n\r\n",
         );
         assert_eq!(status, 200);
         assert_eq!(recorder.calls.load(Ordering::SeqCst), 1);
@@ -558,11 +556,9 @@ mod tests {
         let gateway = gateway(Arc::clone(&recorder), false);
         let _ = hit(
             gateway.port(),
-            &format!(
-                "POST /abc123/github.com/o/r.git/git-upload-pack HTTP/1.1\r\n\
-                 Host: 127.0.0.1\r\nAuthorization: Basic ZXZpbDpldmls\r\n\
-                 Content-Length: 0\r\n\r\n"
-            ),
+            "POST /abc123/github.com/o/r.git/git-upload-pack HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\nAuthorization: Basic ZXZpbDpldmls\r\n\
+             Content-Length: 0\r\n\r\n",
         );
         let seen = recorder.last.lock().unwrap().clone().expect("发过一次");
         let auths: Vec<&str> = seen
