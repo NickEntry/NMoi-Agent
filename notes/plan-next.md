@@ -993,3 +993,33 @@ APK **22,728,266** / `28e02f0a`。**未实测**：V264 八条。
 1. `/tmp` 与 `/chat` 清理——这一轮又攒了 kotlinc、23 个 jar 与 `/tmp/shape`，现在约 600 MB；
 2. `SelectionTopBar` 加"移动 / 置顶"（抽屉里已有批量，消息这一层只有删除）；
 3. `remote_images` 与 `builtin_tools` 两个模型字段还没进请求（只做一半会变假开关）。
+
+---
+
+## 2.45 P7.5 第 1 步：`core::secrets`（D548，2026-12-12）
+
+用户问「之前计划做的那个 GitHub 密钥保护那个怎么说？是做好了但是设置没接还是还没做？」
+——**还没做**。`PLAN.md` §3.5.1 九行全"未开始"，`crates/core/` 里没有 `secrets.rs` 也没有
+`broker.rs`，全仓搜 `git-credential` / `gitconfig` 一处都没有。只有 `Vault.kt` 那一半
+（Android Keystore 加密 API Key）是真的，那是 L1，不是 P7.5 的全部。
+
+用户定：「按你的建议做，只不过要记得后面要把计划未做完的都逐步做完。」
+所以先做第 1 步，并把剩下的收成索引 `notes/todo.md`。
+
+**这一层只做一件事**：让明文只在一个地方存在，而且那个地方不会被顺手打印出来。
+三条判据：`Debug`/`Display` 不出明文（四条路径各一个测试，包括"装进结构体再打印"与
+`Result::Err` 的 panic 消息）、drop 时 `zeroize`、`expose()` 是唯一取明文的入口。
+
+几个决定：不实现 `Clone`（要复制就再走一次 `Vault::get`，那一次会被审计）；
+`expose()` 这个名字故意取得难听；`valid_name` 挡路径穿越（名字会被拼进文件名，
+而名字来自用户手改的导出文件）。
+
+**`zeroize` 早在 workspace 里**（`=1.8.1`，因为 1.9 是 edition2024），但此前没有任何
+crate 用它——它当初就是为这一步铺的。
+
+验证：本机 `cargo test -p nmoi-core --lib secrets` **19 条全过**（红了一次：断言把长度
+写成 25、实际 24，**测试写错代码没错**）；`verify` 48972792240（clippy 1.75 + msrv 都过）/
+`ci` 48972791987 双绿；APK **22,730,366** / `19b2e031`。
+
+**下一步**：第 3 步 `core::broker`（UDS + 长度前缀 JSON + 白名单与审计）。
+第 2 步（把 `Vault.kt` 包成能喂给 broker 的形状）等 broker 形状定了再动——那条要加 JNI 符号。
