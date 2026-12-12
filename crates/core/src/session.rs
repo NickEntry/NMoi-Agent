@@ -513,6 +513,11 @@ pub struct SessionConfig<'a> {
     /// 这一轮的语音现状（0.17c）：选中的 TTS / ASR 与唱歌能不能用。
     /// `None` = 没配、或者语音总开关关着——`Voice-Caps` 那时不声明。
     pub voice: Option<&'a crate::voicecaps::VoiceCaps>,
+    /// 代码托管平台的凭据（D549）。空切片 = 没配任何一家。
+    ///
+    /// 借引用：令牌是 [`crate::secrets::SecretHandle`]，不能复制（那一层没实现 `Clone`）。
+    /// 谁解的谁留着，这一轮用完就 drop（清零）。
+    pub forge_credentials: &'a [crate::forge::ForgeCredential],
     /// 发请求的传输层（0.17d）：`Speak` 靠它。`None` = 这个入口没有网络。
     pub transport: Option<&'a dyn crate::transport::Transport>,
     /// 面板上被关掉的工具（0.17e）：这一轮不声明它们。
@@ -583,6 +588,7 @@ impl Default for SessionConfig<'_> {
             lorebook: None,
             summary: None,
             voice: None,
+            forge_credentials: &[],
             transport: None,
             tools_off: &[],
             skills_root: None,
@@ -1646,6 +1652,7 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
         .with_session_chat(session_chat.as_deref())
         .with_sessions(session_index.as_ref())
         .with_voice(config.voice)
+        .with_forge(config.forge_credentials)
         .with_transport(config.transport)
         .with_audio(session_audio.as_deref())
         .with_tools_off(config.tools_off)
@@ -1967,6 +1974,7 @@ pub fn regenerate_turn<T: Transport, S: HistoryStore>(
         .with_session_chat(session_chat.as_deref())
         .with_sessions(session_index.as_ref())
         .with_voice(config.voice)
+        .with_forge(config.forge_credentials)
         .with_transport(config.transport)
         .with_audio(session_audio.as_deref())
         .with_tools_off(config.tools_off)

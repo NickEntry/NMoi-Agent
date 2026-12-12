@@ -503,6 +503,18 @@ internal object NmoiFfi {
     suspend fun toolSpecs(): Result<JSONObject> = call("tool_specs") { NativeBridge.toolSpecsJson() }
 
     /** 一条会话的待办清单（D541）。只读；`read` 这条路不推进 revision。 */
+    /** 起代码托管网关（D549）。返回 `{port, prefix, gitconfig, hosts}`。 */
+    suspend fun forgeGatewayStart(spec: String): Result<JSONObject> =
+        call("forge_gateway_start") { NativeBridge.forgeGatewayStartJson(spec) }
+
+    /** 停网关（D549）。幂等。 */
+    suspend fun forgeGatewayStop(): Result<JSONObject> =
+        call("forge_gateway_stop") { NativeBridge.forgeGatewayStopJson() }
+
+    /** 读审计（D549）。**不含令牌**。 */
+    suspend fun forgeAudit(): Result<JSONObject> =
+        call("forge_audit") { NativeBridge.forgeAuditJson() }
+
     suspend fun todo(handle: Long, session: String): Result<JSONObject> =
         call("todo") { NativeBridge.storageTodoJson(handle, session) }
 

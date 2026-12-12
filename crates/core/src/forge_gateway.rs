@@ -1,0 +1,666 @@
+//! 代码托管平台的本地网关（D549）。
+//!
+//! # 它在整条链里的位置
+//!
+//! ```text
+//! 容器里的 git ──明文 HTTP──▶ 127.0.0.1:<port> ──▶ 本模块
+//!                                                    │ ① 按 `forge::route` 判能不能放
+//!                                                    │ ② 丢掉请求里自带的 Authorization
+//!                                                    │ ③ 补上我们自己的那一份
+//!                                                    ▼
+//!                                              Transport（真 TLS）──▶ github.com / codeberg.org
+//! ```
+//!
+//! # 为什么明文可以接受
+//!
+//! 这一段只在 `127.0.0.1` 上，不出设备。而"不出设备"这件事在这里是**真的**：
+//! 监听地址写死 `127.0.0.1`（不是 `0.0.0.0`），所以别的设备连不上。
+//! 同设备的其它应用理论上能连——但 `secrets.md` §1 已经写明 loopback 是全设备共享的
+//! （CERT DRD23-J）。这一条的处置是：**端口随机**（`bind("127.0.0.1:0")`），
+//! 而且**只认带对令牌的路由**——见下面「反滥用」。
+//!
+//! # 反滥用：一个随机路径前缀
+//!
+//! 端口是随机的，但端口号会在容器里出现（`gitconfig` 的 `insteadOf` 里写着），
+//! 而容器里的代码读得到自己的 `gitconfig`。所以"随机端口"挡不住容器自己。
+//!
+//! 真正的边界是：**容器本来就被允许用这个网关**（它就是要让 git 能 clone）。
+//! 要挡的是"别的应用蹭进来"——它们不知道端口，也不知道下面这个前缀。
+//! 前缀每次启动重新生成，只写进容器里的 `gitconfig`，不写日志。
+//!
+//! # 这个模块不管什么
+//!
+//! 判据在 [`crate::forge`]，凭据在调用方手里。这里只做搬运：
+//! 收 HTTP、问一句、转发、把回包原样送回去。
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::forge::{self, AuditRow, ForgeCredential, Refusal};
+use crate::transport::{HttpRequest, Method, Transport};
+
+/// 一次请求最多收多少字节。git 的 `git-upload-pack` 请求体可以很大（浅克隆的 want 列表），
+/// 但 8 MB 已经远超任何正常的 push/fetch。
+const MAX_BODY: usize = 8 * 1024 * 1024;
+/// 读超时：容器里的 git 卡住时不该把这条线程永远占着。
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// 网关的运行态。
+pub struct ForgeGateway {
+    /// 监听端口。`0` = 还没起。
+    port: u16,
+    /// 路径前缀（反滥用）。只写进容器里的 gitconfig。
+    prefix: String,
+    /// 停没停。`stop()` 之后 accept 循环退出。
+    stopped: Arc<AtomicBool>,
+    /// 审计。有上限，界面上读它画那一页。
+    audit: Arc<Mutex<Vec<AuditRow>>>,
+}
+
+impl ForgeGateway {
+    /// 起一个网关。`transport` 是 App 的传输层（真 TLS），`credentials` 是这一轮的凭据。
+    ///
+    /// 返回之后端口就已经在监听了——调用方拿到 `port` 就能去写容器里的 `gitconfig`。
+    pub fn start(
+        transport: Arc<dyn Transport>,
+        credentials: Vec<ForgeCredential>,
+        prefix: String,
+    ) -> std::io::Result<Self> {
+        // **写死 127.0.0.1**：`0.0.0.0` 会让同一个 Wi-Fi 下的设备也连得上。
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let audit = Arc::new(Mutex::new(Vec::new()));
+
+        let shared = Arc::new(Shared {
+            transport,
+            credentials,
+            prefix: prefix.clone(),
+            audit: Arc::clone(&audit),
+        });
+        let flag = Arc::clone(&stopped);
+        std::thread::Builder::new()
+            .name("forge-gateway".into())
+            .spawn(move || {
+                for incoming in listener.incoming() {
+                    if flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let Ok(stream) = incoming else { continue };
+                    let shared = Arc::clone(&shared);
+                    // 每条连接一条线程：git 会并发开好几条（fetch 的多个 pack）。
+                    // 串行处理会让一个慢 fetch 把整次 clone 拖死。
+                    std::thread::spawn(move || {
+                        let _ = serve(stream, &shared);
+                    });
+                }
+            })?;
+
+        Ok(Self {
+            port,
+            prefix,
+            stopped,
+            audit,
+        })
+    }
+
+    /// 端口。写进容器里的 `gitconfig` 用它。
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// 路径前缀（不含斜杠）。见模块头「反滥用」。
+    pub fn prefix(&self) -> &str {
+        &self.prefix
+    }
+
+    /// 停掉。accept 循环下一次醒来就退出；已经在处理的连接跑完。
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        // 连一下自己：accept 是阻塞的，不戳一下要等到下一个连接才醒。
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+    }
+
+    /// 到现在为止的审计。界面上那一页读它。
+    pub fn audit(&self) -> Vec<AuditRow> {
+        self.audit
+            .lock()
+            .map(|rows| rows.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// 线程之间共享的那一份。
+struct Shared {
+    transport: Arc<dyn Transport>,
+    credentials: Vec<ForgeCredential>,
+    prefix: String,
+    audit: Arc<Mutex<Vec<AuditRow>>>,
+}
+
+impl Shared {
+    fn credential(&self, forge: forge::Forge) -> Option<&ForgeCredential> {
+        self.credentials.iter().find(|row| row.forge == forge)
+    }
+
+    fn push_audit(&self, row: AuditRow) {
+        if let Ok(mut rows) = self.audit.lock() {
+            rows.push(row);
+            // 上限：一次会话里几百条就够回答"它干了什么"。
+            // 不封顶的话，一个死循环 clone 会把内存吃光。
+            const KEEP: usize = 512;
+            if rows.len() > KEEP {
+                let drop = rows.len() - KEEP;
+                rows.drain(0..drop);
+            }
+        }
+    }
+}
+
+/// 处理一条连接：读请求、判、转发、写回包。
+fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(READ_TIMEOUT))?;
+    stream.set_write_timeout(Some(READ_TIMEOUT))?;
+
+    let Some(head) = read_head(&mut stream)? else {
+        return Ok(());
+    };
+    let Some(request) = parse_head(&head) else {
+        return write_text(&mut stream, 400, "Bad Request", "请求头读不出来");
+    };
+
+    // ① 前缀：不在里面的一律 404。这一步挡的是"别的应用蹭端口"。
+    let Some(rest) = request.target.strip_prefix(&format!("/{}", shared.prefix)) else {
+        return write_text(&mut stream, 404, "Not Found", "not found");
+    };
+
+    // ② 判据。
+    let allow_write =
+        forge::Forge::from_host(rest.trim_start_matches('/').split('/').next().unwrap_or(""))
+            .and_then(|forge| shared.credential(forge))
+            .map(|cred| cred.allow_write)
+            .unwrap_or(false);
+
+    let routed = match forge::route(&request.method, rest, allow_write) {
+        Ok(routed) => routed,
+        Err(refusal) => {
+            let host = rest.trim_start_matches('/').split('/').next().unwrap_or("");
+            shared.push_audit(AuditRow::denied(now_ms(), host, &refusal));
+            return write_text(&mut stream, 403, "Forbidden", &refusal.to_string());
+        }
+    };
+
+    // ③ 凭据。没配就明确说，别转发一个必然 401 的请求。
+    let Some(credential) = shared.credential(routed.forge) else {
+        let refusal = Refusal::NoCredential(routed.forge);
+        shared.push_audit(AuditRow::denied(now_ms(), &routed.host, &refusal));
+        return write_text(&mut stream, 403, "Forbidden", &refusal.to_string());
+    };
+    let Some(auth) = credential.header() else {
+        let refusal = Refusal::NoCredential(routed.forge);
+        shared.push_audit(AuditRow::denied(now_ms(), &routed.host, &refusal));
+        return write_text(&mut stream, 403, "Forbidden", &refusal.to_string());
+    };
+
+    // ④ 读请求体（`git-upload-pack` / `git-receive-pack` 是 POST）。
+    let body = if request.method.eq_ignore_ascii_case("POST") {
+        match read_body(&mut stream, request.length) {
+            Ok(body) => body,
+            Err(message) => return write_text(&mut stream, 413, "Payload Too Large", &message),
+        }
+    } else {
+        Vec::new()
+    };
+
+    // ⑤ 转发。**只带这几个头**：容器带来的头一律不信（尤其 Authorization）。
+    //
+    // 为什么不透传 `User-Agent` / `Accept-Language`：它们是容器的，不是用户的；
+    // 透传等于把容器里的指纹带上去。git 需要的三个头（Content-Type /
+    // Accept / Git-Protocol）由下面按需补。
+    let mut headers: Vec<(String, String)> = vec![
+        ("Authorization".to_string(), auth),
+        (
+            "User-Agent".to_string(),
+            format!("{}/{}", crate::PRODUCT_NAME, crate::VERSION),
+        ),
+    ];
+    for (name, value) in &request.headers {
+        let lower = name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "content-type" | "accept" | "git-protocol" | "content-encoding"
+        ) {
+            headers.push((name.clone(), value.clone()));
+        }
+    }
+    let mut outbound = HttpRequest::new(
+        if request.method.eq_ignore_ascii_case("GET") {
+            Method::Get
+        } else {
+            Method::Post
+        },
+        routed.url.clone(),
+    );
+    outbound.headers = headers;
+    outbound.body = body;
+    // git 的 push 可能慢，给足时间；但不设成无限——卡住要能断。
+    outbound.read_timeout_ms = Some(120_000);
+
+    match shared.transport.execute(outbound) {
+        Ok(mut response) => {
+            shared.push_audit(AuditRow::allowed(now_ms(), &routed));
+            // 回包体是**流**（`Box<dyn ResponseBody>`，`BufRead`）。git 要的是完整的一坨，
+            // 而我们还得先知道长度才能写 `Content-Length`，所以在这里读完。
+            //
+            // 上限与请求体同一个理由：一个被投毒的仓库能返回任意大的 pack。
+            let mut body = Vec::new();
+            if let Err(message) = read_all(&mut response.body, &mut body) {
+                return write_text(&mut stream, 502, "Bad Gateway", &message);
+            }
+            write_response(&mut stream, response.status, &response.headers, &body)
+        }
+        Err(failure) => {
+            // 上游失败也要记一条：那说明"它试过"，而不是"它没试"。
+            shared.push_audit(AuditRow {
+                at: now_ms(),
+                forge: Some(routed.forge),
+                host: routed.host.clone(),
+                action: routed
+                    .git
+                    .map(|op| op.as_str().to_string())
+                    .unwrap_or_else(|| "other".to_string()),
+                allowed: false,
+                reason: format!("上游失败：{failure}"),
+            });
+            write_text(
+                &mut stream,
+                502,
+                "Bad Gateway",
+                &format!("上游失败：{failure}"),
+            )
+        }
+    }
+}
+
+/// 读到 `\r\n\r\n` 为止的请求头。
+fn read_head(stream: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>> {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        match stream.read(&mut byte) {
+            Ok(0) => return Ok(if head.is_empty() { None } else { Some(head) }),
+            Ok(_) => {
+                head.push(byte[0]);
+                if head.ends_with(b"\r\n\r\n") {
+                    return Ok(Some(head));
+                }
+                // 请求头不该超过 64 KB。超了就是有人在灌。
+                if head.len() > 64 * 1024 {
+                    return Ok(None);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// 解析出来的请求行与头。
+struct ParsedHead {
+    method: String,
+    target: String,
+    headers: Vec<(String, String)>,
+    /// `Content-Length`，没有就是 0。
+    length: usize,
+}
+
+fn parse_head(raw: &[u8]) -> Option<ParsedHead> {
+    let text = String::from_utf8_lossy(raw);
+    let mut lines = text.split("\r\n");
+    let mut first = lines.next()?.split_whitespace();
+    let method = first.next()?.to_string();
+    let target = first.next()?.to_string();
+    let mut headers = Vec::new();
+    let mut length = 0usize;
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        let (name, value) = line.split_once(':')?;
+        let name = name.trim().to_string();
+        let value = value.trim().to_string();
+        if name.eq_ignore_ascii_case("content-length") {
+            length = value.parse().ok()?;
+        }
+        headers.push((name, value));
+    }
+    Some(ParsedHead {
+        method,
+        target,
+        headers,
+        length,
+    })
+}
+
+/// 把一个回包体读到内存里。上限同 [`MAX_BODY`]。
+fn read_all(
+    source: &mut Box<dyn crate::transport::ResponseBody>,
+    out: &mut Vec<u8>,
+) -> Result<(), String> {
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        let read = source
+            .read(&mut chunk)
+            .map_err(|error| format!("读回包失败：{error}"))?;
+        if read == 0 {
+            return Ok(());
+        }
+        if out.len() + read > MAX_BODY {
+            return Err(format!("回包太大（超过 {MAX_BODY} 字节）"));
+        }
+        out.extend_from_slice(&chunk[..read]);
+    }
+}
+
+fn read_body(stream: &mut TcpStream, length: usize) -> Result<Vec<u8>, String> {
+    if length > MAX_BODY {
+        return Err(format!("请求体太大（{length} 字节，上限 {MAX_BODY}）"));
+    }
+    let mut body = vec![0u8; length];
+    stream
+        .read_exact(&mut body)
+        .map_err(|error| format!("请求体读不完：{error}"))?;
+    Ok(body)
+}
+
+fn write_response(
+    stream: &mut TcpStream,
+    status: u16,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> std::io::Result<()> {
+    let reason = match status {
+        200 => "OK",
+        201 => "Created",
+        204 => "No Content",
+        301 | 302 => "Found",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        422 => "Unprocessable Entity",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        _ => "OK",
+    };
+    let mut head = format!("HTTP/1.1 {status} {reason}\r\n");
+    // 回包的头里也可能带 `Transfer-Encoding: chunked`——我们这里发的是定长，
+    // 所以那一条必须去掉，否则客户端会按 chunked 去解一段非 chunked 的字节。
+    for (name, value) in headers {
+        let lower = name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "transfer-encoding" | "connection" | "content-length" | "keep-alive"
+        ) {
+            continue;
+        }
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    // 一条请求一条连接：git 会自己开下一条。keep-alive 会让"什么时候该关"
+    // 变成一件要判断的事，而这里没有那个必要。
+    head.push_str("Connection: close\r\n\r\n");
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+fn write_text(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    text: &str,
+) -> std::io::Result<()> {
+    let body = text.as_bytes();
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|span| span.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::forge::Forge;
+    use crate::secrets::SecretHandle;
+    use crate::transport::{HttpResponse, TransportError};
+    use std::sync::atomic::AtomicUsize;
+
+    /// 一个只记账、不真的发请求的传输层。
+    struct Recorder {
+        calls: AtomicUsize,
+        last: Mutex<Option<HttpRequest>>,
+        fail: bool,
+    }
+
+    impl Recorder {
+        fn new(fail: bool) -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                last: Mutex::new(None),
+                fail,
+            }
+        }
+    }
+
+    impl Transport for Recorder {
+        fn execute(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if let Ok(mut slot) = self.last.lock() {
+                *slot = Some(request);
+            }
+            if self.fail {
+                return Err(TransportError::Connect {
+                    host: "github.com".into(),
+                    message: "测试里的失败".into(),
+                });
+            }
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![(
+                    "Content-Type".into(),
+                    "application/x-git-upload-pack".into(),
+                )],
+                body: Box::new(std::io::Cursor::new(b"ok".to_vec())),
+            })
+        }
+    }
+
+    fn gateway(recorder: Arc<Recorder>, allow_write: bool) -> ForgeGateway {
+        ForgeGateway::start(
+            recorder,
+            vec![ForgeCredential::new(
+                Forge::GitHub,
+                SecretHandle::new("forge", "ghp_test_token"),
+                allow_write,
+            )],
+            "abc123".to_string(),
+        )
+        .expect("网关该起来")
+    }
+
+    /// 直接发一条 HTTP 请求，返回 (状态码, 回包体)。
+    fn hit(port: u16, request: &str) -> (u16, String) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("连得上");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("设超时");
+        stream.write_all(request.as_bytes()).expect("写得进");
+        let mut raw = Vec::new();
+        let _ = stream.read_to_end(&mut raw);
+        let text = String::from_utf8_lossy(&raw).to_string();
+        let status = text
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .unwrap_or(0);
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+        (status, body)
+    }
+
+    #[test]
+    fn a_clone_is_forwarded_with_our_authorization() {
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), false);
+        let (status, _) = hit(
+            gateway.port(),
+            &format!(
+                "GET /abc123/github.com/o/r.git/info/refs?service=git-upload-pack HTTP/1.1\r\n\
+                 Host: 127.0.0.1\r\n\r\n"
+            ),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(recorder.calls.load(Ordering::SeqCst), 1);
+        let seen = recorder.last.lock().unwrap().clone().expect("发过一次");
+        assert_eq!(
+            seen.url,
+            "https://github.com/o/r.git/info/refs?service=git-upload-pack"
+        );
+        let auth = seen
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            .map(|(_, value)| value.clone())
+            .expect("该带上 Authorization");
+        assert!(auth.starts_with("Basic "), "{auth}");
+        gateway.stop();
+    }
+
+    #[test]
+    fn the_callers_own_authorization_is_dropped() {
+        // 容器里自己塞一个 Authorization（假令牌或偷来的）不该被透传。
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), false);
+        let _ = hit(
+            gateway.port(),
+            &format!(
+                "POST /abc123/github.com/o/r.git/git-upload-pack HTTP/1.1\r\n\
+                 Host: 127.0.0.1\r\nAuthorization: Basic ZXZpbDpldmls\r\n\
+                 Content-Length: 0\r\n\r\n"
+            ),
+        );
+        let seen = recorder.last.lock().unwrap().clone().expect("发过一次");
+        let auths: Vec<&str> = seen
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            .map(|(_, value)| value.as_str())
+            .collect();
+        assert_eq!(auths.len(), 1, "只该有我们那一份：{auths:?}");
+        assert!(!auths[0].contains("ZXZpbDpldmls"), "{}", auths[0]);
+        gateway.stop();
+    }
+
+    #[test]
+    fn a_wrong_prefix_is_404() {
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), false);
+        let (status, _) = hit(
+            gateway.port(),
+            "GET /wrong/github.com/o/r.git/info/refs?service=git-upload-pack HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\n\r\n",
+        );
+        assert_eq!(status, 404);
+        assert_eq!(recorder.calls.load(Ordering::SeqCst), 0, "不该转发");
+        gateway.stop();
+    }
+
+    #[test]
+    fn an_unknown_host_is_403_and_audited() {
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), false);
+        let (status, body) = hit(
+            gateway.port(),
+            "GET /abc123/gitlab.com/o/r.git/info/refs?service=git-upload-pack HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\n\r\n",
+        );
+        assert_eq!(status, 403);
+        assert!(body.contains("gitlab.com"), "{body}");
+        assert_eq!(recorder.calls.load(Ordering::SeqCst), 0);
+        let audit = gateway.audit();
+        assert_eq!(audit.len(), 1);
+        assert!(!audit[0].allowed);
+        gateway.stop();
+    }
+
+    #[test]
+    fn a_push_without_write_permission_is_403() {
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), false);
+        let (status, body) = hit(
+            gateway.port(),
+            "POST /abc123/github.com/o/r.git/git-receive-pack HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
+        );
+        assert_eq!(status, 403);
+        assert!(body.contains("推送"), "{body}");
+        gateway.stop();
+    }
+
+    #[test]
+    fn upstream_failure_becomes_502_and_is_audited() {
+        let recorder = Arc::new(Recorder::new(true));
+        let gateway = gateway(Arc::clone(&recorder), false);
+        let (status, body) = hit(
+            gateway.port(),
+            "GET /abc123/github.com/o/r.git/info/refs?service=git-upload-pack HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\n\r\n",
+        );
+        assert_eq!(status, 502);
+        assert!(body.contains("上游失败"), "{body}");
+        let audit = gateway.audit();
+        assert_eq!(audit.len(), 1);
+        assert!(!audit[0].allowed);
+        gateway.stop();
+    }
+
+    #[test]
+    fn the_gateway_listens_on_loopback_only() {
+        // `0.0.0.0` 会让同一个 Wi-Fi 下的设备连得上。这一条钉住"只本机"。
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(recorder, false);
+        let listener = TcpListener::bind(("127.0.0.1", gateway.port()));
+        // 端口已被占用，绑不上才是对的——说明它确实在 127.0.0.1 上听着。
+        assert!(listener.is_err(), "端口不该还能被别人绑上");
+        gateway.stop();
+    }
+
+    #[test]
+    fn audit_never_holds_a_token() {
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), false);
+        let _ = hit(
+            gateway.port(),
+            "GET /abc123/github.com/o/r.git/info/refs?service=git-upload-pack HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\n\r\n",
+        );
+        let text = format!("{:?}", gateway.audit());
+        assert!(!text.contains("ghp_test_token"), "{text}");
+        gateway.stop();
+    }
+}

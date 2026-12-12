@@ -180,6 +180,7 @@ fn axis_of(capability: Capability) -> ToolAxis {
         | Capability::NativeShell
         | Capability::Network
         | Capability::SecretsBroker
+        | Capability::GitForge
         | Capability::CrossSessionRead
         | Capability::Voice => ToolAxis::Local,
     }

@@ -478,6 +478,20 @@ internal object NativeBridge {
     /** 删一条分界线（D324）：压缩只画线不删原文，删线就等于还原。 */
     external fun deleteDividerJson(handle: Long, divider: String): String
 
+    /**
+     * 起代码托管网关（D549）：`{forge:[{forge,token,allow_write}], prefix}`。
+     *
+     * 返回 `{port, prefix, gitconfig, hosts}`。**`gitconfig` 是直接写进容器
+     * `/etc/gitconfig` 的那一段**，不要自己拼——拼错一个字符就是"容器里 git 连不上"。
+     */
+    external fun forgeGatewayStartJson(spec: String): String
+
+    /** 停网关（D549）。幂等。 */
+    external fun forgeGatewayStopJson(): String
+
+    /** 读审计（D549）：`{rows:[{at,host,action,allowed,reason,label}]}`。**不含令牌**。 */
+    external fun forgeAuditJson(): String
+
     /** 注册表里的全部工具名（0.17e）：面板上的逐项开关按它渲染。 */
     external fun toolNamesJson(): String
 

@@ -169,6 +169,14 @@ pub struct ToolContext<'a> {
     pub transport: Option<&'a dyn crate::transport::Transport>,
     /// 这条会话的音频目录（`sessions/<id>/audio`）。`Speak` 的产物落这儿。
     pub session_audio: Option<&'a std::path::Path>,
+    /// 代码托管平台的凭据（D549）。`GitHub` / `Codeberg` 两个工具用它。
+    ///
+    /// `None` = 这一轮没有网络凭据（工具会如实说"还没配"）。
+    /// 令牌是 [`crate::secrets::SecretHandle`]，打印不出来——这一格会被 `{:?}` 到日志里。
+    ///
+    /// 与 [`Self::transport`] 分开：那个是"能不能发请求"，这个是"能不能带凭据"。
+    /// 合成一个的话，`Speak`（不需要凭据）与 `GitHub`（需要）就没法分别判。
+    pub forge_credentials: &'a [crate::forge::ForgeCredential],
     /// 面板上被关掉的工具（0.17e）。关掉 = **不声明**，不是声明了再拒绝。
     /// 空切片 = 一个都没关（默认）。
     pub tools_off: &'a [String],
@@ -218,6 +226,14 @@ impl std::fmt::Debug for ToolContext<'_> {
 }
 
 impl<'a> ToolContext<'a> {
+    /// 这一家平台的凭据。没配就是 `None`（工具据此说"还没配"）。
+    pub fn forge_credential(
+        &self,
+        forge: crate::forge::Forge,
+    ) -> Option<&crate::forge::ForgeCredential> {
+        self.forge_credentials.iter().find(|row| row.forge == forge)
+    }
+
     pub fn new(policy: &'a AssistantPolicy, workspace: Option<&'a Workspace>) -> Self {
         Self {
             policy,
@@ -238,6 +254,7 @@ impl<'a> ToolContext<'a> {
             media: None,
             transport: None,
             session_audio: None,
+            forge_credentials: &[],
             tools_off: &[],
             tool_overrides: &[],
             changes: None,
@@ -334,6 +351,14 @@ impl<'a> ToolContext<'a> {
     /// 这条会话的音频目录（0.17d）。
     pub fn with_audio(mut self, dir: Option<&'a std::path::Path>) -> Self {
         self.session_audio = dir;
+        self
+    }
+
+    /// 代码托管平台的凭据（D549）。`GitHub` / `Codeberg` 靠它。
+    ///
+    /// 传空切片 = 这一轮没有凭据（两个工具会说"还没配"）。
+    pub fn with_forge(mut self, credentials: &'a [crate::forge::ForgeCredential]) -> Self {
+        self.forge_credentials = credentials;
         self
     }
 
@@ -538,6 +563,10 @@ impl ToolRegistry {
         registry.register(Box::new(crate::voicecaps::VoiceCapsTool));
         // 合成一段话（0.17d）：同一道门；只接 OpenAI 形状，别的明确回"还没接"。
         registry.register(Box::new(crate::speak::SpeakTool));
+        // 代码托管平台（D549）：两个工具而不是一个带 `platform` 参数——
+        // 两家的 API 形状差得远，合成一个会让 `schema` 里得为每个动作写两套说明。
+        registry.register(Box::new(crate::forge_tools::GitHubTool));
+        registry.register(Box::new(crate::forge_tools::CodebergTool));
         registry
     }
 
@@ -2842,6 +2871,9 @@ mod tests {
             "Watch",
             "Voice-Caps",
             "Speak",
+            // 代码托管平台（D549）：两个工具，不是一��带 `platform` 参数的。
+            "GitHub",
+            "Codeberg",
         ];
         let mut got = names.clone();
         got.sort_unstable();

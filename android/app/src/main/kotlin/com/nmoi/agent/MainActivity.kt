@@ -59,6 +59,7 @@ import com.nmoi.agent.ui.ModelRolesScreen
 import com.nmoi.agent.ui.ProxyScreen
 import com.nmoi.agent.ui.PromptEditScreen
 import com.nmoi.agent.ui.PromptsScreen
+import com.nmoi.agent.ui.ForgeScreen
 import com.nmoi.agent.ui.ScheduleAlarms
 import com.nmoi.agent.ui.ScheduleScreen
 import com.nmoi.agent.ui.SettingsGroup
@@ -166,6 +167,14 @@ private sealed interface Route {
      * "这个应用会自己动"，而应用设置那一页管的是"怎么生成、怎么显示"。
      */
     data object Schedule : Route
+
+    /**
+     * 代码托管（D549）：GitHub / Codeberg 的令牌与网关。
+     *
+     * 放在「工具与工作区」而不是应用设置：它与定时任务同一类——
+     * "这个应用会替你做什么事"。应用设置那一页管的是"怎么生成、怎么显示"。
+     */
+    data object Forge : Route
 
     /** 一台 MCP 服务器的编辑页（D505）：`id == null` = 新建。 */
     data class McpEdit(val id: String?) : Route
@@ -1017,6 +1026,10 @@ class MainActivity : ComponentActivity() {
                             onBack = { backStack = backStack.dropLast(1) },
                         )
 
+                        Route.Forge -> ForgeScreen(
+                            onBack = { backStack = backStack.dropLast(1) },
+                        )
+
                         Route.Tokenizers -> TokenizerProfilesScreen(
                             onBack = { backStack = backStack.dropLast(1) },
                         )
@@ -1083,6 +1096,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenVoice = { backStack = backStack + Route.Voice },
                                 onOpenMcp = { backStack = backStack + Route.Mcp },
                                 onOpenSchedule = { backStack = backStack + Route.Schedule },
+                                onOpenForge = { backStack = backStack + Route.Forge },
                             )
 
                             // 存储只管"清"（空间都被谁占了）；备份只管"搬"（带走 / 搬回来）。

@@ -354,6 +354,12 @@ struct TurnInput {
     /// 与 `watch_token` 分开：那个是崩溃对账用的令牌（只有托管那一支有），
     /// 这个是**来源标记**——定时任务也要置它，而它没有令牌。
     programmatic_user: bool,
+    /// 代码托管平台的凭据（D549）：`[{forge, token, allow_write}]`。
+    ///
+    /// **令牌明文在这里出现一次**——这是它从 Keystore 解出来之后的唯一落脚点，
+    /// 紧接着就被包进 `SecretHandle`，`TurnInput` 里存的是包好的那一份。
+    /// 空表 = 这一轮没配任何一家。
+    forge_credentials: Vec<nmoi_core::forge::ForgeCredential>,
     /// 每一档的整段 JSON 覆盖（D540）：`{"off":{…},"none":{…},"high":{…}}`。
     ///
     /// 键是档位的 wire 值；值是**并进请求体**的一段 JSON（在常规字段之后叠）。
@@ -698,6 +704,8 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
         thinking_default: parse_thinking_default(&root)?,
         thinking_tiers: parse_thinking_tiers(&root)?,
         watch_token: optional_str(&root, "watch_token")?.unwrap_or_default(),
+        // 代码托管凭据（D549）：解出来之后立刻包进 `SecretHandle`。
+        forge_credentials: parse_forge(&root)?,
         // 来源标记（D546）：没传就是 `false`（普通用户消息）。
         programmatic_user: root
             .get("programmatic_user")
@@ -1299,6 +1307,47 @@ fn parse_str_list(root: &Value, key: &str) -> Result<Vec<String>, crate::json::F
     Ok(out)
 }
 
+/// 代码托管凭据（D549）：`[{"forge":"github","token":"…","allow_write":true}]`。
+///
+/// **认不出的 forge 整条跳过**，不是报错：一家配坏了不该让另一家也不能用。
+/// 但 `token` 为空的那一条也跳过——它进 core 只会让工具回一句"令牌是空的"，
+/// 不如在门口就不给。
+fn parse_forge(root: &Value) -> FfiResult<Vec<nmoi_core::forge::ForgeCredential>> {
+    use nmoi_core::forge::{Forge, ForgeCredential};
+    use nmoi_core::secrets::SecretHandle;
+
+    let Some(rows) = root.get("forge").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for row in rows {
+        let name = row.get("forge").and_then(Value::as_str).unwrap_or("");
+        let forge = match name.to_ascii_lowercase().as_str() {
+            "github" => Forge::GitHub,
+            "codeberg" => Forge::Codeberg,
+            _ => continue,
+        };
+        let token = row
+            .get("token")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if token.is_empty() {
+            continue;
+        }
+        let allow_write = row
+            .get("allow_write")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        out.push(ForgeCredential::new(
+            forge,
+            SecretHandle::new(format!("forge:{}", forge.label()), token),
+            allow_write,
+        ));
+    }
+    Ok(out)
+}
+
 /// 语音现状（0.17c）。只读快照，**不含密钥**：`has_key` 只说有没有。
 fn parse_voice(root: &Value) -> FfiResult<Option<nmoi_core::voicecaps::VoiceCaps>> {
     let Some(value) = field(root, "voice") else {
@@ -1765,6 +1814,7 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
             watch: Some(&watch_stop),
             watch_running,
             programmatic_user: input.programmatic_user,
+            forge_credentials: &input.forge_credentials,
             turn: TurnConfig {
                 max_rounds: input.max_rounds,
                 stream,
@@ -2176,6 +2226,9 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
             // 所以没有"程序替用户说"这回事——即使它是托管触发的重试也一样，
             // 那一条用户消息在更早那一轮就落过了，来源不该被改写。
             programmatic_user: false,
+            // 重试 / 续话这一条也要带凭据：用户可能只是重发一次，而那一轮里
+            // 模型照样可能调 `GitHub`。不带的话会出现"第一次能调、重试不能"。
+            forge_credentials: &input.forge_credentials,
             retry: retry.as_ref(),
             allow_new_version,
             suppress_compression: false,

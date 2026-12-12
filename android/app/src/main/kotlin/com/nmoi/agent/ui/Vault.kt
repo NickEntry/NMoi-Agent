@@ -11,24 +11,47 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * 密钥仓（D156 / `notes/secrets.md` 的 L1；D157 起按供应商分开）。
+ * 密钥仓（D156 / `notes/secrets.md` 的 L1；D157 起按供应商分开；D549 加固）。
  *
  * 只解决一件事：**落盘的是密文**。设备被拿走、备份被翻出来，看到的是
  * `[12 字节 IV][密文]`，主密钥在 AndroidKeyStore 里不可导出。
  *
- * 明确不解决的（secrets.md 里写死了）：同 UID 的代码可以让 App 自己去解密。
- * 所以这里不做"藏密钥"的表演——容器隔离是 L3 的事，不是这个文件的功劳。
+ * # 为什么这一层不能是唯一的防线（D549）
  *
- * 为什么不用 SQLite：库要能导出、能备份、能被 `load_units` 之类的路径碰到。
- * 凭据单独一个文件，删掉它等于吊销，也不会跟着库一起被拷走。
+ * 容器与 App **同 UID**（`secrets.md` §1 的地基）。proot 只绑了
+ * `/workspace` `/chat` `/images` `/tmp` `/archive` `/dev` `/proc` `/sys`——
+ * `vault/` 不在其中。但**这不是硬边界**：同 UID 的进程可以用
+ * `/proc/self/root/data/...` 这类经由 procfs 的路径去够 App 私有目录，
+ * 而 proot 的路径拦截**不保证**盖住这种走法。
+ *
+ * 所以这里的立场是：**假设容器能读到 `vault/` 下那些 `.bin`**。那些文件是密文，
+ * 而主密钥在 Keystore 里、不可导出。真正要防的是"容器里的代码让 App 自己去解密"，
+ * 那件事由 broker（P7.5 第 3 步）管：解密只发生在 App 进程，且只在**授权过的**
+ * 目标 host 上交付。
+ *
+ * 换句话说：这一层的判据不是"容器看不见"，而是"看见了也没用"。
+ *
+ * # 为什么不用 SQLite
+ *
+ * 库要能导出、能备份、能被 `load_units` 之类的路径碰到。凭据单独一个文件，
+ * 删掉它等于吊销，也不会跟着库一起被拷走。
  *
  * **一个供应商一个文件**（D157）：`vault/provider-<id>.bin`。删掉某个供应商时
  * 只删它自己那一个文件，不碰别人的钥匙。`id = default` 沿用 D156 那版的文件名
  * `vault/provider.bin`——老配置升级上来不需要重新填密钥。
+ *
+ * # 只有设置能管（D549，用户 2026-12-10 的要求）
+ *
+ * 增删改只从「供应商」与「密钥管理」那两页发生。系统 shell 与容器里
+ * **不给任何关于密钥存放位置的提示**——不打印路径、不在工具描述里提、
+ * 不在错误消息里带目录名。理由：那些提示对用户没有用（他不会去翻
+ * `/data/data/.../vault`），对读它的代码却是地图。
  */
 internal object Vault {
     private const val PROVIDER = "AndroidKeyStore"
     private const val ALIAS = "nmoi.vault.v1"
+    /** StrongBox 那一把用单独的名字：生成失败之后不能拿同一个别名去普通 Keystore 里找。 */
+    private const val STRONGBOX_ALIAS = "nmoi.vault.v1.sb"
     private const val LEGACY_ID = "default"
     private const val LEGACY_FILE = "provider.bin"
     private const val IV_BYTES = 12
@@ -122,23 +145,71 @@ internal object Vault {
         clear(context, "keys-$providerId")
     }
 
+    /**
+     * 主密钥。**StrongBox 优先，TEE 回落**（`secrets.md` L1）。
+     *
+     * StrongBox 是独立的防篡改芯片；没有它的设备（大多数中端机）退回 TEE。
+     * 两者都是"密钥不可导出"，差别在物理攻击那一档——而那一档本来就不是
+     * 这个应用能解决的（设备被拿走 / 被 root 时靠的是别的）。
+     *
+     * 两个别名：StrongBox 生成失败之后**不能**再拿同一个别名去普通 Keystore 里找
+     * （会拿到一个坏掉的 entry）。所以 StrongBox 用一个单独的名字，
+     * 找不到再试普通那一个。
+     *
+     * `setUnlockedDeviceRequired`（Android 9+）：设备锁着时这把钥匙用不了。
+     * 这一条挡的是"手机在兜里、某个后台进程想解密"——而本应用的解密只发生在
+     * 用户正在用的时候（发请求、开设置页），所以代价可以接受。
+     */
     private fun masterKey(): SecretKey {
         val store = KeyStore.getInstance(PROVIDER).apply { load(null) }
-        (store.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        // 两个别名都找：上一次可能落在 StrongBox 上，也可能落在 TEE 上。
+        for (alias in listOf(ALIAS, STRONGBOX_ALIAS)) {
+            (store.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        }
 
+        // 先试 StrongBox（Android 9+ 才有那个 API）。
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            runCatching { generate(strongBox = true) }
+                .onSuccess { key ->
+                    NLog.i("Vault", "主密钥生成在 StrongBox 上")
+                    return key
+                }
+                .onFailure { failure ->
+                    // 没有 StrongBox 是常态，不是错误。只在调试通道记一句。
+                    NLog.i("Vault", "StrongBox 不可用（${failure.javaClass.simpleName}），退回 TEE")
+                }
+        }
+        val key = generate(strongBox = false)
+        NLog.i("Vault", "主密钥生成在 TEE 上")
+        return key
+    }
+
+    /** 生成一把主密钥。`strongBox = true` 时要求硬件安全模块，失败会抛。 */
+    private fun generate(strongBox: Boolean): SecretKey {
+        val alias = if (strongBox) STRONGBOX_ALIAS else ALIAS
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER)
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                // 常驻 API key 不绑生物识别：否则每一次请求都要按一次指纹（secrets.md L1）。
-                .setUserAuthenticationRequired(false)
-                .build(),
+        val spec = KeyGenParameterSpec.Builder(
+            alias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
         )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            // 常驻 API key 不绑生物识别：否则每一次请求都要按一次指纹（secrets.md L1）。
+            .setUserAuthenticationRequired(false)
+            // 设备锁着时用不了这把钥匙（Android 9+）。见上面那段注释。
+            .apply {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    setUnlockedDeviceRequired(true)
+                }
+            }
+            .apply {
+                if (strongBox && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    setIsStrongBoxBacked(true)
+                }
+            }
+            .build()
+        generator.init(spec)
         return generator.generateKey()
     }
 }

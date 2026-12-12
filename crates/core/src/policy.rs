@@ -37,10 +37,18 @@ pub enum Capability {
     /// 语音（0.17c）：`Voice-Caps` 回答"选中的那一条支持什么"。
     /// 默认关；关着时它**不声明**，而且没配任何一条时本来也没有可问的东西。
     Voice,
+    /// 代码托管平台（D549）：`GitHub` / `Codeberg` 两个工具用它。
+    ///
+    /// **与 `SecretsBroker` 分开**：那一个是"把凭据交给容器里的 git"，
+    /// 这一个是"我们自己拿着凭据去调 API，凭据一步都不出 App"。
+    /// 后者风险低得多——容器里连密文都看不到，token 只在 App 进程的内存里活一次。
+    ///
+    /// 默认关：它会把用户的仓库读写权限交给模型，那件事得他显式同意。
+    GitForge,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 9] = [
+    pub const ALL: [Capability; 10] = [
         Capability::WorkspaceRead,
         Capability::WorkspaceWrite,
         Capability::WorkspaceSearch,
@@ -50,6 +58,7 @@ impl Capability {
         Capability::SecretsBroker,
         Capability::CrossSessionRead,
         Capability::Voice,
+        Capability::GitForge,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -63,6 +72,7 @@ impl Capability {
             Capability::SecretsBroker => "secrets_broker",
             Capability::CrossSessionRead => "cross_session_read",
             Capability::Voice => "voice",
+            Capability::GitForge => "git_forge",
         }
     }
 
@@ -241,6 +251,18 @@ impl AssistantPolicy {
                 }
             }
             Capability::SecretsBroker => {
+                if self.broker_enabled {
+                    Ok(())
+                } else {
+                    Err(DenyReason::FeatureDisabled)
+                }
+            }
+            // 代码托管平台（D549）：与 broker 同一个开关。
+            //
+            // 为什么复用 `broker_enabled` 而不新开一位：用户看到的都是"允许这个应用
+            // 替你持有并使用凭据"。分成两个开关之后，会出现"工具能用但网关不通"
+            // 这种半开状态，而那种状态没人解释得清。
+            Capability::GitForge => {
                 if self.broker_enabled {
                     Ok(())
                 } else {

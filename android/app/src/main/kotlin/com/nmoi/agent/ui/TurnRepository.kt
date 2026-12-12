@@ -460,6 +460,11 @@ internal object TurnRepository {
                     // 语音现状（0.17c）：`Voice-Caps` 只读这一段。没配就不发——
                     // core 那边"没这一段"= 不声明这个工具。
                     .also { row -> VoiceRepository.turnJson(context)?.let { row.put("voice", it) } }
+                    // 代码托管凭据（D549）：`[{forge, token, allow_write}]`。
+                    // 没配就不发——core 那边空表等于"两个工具都回'还没配'"。
+                    //
+                    // 这一份明文只活到 FFI 收走为止：core 立刻包进 `SecretHandle`。
+                    .also { row -> ForgeRepository.turnArray(context)?.let { row.put("forge", it) } }
                     // 思考强度：**跟着模型走**（D435）。模型那一格优先，老数据退回助手行上那一份。
                     .put(
                         "thinking",

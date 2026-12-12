@@ -1947,6 +1947,55 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_toolSpecsJson<'local>
     to_jstring(&mut env, text)
 }
 
+/// `NativeBridge.forgeGatewayStartJson(spec)`：起代码托管网关（D549）。
+///
+/// 返回 `{port, prefix, gitconfig, hosts}`——`gitconfig` 是**直接写进容器
+/// `/etc/gitconfig` 的那一段**，界面不要自己拼。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_forgeGatewayStartJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || {
+        let Some(spec) = spec else {
+            return bad_string();
+        };
+        let Ok(c_spec) = CString::new(spec) else {
+            return take_json(crate::json::err_json("bad_argument", "spec 含 NUL 字节"));
+        };
+        take_json(crate::forge::nmoi_forge_gateway_start_json(c_spec.as_ptr()))
+    });
+    env.new_string(text)
+        .map(|text| text.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// `NativeBridge.forgeGatewayStopJson()`：停网关（D549）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_forgeGatewayStopJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+) -> jstring {
+    let text = guarded(|| take_json(crate::forge::nmoi_forge_gateway_stop_json(std::ptr::null())));
+    env.new_string(text)
+        .map(|text| text.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// `NativeBridge.forgeAuditJson()`：读审计（D549）。**不含令牌**。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_forgeAuditJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+) -> jstring {
+    let text = guarded(|| take_json(crate::forge::nmoi_forge_audit_json(std::ptr::null())));
+    env.new_string(text)
+        .map(|text| text.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
 /// `NativeBridge.presetsJson(handle, assets)`：预设列表 + 四态（D178 / 0.14t）。
 ///
 /// `assets` 是平台侧从 APK 的 `assets/presets/` 读出来拼好的 JSON——
