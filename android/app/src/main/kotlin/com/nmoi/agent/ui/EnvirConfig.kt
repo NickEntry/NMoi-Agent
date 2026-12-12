@@ -69,6 +69,51 @@ internal object EnvirConfig {
             val archive = ToolingRepository.sessionArchiveRoot(context, sessionId).apply { mkdirs() }
             row.put("archive", archive.absolutePath)
         }
+        .also { refreshGitconfig(context, installed) }
+
+    /**
+     * 把代码托管那一段刷进 rootfs 的 `/etc/gitconfig`（D549）。
+     *
+     * # 为什么在这里
+     *
+     * 这个函数**每次进容器前都会被调**（发一轮、开终端），而网关端口每次起都变。
+     * 端口变了、gitconfig 里还写着旧的那个，表现是"容器里 git 连不上"，
+     * 而错误里看不出是端口的事。
+     *
+     * # 为什么是写文件而不是 bind 一份
+     *
+     * bind 要在 `EnvirSpec` 里多一条绑定、并且宿主那份也要每次重写——两条路一样长。
+     * 写进 rootfs 的好处是：用户在终端里 `cat /etc/gitconfig` 能看到（透明），
+     * 而 bind 的那一份他看不到来源。
+     *
+     * # 没有网关时写什么
+     *
+     * 写一段**只有注释**的文件：不写任何 `insteadOf`，于是容器里的 git 走真网络——
+     * 没有凭据，只能 clone 公开仓库。这与"没配令牌"的语义一致。
+     */
+    private fun refreshGitconfig(context: Context, installed: EnvirRepository.Installed) {
+        val rootfs = File(installed.rootfs)
+        if (!rootfs.isDirectory) return
+        val target = File(rootfs, "etc/gitconfig")
+        val text = ForgeRepository.gitconfig(context)
+        // 内容没变就不写：这个函数每次发请求都跑，而 rootfs 在 `/data` 上，
+        // 每次都写一遍是白费一次 fsync。
+        runCatching {
+            if (target.isFile && target.readText() == text) return
+            target.parentFile?.mkdirs()
+            // 先写临时文件再改名：写到一半被杀不会留下半截 gitconfig
+            // （半截的那一份里可能只有 github 那条、没有 codeberg 那条）。
+            val tmp = File(target.parentFile, "gitconfig.nmoi.tmp")
+            tmp.writeText(text)
+            if (!tmp.renameTo(target)) {
+                target.writeText(text)
+                tmp.delete()
+            }
+        }.onFailure { failure ->
+            // 写不进去不是致命错误：容器照跑，只是里面的 git 用不了托管平台。
+            NLog.w("Forge", "gitconfig 写不进去：${failure.message}")
+        }
+    }
 
     /**
      * 现在能不能开容器终端：装好了、运行时齐、库链接建得出来，三样都要。

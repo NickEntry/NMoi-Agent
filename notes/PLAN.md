@@ -549,13 +549,16 @@ C 侧 ABI **242 项**全部通过；`cargo fmt --all -- --check` 干净；
 | 项 | 状态 | 说明 |
 |---|---|---|
 | `core::secrets`（`SecretHandle` + Vault trait + 内存实现） | **已完成**（D548） | 打印任何句柄都不出明文（`Debug` / `Display` / 装进结构体 / panic 消息四条各有测试）；drop 时 zeroize；`expose()` 是唯一取明文的入口；名字校验挡路径穿越 |
-| Android Keystore 后端 / 桌面 keyring | 未开始 | StrongBox 优先；落盘只有密文 |
-| `core::broker`（UDS + 白名单 + 审计 + 吊销） | 未开始 | 未授权 host 一律拒绝 |
-| rootfs shim + `/etc/gitconfig`（A 方案） | 未开始 | 容器内 `git clone/push` 可用，且搜不到 `.git-credentials` |
-| 透明 TLS 代理（B 方案，**Android 默认**） | 未开始 | 容器里的 `GH_TOKEN` 是假值也能用；CA 只装进 rootfs |
-| 证书信任尾处置（环境变量 + 失败提示） | 未开始 | Python/Node 能通；rustls 系失败时提示走 helper |
-| SSH agent 转发（C 方案，可选） | 未开始 | 私钥文件不出现在容器里 |
+| Android Keystore 后端 | **已完成**（D549 加固） | `Vault.kt`：StrongBox 优先 + TEE 回落（两个别名）+ `setUnlockedDeviceRequired`；落盘只有密文 |
+| 桌面 keyring / Argon2id | 未开始 | 只有 Android 在跑，桌面那条等有桌面端再说 |
+| `core::broker`（UDS + 白名单 + 审计 + 吊销） | **改由 D549 替代** | 见下方"代码托管"那几行：不再把凭据交给容器，改由 App 自己转发 |
+| 本机明文网关 + `insteadOf`（D549，替代 A/B 方案） | **已完成**（D549） | 容器内 `git clone/fetch/push` 可用；令牌一步都不进容器；不用装 CA |
+| 透明 TLS 代理（B 方案） | **不需要了**（D549） | 明文端点这一条把"终结 TLS"整个去掉了 |
+| 证书信任尾处置 | **不需要了**（D549） | 明文端点不涉及证书 |
+| SSH agent 转发（C 方案） | **明确不做**（D549） | HTTP 那条已覆盖 clone/fetch/push；SSH 是另一套要维护的东西 |
 | 蜜罐诱饵 | 未开始 | 被使用即告警 |
+| **`GitHub` / `Codeberg` 两个工具**（D549） | **已完成** | 13 个动作；读永远允许，写要用户显式开；描述第一句是"优先用它" |
+| **容器里的 git 走本机网关**（D549） | **已完成** | 127.0.0.1 + 随机前缀；`insteadOf` 两条；令牌不进容器 |
 | Linux：systemd-creds + 不改自研代理 | 设计已定 | 密钥目录不进容器；启动器控制挂载列表 |
 | Windows：DPAPI + 原生命令默认关 | 设计已定 | 不碰容器 |
 | storage 的 L3 新检查 | 未开始 | 库里出现疑似明文凭据即报警并隔离 |

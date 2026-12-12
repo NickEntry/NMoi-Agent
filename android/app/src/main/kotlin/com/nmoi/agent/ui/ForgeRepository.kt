@@ -124,11 +124,50 @@ internal object ForgeRepository {
         val spec = org.json.JSONObject()
             .put("forge", forge)
             .put("prefix", randomPrefix())
-        return NmoiFfi.forgeGatewayStart(spec.toString()).getOrNull()
+        return NmoiFfi.forgeGatewayStart(spec.toString()).getOrNull()?.also { info ->
+            runningPort = info.optInt("port", 0).takeIf { it > 0 }
+            runningPrefix = info.optString("prefix", "").takeIf { it.isNotBlank() }
+        }
     }
+
+    /**
+     * 容器里 `/etc/gitconfig` 该写什么（D549）。
+     *
+     * # 网关没在跑的时候
+     *
+     * 写一段**只有注释**的文件——不写 `insteadOf`，于是容器里的 git 走真网络，
+     * 只能 clone 公开仓库（没有凭据）。这与"没配令牌"的语义一致。
+     *
+     * # 网关在跑、但这一次要重新起
+     *
+     * 端口是每次 `startGateway` 现绑的，所以这里读的是**上一次**那个。
+     * 调用方（`EnvirConfig`）在拼配置那一刻调它，而那一刻网关已经在跑了
+     * （由 `TurnRepository` 起）。顺序反了的话，容器里会连到一个已经关掉的端口。
+     */
+    fun gitconfig(context: Context): String {
+        val running = runningPort ?: return "# 由 NMoi 生成：容器里的 git 直连（没有网关）。\n" +
+            "# 要让它走加密通道，在设置 → 工具与工作区 → 代码托管里配一家令牌。\n"
+        val prefix = runningPrefix ?: return "# 由 NMoi 生成：网关在跑，但前缀丢了（重启应用即可）。\n"
+        val out = StringBuilder()
+        out.append("# 由 NMoi 生成：容器里的 git 通过本机端点访问代码托管平台。\n")
+        out.append("# 这个文件里没有凭据——凭据只在应用进程里。\n")
+        for ((forge, host) in listOf("github" to "github.com", "codeberg" to "codeberg.org")) {
+            val label = labelOf(forge)
+            out.append("# $label\n")
+            out.append("[url \"http://127.0.0.1:$running/$prefix/$host/\"]\n")
+            out.append("\tinsteadOf = https://$host/\n")
+        }
+        return out.toString()
+    }
+
+    /** 网关在不在跑、跑在哪个端口。`null` = 没起。 */
+    private var runningPort: Int? = null
+    private var runningPrefix: String? = null
 
     /** 停网关。幂等。 */
     suspend fun stopGateway() {
+        runningPort = null
+        runningPrefix = null
         if (!NativeBridge.loaded) return
         runCatching { NmoiFfi.forgeGatewayStop() }
     }

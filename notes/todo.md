@@ -19,18 +19,24 @@
 | 步 | 内容 | 状态 | 落点 |
 |---|---|---|---|
 | 1 | `core::secrets`：`SecretHandle`（打印不出明文）+ `Vault` trait + 内存实现 | **已完成**（D548） | `crates/core/src/secrets.rs`，19 条单测 |
-| 2 | Android Keystore 后端接进 `Vault` trait；桌面 keyring/Argon2id 退路 | 部分 | `Vault.kt` 已经在用 Keystore 加密，但**没实现 core 的 trait**；桌面那条没有 |
-| 3 | `core::broker`：UDS 服务、长度前缀 JSON 协议、白名单与策略、审计 | 未开始 | — |
-| 4 | rootfs shim + `/etc/gitconfig`（A 方案，Android 兜底） | 未开始 | 全仓搜 `git-credential` 一处都没有 |
-| 5 | 透明 TLS 代理（B 方案，**Android 默认**） | 未开始 | 要 CA 装进 rootfs + 环境变量尾 |
-| 6 | SSH agent 转发（C 方案，可选） | 未开始 | — |
-| 7 | 蜜罐诱饵 | 未开始 | — |
+| 2 | Android Keystore 后端 | **已完成**（D549 加固） | `Vault.kt`：StrongBox 优先 + TEE 回落 + 锁屏不可用 |
+| 3 | ~~`core::broker`（UDS + 白名单 + 审计）~~ | **改由 D549 替代** | 不再把凭据交给容器，改由 App 转发 |
+| 4 | ~~rootfs shim + `/etc/gitconfig`（A 方案）~~ | **已完成**（D549，换成 `insteadOf`） | 容器里 `git clone/fetch/push` 可用，令牌不进容器 |
+| 5 | ~~透明 TLS 代理（B 方案）~~ | **不需要了**（D549） | 明文端点把"终结 TLS"整个去掉了 |
+| 6 | ~~SSH agent 转发（C 方案）~~ | **明确不做**（D549） | HTTP 已覆盖 clone/fetch/push |
+| 7 | 蜜罐诱饵 | 未开始 | 被使用即告警。**优先级低**：D549 之后容器里根本没有凭据可钓 |
 | 8 | storage 的 L3 新检查：库里出现疑似明文凭据即报警并隔离 | 未开始 | `crates/storage/src/` |
 | 9 | Linux systemd-creds / Windows DPAPI | 设计已定 | 只做 Android，这两条不动 |
 
-**下一步该做第 3 步**（broker）。第 2 步可以顺手做：把 `Vault.kt` 包成一个实现
-`Vault` trait 的形状（Kotlin 侧没有 trait，实际是"FFI 出一对 `vault_get` / `vault_put`
-让 core 的 broker 调"）——但那条要加 JNI 符号，等 broker 的形状定了再动更省事。
+**第 1–6 步全部收口**（D548 + D549）。剩下的第 7、8 步都是"补一道网"，不是"补一条主路"：
+
+- 第 7 步（蜜罐）**优先级低**：D549 之后容器里根本没有凭据可钓——那一层要防的是
+  "有人把令牌又塞回容器"，而现在的设计里没有那条路。
+- 第 8 步（storage 的 L3 检查）仍有价值：防的是"别的路径把明文凭据写进库"（比如导入的备份）。
+
+**新增的一条**（D549 的尾巴）：`/etc/gitconfig` 现在要写进 rootfs，而
+`EnvirRepository` 目前只在装环境时写文件。要在**每次进容器前**把网关那一段刷进去
+（端口每次变）。这一条还没接——见 `notes/todo.md` 二类。
 
 ---
 

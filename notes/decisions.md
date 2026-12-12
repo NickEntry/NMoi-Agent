@@ -10762,3 +10762,118 @@ crate 用它**——它当初就是为这一步铺的。
 第 3 步 `core::broker`：UDS 服务 + 长度前缀 JSON + 白名单与策略 + 审计。
 第 2 步（把 `Vault.kt` 包成能喂给 broker 的形状）等 broker 的形状定了再动更省事——
 那一条要加 JNI 符号。
+
+---
+
+## D549 代码托管：两个工具 + 本机明文网关，令牌一步都不进容器（2026-12-12）
+
+用户四条要求（2026-12-10）：
+
+> 一定要确保密钥保护那个能不落容器 / 不会有被拿走的可能性 / 即使是系统 shell 方式，
+> 也不要给相关提示，告诉密钥怎么存 / 最好是加密存储，只有用户通过设置才能管理
+
+以及：GitHub 与 Codeberg 都要；做不到就只做 GitHub。
+
+用户后来提了一个更好的形状，这一轮采纳了它：
+
+> 让核心适配到 GitHub 和 codeberg 相关的全部能力，做相关的实现，然后提供核心延伸出
+> 两套工具，一套 GitHub 工具一套 codeberg 工具……工具提示一定要说明
+> "请优先使用此工具，此工具有鉴权加密安全保护"
+
+### 一、为什么放弃 broker 那条路
+
+`notes/secrets.md` 原定的三条交付路径（A credential helper / B 透明 TLS 代理 / C SSH agent）
+都是为了让**容器里的 git** 拿到凭据。三条各有硬伤：
+
+```text
+A  令牌进容器进程内存 —— 仓库里一个恶意 build.sh 就能读走
+B  要在容器里装我们的 CA、终结 TLS —— 证书固定的工具失败，rustls 系直接不通
+C  只覆盖走 SSH 的 git
+```
+
+用户那个"两套工具"的形状把前提整个去掉了：**模型不再让容器跑 git，而是直接调我们提供的工具**，
+HTTP 由 App 进程发出。UDS、CA、shim、证书信任问题**全部消失**。
+
+### 二、但容器里手敲的 git 还要能用——用明文端点
+
+关键事实：**git 的智能 HTTP 协议本来就可以走明文 HTTP**。所以：
+
+```text
+容器里 git  →  http://127.0.0.1:<port>/<prefix>/github.com/owner/repo.git   （明文，不出设备）
+                          ↓  App 补 Authorization: Basic …
+             https://github.com/owner/repo.git                              （真 TLS，App 发）
+```
+
+`forge_gateway.rs` 就是这一段。容器里的 `/etc/gitconfig` 里写两条 `insteadOf`，
+模型照常敲 `git clone https://github.com/…`，git 自己把地址换掉——**它都不知道被转走了**。
+
+三件事一起消掉：令牌不进容器、不用装 CA、不用改使用习惯。
+
+### 三、反滥用：随机端口 + 随机路径前缀
+
+端口随机（`bind("127.0.0.1:0")`）挡不住容器自己——端口号就写在容器的 `gitconfig` 里。
+真正的边界是：**容器本来就被允许用这个网关**（它就是要让 git 能 clone）。
+要挡的是"别的应用蹭进来"：它们不知道端口，也不知道路径前缀。
+
+前缀每次启动重新生成，**只写进容器里的 gitconfig，不写日志**。
+
+写的时候踩了一个坑：只取 `SystemTime::now()` 纳秒的高位时，在时钟精度被裁到毫秒的容器里
+两次调用会得到**同一个前缀**（高位是"秒"那一截，不变）。混一个只增不减的计数器，
+并且取**低** 16 位。单测 `two_prefixes_differ` 钉住。
+
+### 四、两个工具而不是一个带 `platform` 参数
+
+两家的 API 形状差得远（GitHub 的 `/issues` 含 PR、Forgejo 不含；`file` 一个回 base64
+一个回明文；认证一个 `Basic` 一个 `token`）。合成一个的话 `schema` 里得为每个动作写两套说明，
+模型照着读会照错那一半。分开之后每个工具的描述只说它自己那一家的规矩。
+
+工具描述第一句就是用户要的那句：
+
+```text
+**请优先使用此工具。此工具有鉴权加密安全保护**——令牌在应用内加密存放，
+只在这一步用一次，不会进入容器、不会写进日志、不会出现在结果里。
+```
+
+第二段直接写"**不要**让容器里的 git/gh 去碰令牌"，第三段说清"clone/fetch/push 用 git 就行，
+其余用这个工具"。
+
+### 五、四条要求的落点
+
+| 要求 | 落点 |
+|---|---|
+| 不落容器 | 令牌只在 App 进程内存里活一次；容器只看到自己的 git 与一个本机端口 |
+| 不会被拿走 | `SecretHandle`（D548）包着：打印不出、drop 清零、不实现 `Clone` |
+| shell 里不给提示 | 工具描述、错误消息、日志里都不出现 `vault/` 路径；`Vault` 的 KDoc 里那条规矩写明了 |
+| 加密存储 + 只有设置能管 | `vault/forge-<name>.bin`，AES-GCM + Keystore（StrongBox 优先）；增删改只在「设置 → 工具与工作区 → 代码托管」 |
+
+**顺带加固了 `Vault` 的主密钥**：StrongBox 优先、TEE 回落（两个别名，生成失败不能拿同一个
+名字去普通 Keystore 里找）、`setUnlockedDeviceRequired(true)`（设备锁着时这把钥匙用不了）。
+
+### 六、写权限单独一道门
+
+读永远允许（配了就能读）；写（`comment` / `create_issue` / `create_pull`）要用户显式打开
+「允许推送」。网关那一侧同样：`git-receive-pack` 与 `service=git-receive-pack` 的 `info/refs`
+都要过这一道。
+
+写的时候踩了一个顺序问题：push 的第一步是 `GET info/refs?service=git-receive-pack`。
+先按"GET 只配 info-refs"校验方法的话，它会先撞上"不是 git 协议路径"——报错说的不是真实原因
+（"你没被授权写"）。改成**先判写、再校验方法**。
+
+### 七、明确不做
+
+- **不做 SSH**（C 方案）：只覆盖走 SSH 的 git，而 HTTP 这条路已经覆盖 clone/fetch/push。
+- **不做容器里的 `gh`**：`gh` 认 `GH_TOKEN` 环境变量，给它一个假令牌也只会 401。
+  要调 API 用工具。
+- **不做证书固定的工具**：那个问题随 B 方案一起消失了（我们不终结 TLS）。
+
+### 验证
+
+- 本机：`cargo test -p nmoi-core --lib` **1191 条全过**（新增 forge 21 条 + 网关 9 条 +
+  工具 17 条）；`cargo clippy -p nmoi-core --all-targets` 干净；Kotlin 全量类型检查过。
+- 网关的九条测试是**真的开 socket**：clone 被转发且带上我们的 `Authorization`、
+  容器自带的那个被丢掉、错前缀 404、未知 host 403、未授权 push 403、上游失败 502、
+  只监听 `127.0.0.1`、审计里没有令牌。
+- CI：`verify` 48980710326（clippy 1.75 + msrv + JNI 三个新符号全过）、
+  `ci` 48980710323、`android-check` 48979043830 三份全绿。
+- APK：**22,817,130** / `6c06c774`；七样齐、`cmp` 一致；JNI **107**（+3）。
+- **未实测**：V265 那八条（真机）。尤其第 4 条（容器里 clone）与第 6 条（令牌不进容器）。

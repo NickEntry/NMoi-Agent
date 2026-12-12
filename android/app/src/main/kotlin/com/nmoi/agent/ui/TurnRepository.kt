@@ -484,7 +484,17 @@ internal object TurnRepository {
                     // 这里把 `null` 也塞进去的话，等于替用户回答了一次他还没回答的问题。
                     .also { row -> model.tools?.let { row.put("supports_tools", it) } }
                     .also { row ->
-                        envir?.let { row.put("envir", EnvirConfig.json(context, it, sessionId)) }
+                        envir?.let {
+                            // **顺序**（D549）：先把网关起好，再拼 envir。
+                            //
+                            // 反过来的话，`EnvirConfig.json` 里写的 `gitconfig` 会带着
+                            // **上一次**那个端口（或者干脆没有），而容器里 git 一连就失败。
+                            // 网关起不来不是致命错误：容器照跑，只是里面的 git 用不了托管平台。
+                            if (ForgeRepository.turnArray(context) != null) {
+                                runCatching { ForgeRepository.startGateway(context) }
+                            }
+                            row.put("envir", EnvirConfig.json(context, it, sessionId))
+                        }
                     }
                     // 预设（0.14t / D178）：原文从包里读，用户改过的那份由 core 从库里读。
                     // 过滤按"这一轮真的声明了哪些工具"算，**由 core 算**——
