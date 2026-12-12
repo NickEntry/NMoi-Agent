@@ -72,21 +72,21 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      22,829,774
-sha256    ec298147b7ae24f16322d8db13e10cd6（前 32）
-commit   2871aa7（D550：MCP 工具返回的图片进上下文 + 按设置压尺寸）
-CI run   48992590779（ci）；verify 与 android-check 同 commit 全绿
-         前一版 456e5f0（D549）：ci 48982494429 / verify 48980710326
+字节      22,830,338
+sha256    9e80ea150a8f46ac68325caa6203259b（前 32）
+commit   de249d3（D551：多图与多次调用不互相覆盖——文件名带批次）
+CI run   48997425440（ci）；verify 与 android-check 同 commit 全绿
+         前一版 2871aa7（D550）：ci 48992590779
 schema   v23（+1：messages(conv_id, unit_id) 索引，D539）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
           assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
-          `cmp` 与下载件一致（22,829,774 / ec298147）
+          `cmp` 与下载件一致（22,830,338 / 9e80ea15）
 快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525），
           这一版 **4671** 条、fetched_at 2026-12-12T13:37:32Z（就是这次构建那一刻）
 词表      assets/tokenizers/builtin-1017.json 在包里，解压后 **6,367,257 字节**
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里
-JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **107**（D550 没加符号），
+JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **107**（D551 没加符号），
           用 `scripts/check_jni_symbols.sh <so>` 对过，107 个声明全在
 权限      D545 那一版用 `aapt2 dump permissions` 验过；**D546–D548 都没动 manifest**，所以照旧：
           INTERNET / ACCESS_NETWORK_STATE / RECORD_AUDIO / POST_NOTIFICATIONS /
@@ -96,6 +96,7 @@ JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **107**（D550 
           两个 receiver 用 `aapt2 dump xmltree` 核过：ScheduleReceiver exported=false、
           ScheduleBootReceiver exported=true（只收 BOOT_COMPLETED）
 
+上一份（D550）  22,829,774 / ec298147b7ae24f16322d8db13e10cd6 / run 48992590779
 上一份（D549）  22,819,950 / 7ec3129e65b4bddd0b7b88fad235d3ab / run 48982494429
 上一份（D548）  22,730,366 / 19b2e031ecf50b994cab0222e20b14e9 / run 48972791987
 上一份（D547）  22,728,266 / 28e02f0a5aa32105f8d2815a23e67bba / run 48655631930
