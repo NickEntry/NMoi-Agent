@@ -11238,6 +11238,9 @@ APK **22,849,158** / `55f291cf`；JNI 108 全在、0 MISSING；七样齐、词�
 - `cargo test --workspace --all-targets --locked` 全绿（0 失败）；
   `cargo clippy --workspace --all-targets` 无真实 warning（只剩 target 增量目录噪音）。
 - 界面上**不用改**：它按 FFI 返回的块列表渲染，`Block::ALL` 带上新块就自动多一行。
+- CI：`verify` 49139592875 / `ci` 49139592947 全绿；`android-check` 不触发（只改 .rs 与 notes）。
+- APK：**22,858,386** / `841707ca`；七样齐、词表 6,367,257、`cmp` 一致、JNI 108 全在 0 MISSING。
+  快照 4681 条 / `2026-12-13T17:18:48Z`（构建期现抓）。
 
 ### 这一轮又踩了同一个坑
 
