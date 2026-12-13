@@ -1412,6 +1412,176 @@ mod tests {
             .is_empty());
     }
 
+    /// 明文凭据扫描与脱敏（D553，P7.5 第 8 步）。
+    ///
+    /// 判据三条：
+    /// 1. 脏的那几列都要报出来（正文 / 思考 / 块 / 版本 / 归档 / 设置）；
+    /// 2. 一键脱敏**只换命中的那几段**，同一行里别的字一个不动；
+    /// 3. 脱敏之后扫描干净，而且隔离区留着原件（用户想对照时还在）。
+    #[test]
+    fn plaintext_secrets_are_found_and_redacted_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = open_ready(&dir.path().join("app.db"));
+        let (session, unit) = seed(&mut storage);
+        let message = unit.messages[0].id.clone();
+
+        // 一条「令牌夹在正常文字中间」的消息：脱敏之后那两段话必须还在。
+        //
+        // 正文与思考都在 `message_parts` 里（v16 把 `messages` 上那三列删了），
+        // 所以这里直接改块。
+        let token = "ghp_1234567890abcdefghijABCDEFGHIJ";
+        storage
+            .conn
+            .execute(
+                "UPDATE message_parts SET body = ?1 WHERE message_id = ?2 AND kind = 'text'",
+                rusqlite::params![
+                    serde_json::json!({ "text": format!("这是我的配置，令牌是 {token}，后面还有话。") })
+                        .to_string(),
+                    message.to_string()
+                ],
+            )
+            .unwrap();
+        // 再插一个思考块：模型有时会把看到的凭据复述一遍。
+        storage
+            .conn
+            .execute(
+                "INSERT INTO message_parts(message_id, part_id, ord, kind, body)
+                 VALUES (?1, 'p-think', 90, 'reasoning', ?2)",
+                rusqlite::params![
+                    message.to_string(),
+                    serde_json::json!({ "text": format!("我看到它用了 {token}，然后照抄了一遍") })
+                        .to_string()
+                ],
+            )
+            .unwrap();
+        // 工具结果里也放一份（最常见的那条路）。
+        storage
+            .conn
+            .execute(
+                "INSERT INTO message_parts(message_id, part_id, ord, kind, body)
+                 VALUES (?1, 'p-tool', 91, 'tool', ?2)",
+                rusqlite::params![
+                    message.to_string(),
+                    serde_json::json!({
+                        "call_id": "c1",
+                        "name": "shell",
+                        "arguments": "{}",
+                        "output": format!("$ curl -H 'Authorization: token {token}'"),
+                        "status": "ok"
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+
+        // ① 扫描：三处都要报出来，而且**只说类型、不带原文**。
+        let report = validate::scan(&storage.conn).unwrap();
+        let hits: Vec<&validate::Issue> = report
+            .issues
+            .iter()
+            .filter(|issue| issue.code == validate::IssueCode::PlaintextSecret)
+            .collect();
+        assert_eq!(hits.len(), 3, "{:?}", report.summary());
+        for issue in &hits {
+            assert_eq!(issue.block, validate::Block::Secrets);
+            assert_eq!(issue.severity, validate::Severity::Warning, "不阻塞开库");
+            assert_eq!(issue.repair, validate::Repair::RedactSecrets);
+            assert!(
+                !issue.detail.contains(token),
+                "报告里不能带原文（它自己也会被导出、被截图）：{}",
+                issue.detail
+            );
+            assert!(
+                issue.detail.contains("github_token"),
+                "要说清是哪一类：{}",
+                issue.detail
+            );
+        }
+
+        // ② 脱敏：三处都改掉，而且**只改命中的那几段**。
+        let recovery = heal::restore_defaults(&mut storage.conn, &report, None).unwrap();
+        assert_eq!(recovery.recovered_count(), 3);
+
+        let read_part = |part: &str| -> String {
+            storage
+                .conn
+                .query_row(
+                    "SELECT body FROM message_parts WHERE message_id = ?1 AND part_id = ?2",
+                    rusqlite::params![message.to_string(), part],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let content = read_part("p1");
+        assert!(!content.contains(token), "令牌必须没了：{content}");
+        assert!(
+            content.contains("这是我的配置") && content.contains("后面还有话"),
+            "同一行里别的字一个不动：{content}"
+        );
+        assert!(content.contains("[REDACTED:github_token]"), "{content}");
+
+        let reasoning = read_part("p-think");
+        assert!(!reasoning.contains(token), "{reasoning}");
+        assert!(
+            reasoning.contains("然后照抄了一遍"),
+            "其余文字要留着：{reasoning}"
+        );
+
+        let tool = read_part("p-tool");
+        assert!(!tool.contains(token), "{tool}");
+        assert!(tool.contains("curl -H"), "命令行其余部分要留着：{tool}");
+        assert!(tool.contains("\"call_id\""), "块的结构字段要留着：{tool}");
+
+        // ③ 再扫一遍：干净了。
+        let after = validate::scan(&storage.conn).unwrap();
+        assert!(
+            !after.summary().contains_key("plaintext_secret"),
+            "脱敏之后不该再报：{:?}",
+            after.summary()
+        );
+        // 隔离区留着原件：想对照"原来是什么"时还在。
+        assert_eq!(heal::quarantine_count(&storage.conn).unwrap(), 3);
+        // 会话本身没被删掉（脱敏不是隔离行）：那条消息还在库里。
+        let left: i64 = storage
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE conv_id = ?1",
+                [session.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 1, "脱敏不该删掉那一行");
+    }
+
+    /// 干净的内容不误报：一串 40 位 hex（commit sha）不是凭据。
+    #[test]
+    fn a_commit_sha_is_not_a_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = open_ready(&dir.path().join("app.db"));
+        let (session, unit) = seed(&mut storage);
+        // 正文在 `message_parts` 里（v16 删了 `messages.content`）。
+        storage
+            .conn
+            .execute(
+                "UPDATE message_parts SET body = ?1 WHERE message_id = ?2 AND kind = 'text'",
+                rusqlite::params![
+                    serde_json::json!({
+                        "text": "commit 3f2a9c1e7b4d5a6f8e9d0c1b2a3f4e5d6c7b8a90 已经推上去了"
+                    })
+                    .to_string(),
+                    unit.messages[0].id.to_string()
+                ],
+            )
+            .unwrap();
+        let report = validate::scan(&storage.conn).unwrap();
+        assert!(
+            !report.summary().contains_key("plaintext_secret"),
+            "sha 不是凭据：{:?}",
+            report.summary()
+        );
+        assert_eq!(storage.load_units(session).unwrap().len(), 1);
+    }
+
     /// 不存在的会话复制不了：静默建出一个空会话比报错更难查。
     #[test]
     fn copy_conversation_refuses_unknown_session() {

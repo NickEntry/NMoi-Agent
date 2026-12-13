@@ -157,7 +157,7 @@ pub extern "C" fn nmoi_storage_health_json(handle: u64) -> *mut c_char {
 
 /// 库体检：**按块**列问题（D451）。界面「库错误」那一页用它。
 ///
-/// 入参：`blocks` 逗号分隔的块名（`settings,sessions,dividers,archive,attachments`），
+/// 入参：`blocks` 逗号分隔的块名（`settings,sessions,dividers,archive,attachments,secrets`），
 /// 空串 = 全部。`session` 可选（只查某一条会话）。
 ///
 /// 出参：

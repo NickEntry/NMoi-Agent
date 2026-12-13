@@ -19,6 +19,12 @@ use crate::json::{read_str, run_json};
 fn kind_name(kind: RedactionKind) -> &'static str {
     match kind {
         RedactionKind::GithubToken => "github_token",
+        RedactionKind::GitlabToken => "gitlab_token",
+        RedactionKind::ForgejoToken => "forgejo_token",
+        RedactionKind::SlackToken => "slack_token",
+        RedactionKind::GoogleApiKey => "google_api_key",
+        RedactionKind::StripeKey => "stripe_key",
+        RedactionKind::BearerToken => "bearer_token",
         RedactionKind::ApiKey => "api_key",
         RedactionKind::AwsAccessKeyId => "aws_access_key_id",
         RedactionKind::PrivateKeyBlock => "private_key",
@@ -27,7 +33,7 @@ fn kind_name(kind: RedactionKind) -> &'static str {
     }
 }
 
-/// 写入时刻脱敏（6 类凭据）。
+/// 写入时刻脱敏（12 类凭据，D553 之后）。
 ///
 /// 出参：`{"text":"…","clean":true,"hits":[{"kind":"api_key","matched_len":35}]}`
 #[no_mangle]

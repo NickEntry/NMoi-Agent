@@ -11154,3 +11154,93 @@ cargo clippy -p nmoi-ffi -p nmoi-storage -p nmoi-core --all-targets --offline
 
 修完那一版 CI：`verify` 49012069045 / `ci` 49012069155 全绿；
 APK **22,849,158** / `55f291cf`；JNI 108 全在、0 MISSING；七样齐、词表 6,367,257。
+
+---
+
+## D553 P7.5 第 8 步：storage 的明文凭据扫描（2026-12-13）
+
+第 1–6 步 D548/D549 就收口了。第 7 步（蜜罐）D549 之后容器里根本没凭据可钓，
+优先级低；第 8 步防的是另一件事，**仍然有价值**：别的路径把明文凭据写进库。
+
+那些路径真实存在：导入的备份、MCP 工具回执里带的 `Authorization` 头、
+模型把一段 `.env` 抄进正文、归档里那份原始工具输出。L1/L2 管的是
+"我们主动存的那几份密钥"；这一条管**被动漏进来的那些**。
+
+### 一、先把 redact 的覆盖面补上
+
+`core::redact` 原来只认六类，而 Codeberg 的令牌、GitLab、Slack、Google、Stripe
+全在它之外——扫描一个只认六类的规则表，等于告诉用户"没发现"而其实没看。
+
+补到 12 类，每条都有理由：
+
+| 新增 | 形状 | 为什么 |
+|---|---|---|
+| GitHub 其余四种前缀 | `gh[pousr]_…` | 原来只认 `ghp_`（经典 PAT），`gho_`/`ghu_`/`ghs_`/`ghr_` 会原样漏过去 |
+| GitLab | `glpat-` / `gldt-` / `glrt-` / `gloas-` | 这个项目支持 Codeberg，用户也常用 GitLab |
+| Slack | `xox[abprs]-` | 工作区里贴日志最容易带出来的那种 |
+| Google API key | `AIza` + 35 位 | 常用供应商 |
+| Stripe | `sk_live_` / `rk_live_` | 同上 |
+| `Bearer <长串>` | 上下文 + 20 位门槛 | 兜住其余不透明令牌 |
+
+**Codeberg / Forgejo 的令牌没有固定前缀**，只能靠上下文认：
+`Authorization: token <串>`、`--token <串>`、`access_token=<串>`。
+单独一串 40 位 hex 不认——commit sha 也是这个形状，把它当凭据会让体检页天天报警。
+
+**顺序有讲究**：`Bearer` 与 Forgejo 两条放最后。`Bearer ghp_xxx` 要先被 GitHub
+那条收走——反过来的话整段会被吞成 `[REDACTED:bearer_token]`，丢掉"这是 GitHub 令牌"
+这条更有用的信息。有一条测试钉着这个。
+
+### 二、扫描：`check_secrets`
+
+进 L3 的 `validate`，但**单独一块**（`Block::Secrets`），不混进别的块：
+
+- 用户点"会话结构 → 一键清理"时不该顺手脱敏；
+- 这一块的修复动作是"改内容"，与别处的"隔离 / 删行"不同类。
+
+扫四处，全是**真能存文本**的地方（这一条踩过，见下）：
+
+| 表 | 列 | 为什么 |
+|---|---|---|
+| `message_parts` | `body` | 正文 / 思考 / 工具参数 / 工具结果**全在这里** |
+| `message_versions` | `origin_message` / `tooledit_message` / `reasoning` | 版本：三列都可能脏 |
+| `archive` | `content` | 归档：被换下去的大块工具输出原文 |
+| `settings` | `payload` | 自定义 Header 里可能写了明文鉴权头 |
+
+**`messages` 上没有正文列**：v16 把 `content` / `reasoning` / `tool_calls` 全删了。
+我第一版按 `messages.content` 写，跑测试才看见 `no such column` —— 这种错不跑就发现不了。
+
+严重度是 `Warning`，不阻塞开库：一条凭据漏进来，说明**已经**漏了，
+阻塞不会让它消失，只会让用户连"去把它删掉"的界面都打不开（D449 的老账）。
+
+它也**不跟着 `Scope::Structure` 走**：开库那一步全表过一遍正则要几百毫秒，
+而开库是每一屏都要付一次的代价。
+
+### 三、修复：原地脱敏，不是删行
+
+`Repair::RedactSecrets` 把命中的那几段换成 `[REDACTED:…]`，其余文字一个字不动。
+不整行删：那条消息的其余内容还是用户的东西，为了一个令牌扔掉一段对话不值。
+
+原值先进隔离区，所以能撤销（`heal::undo_last`，已有测试）。
+
+**`restore_defaults` 原先只修 `Blocking` 项**，所以这一块一条都修不动——
+测试里看到的是"扫出 3 条、修掉 0 条"。改判据：按**块**豁免，不按严重度。
+严重度说的是"要不要拦住启动"，块说的是"这属于哪一类问题"，两件事。
+
+### 验证
+
+- core **1240 条**（新增 7：GitHub 四种前缀、GitLab、Slack/Google/Stripe、
+  Bearer 长短两档、Forgejo 要上下文、具体类型压过通用 Bearer、`secret_kinds` 不带原文）。
+- storage **104 + 13 组**（新增 2：整条脱敏链路、sha 不误报）。
+- ffi **新增 `tests/secrets_abi.rs`**：走真实 C ABI（open → append_text → issues(secrets)
+  → repair_block(secrets) → 再查干净 → 撤销）。这一层以前**没有** `repair_block` 的测试。
+- 关键几条都先见红：把 `secret_kinds` 改成永远返回空 → storage 那条红在"0 对 3"；
+  把 `Repair::RedactSecrets` 改成直接返回 `None` → ABI 那条红在"recovered 0 对 1"。
+- `cargo test --workspace --all-targets --locked` 全绿（0 失败）；
+  `cargo clippy --workspace --all-targets` 无真实 warning（只剩 target 增量目录噪音）。
+- 界面上**不用改**：它按 FFI 返回的块列表渲染，`Block::ALL` 带上新块就自动多一行。
+
+### 这一轮又踩了同一个坑
+
+加 `RedactionKind` 的变体之后，`crates/ffi/src/text.rs` 里那个按类型分支的 `match`
+漏了五种，全量编译时撞 E0004。上一轮记过的教训（加字段/加变体要跑
+`cargo test --workspace --all-targets --no-run`）这次**生效了**——在推上去之前就发现了。

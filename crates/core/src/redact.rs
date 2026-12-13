@@ -14,6 +14,18 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum RedactionKind {
     GithubToken,
+    /// 代码托管平台那些 `glpat-` / `forgejo` 之类（D553）：`glpat-`、`gldt-`、`glrt-`、`gloas-`。
+    GitlabToken,
+    /// Codeberg / Forgejo 的令牌。它**没有固定前缀**，靠 `Authorization: token <40 hex>` 这种上下文认。
+    ForgejoToken,
+    /// Slack：`xoxb-` / `xoxp-` / `xoxa-` / `xoxr-` / `xoxs-`。
+    SlackToken,
+    /// Google API key：`AIza` 开头 39 位。
+    GoogleApiKey,
+    /// Stripe：`sk_live_` / `rk_live_`（测试态的 `_test_` 不算凭据，但一起收）。
+    StripeKey,
+    /// 任意 `Bearer <长串>` 头。
+    BearerToken,
     ApiKey,
     AwsAccessKeyId,
     PrivateKeyBlock,
@@ -25,6 +37,12 @@ impl RedactionKind {
     pub fn placeholder(self) -> &'static str {
         match self {
             RedactionKind::GithubToken => "[REDACTED:github_token]",
+            RedactionKind::GitlabToken => "[REDACTED:gitlab_token]",
+            RedactionKind::ForgejoToken => "[REDACTED:forgejo_token]",
+            RedactionKind::SlackToken => "[REDACTED:slack_token]",
+            RedactionKind::GoogleApiKey => "[REDACTED:google_api_key]",
+            RedactionKind::StripeKey => "[REDACTED:stripe_key]",
+            RedactionKind::BearerToken => "[REDACTED:bearer_token]",
             RedactionKind::ApiKey => "[REDACTED:api_key]",
             RedactionKind::AwsAccessKeyId => "[REDACTED:aws_access_key_id]",
             RedactionKind::PrivateKeyBlock => "[REDACTED:private_key]",
@@ -55,6 +73,12 @@ pub struct RedactionHit {
 
 struct Patterns {
     github: Regex,
+    gitlab: Regex,
+    forgejo: Regex,
+    slack: Regex,
+    google: Regex,
+    stripe: Regex,
+    bearer: Regex,
     api_key: Regex,
     aws: Regex,
     pem: Regex,
@@ -65,7 +89,25 @@ struct Patterns {
 fn patterns() -> &'static Patterns {
     static PATTERNS: OnceLock<Patterns> = OnceLock::new();
     PATTERNS.get_or_init(|| Patterns {
-        github: Regex::new(r"ghp_[A-Za-z0-9]{20,}").expect("github token regex"),
+        // GitHub 有四代前缀：`ghp_`（经典 PAT）、`gho_`（OAuth）、`ghu_`（用户）、`ghs_`（服务）、
+        // `ghr_`（refresh）。只认 `ghp_` 的话，其余四种会原样漏过去。
+        github: Regex::new(r"gh[pousr]_[A-Za-z0-9]{20,}").expect("github token regex"),
+        // GitLab：`glpat-`（PAT）、`gldt-`（部署令牌）、`glrt-`（runner）、`gloas-`（OAuth）。
+        gitlab: Regex::new(r"gl(?:pat|dt|rt|oas)-[A-Za-z0-9_\-]{16,}")
+            .expect("gitlab token regex"),
+        // Codeberg / Forgejo 的令牌没有固定前缀，只能靠**上下文**认：
+        // `Authorization: token <40 hex>`、`?token=<40 hex>`、`--token <40 hex>`。
+        // 单独一串 40 hex 不当凭据（commit sha 也是这个形状）。
+        forgejo: Regex::new(
+            r"(?i)(?:authorization\s*:\s*token|--token[= ]|access_token=|token=)\s*[A-Za-z0-9_\-]{20,}",
+        )
+        .expect("forgejo token regex"),
+        slack: Regex::new(r"xox[abprs]-[A-Za-z0-9\-]{10,}").expect("slack token regex"),
+        google: Regex::new(r"AIza[0-9A-Za-z_\-]{35}").expect("google api key regex"),
+        stripe: Regex::new(r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}").expect("stripe key regex"),
+        // `Bearer <长串>`：JWT 那一类会先被 jwt 收掉，这里收的是其余不透明令牌。
+        // 长度门槛 20 是为了不把 `Bearer abc` 这种示例也当成凭据。
+        bearer: Regex::new(r"(?i)bearer\s+[A-Za-z0-9._\-]{20,}").expect("bearer regex"),
         api_key: Regex::new(r"sk-[A-Za-z0-9_\-]{16,}").expect("api key regex"),
         aws: Regex::new(r"AKIA[0-9A-Z]{16}").expect("aws key regex"),
         pem: Regex::new(
@@ -104,9 +146,20 @@ pub fn redact(input: &str) -> Redaction {
     for (kind, regex) in [
         (RedactionKind::PrivateKeyBlock, &patterns.pem),
         (RedactionKind::GithubToken, &patterns.github),
+        (RedactionKind::GitlabToken, &patterns.gitlab),
+        (RedactionKind::SlackToken, &patterns.slack),
+        (RedactionKind::GoogleApiKey, &patterns.google),
+        (RedactionKind::StripeKey, &patterns.stripe),
         (RedactionKind::AwsAccessKeyId, &patterns.aws),
         (RedactionKind::ApiKey, &patterns.api_key),
         (RedactionKind::Jwt, &patterns.jwt),
+        // 顺序有讲究：`Bearer` 放最后，前面那几类先被各自的规则收走，
+        // 剩下的不透明令牌才归它。反过来的话，一个 `Bearer ghp_xxx` 会被整段吞成
+        // `[REDACTED:bearer_token]`，丢掉"这是 GitHub 令牌"这条更有用的信息。
+        (RedactionKind::BearerToken, &patterns.bearer),
+        // Forgejo 那条要放在最后：它匹配的是整段 `Authorization: token xxx`，
+        // 放在前面会把上面几类能认出来的也一并吞掉。
+        (RedactionKind::ForgejoToken, &patterns.forgejo),
     ] {
         let mut matched = 0usize;
         let replaced = regex.replace_all(&text, |caps: &regex::Captures<'_>| {
@@ -129,11 +182,46 @@ pub fn redact(input: &str) -> Redaction {
 pub fn contains_secret(text: &str) -> bool {
     let patterns = patterns();
     patterns.github.is_match(text)
+        || patterns.gitlab.is_match(text)
+        || patterns.slack.is_match(text)
+        || patterns.google.is_match(text)
+        || patterns.stripe.is_match(text)
+        || patterns.bearer.is_match(text)
+        || patterns.forgejo.is_match(text)
         || patterns.api_key.is_match(text)
         || patterns.aws.is_match(text)
         || patterns.pem.is_match(text)
         || patterns.url_creds.is_match(text)
         || patterns.jwt.is_match(text)
+}
+
+/// 只报**是哪一类**，不带原文（D553）。
+///
+/// 与 [`contains_secret`] 的区别：那个是布尔，给导出那一步用；这个给库体检用——
+/// 用户要知道"这一行里有一份 GitHub 令牌"，而不是"有东西"。**不回传片段**：
+/// 那等于把凭据又抄进报告，报告本身又要被导出、被截图。
+pub fn secret_kinds(text: &str) -> Vec<RedactionKind> {
+    let patterns = patterns();
+    let mut kinds = Vec::new();
+    for (kind, regex) in [
+        (RedactionKind::PrivateKeyBlock, &patterns.pem),
+        (RedactionKind::GithubToken, &patterns.github),
+        (RedactionKind::GitlabToken, &patterns.gitlab),
+        (RedactionKind::SlackToken, &patterns.slack),
+        (RedactionKind::GoogleApiKey, &patterns.google),
+        (RedactionKind::StripeKey, &patterns.stripe),
+        (RedactionKind::AwsAccessKeyId, &patterns.aws),
+        (RedactionKind::ApiKey, &patterns.api_key),
+        (RedactionKind::Jwt, &patterns.jwt),
+        (RedactionKind::UrlCredentials, &patterns.url_creds),
+        (RedactionKind::BearerToken, &patterns.bearer),
+        (RedactionKind::ForgejoToken, &patterns.forgejo),
+    ] {
+        if regex.is_match(text) && !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    kinds
 }
 
 #[cfg(test)]
@@ -195,5 +283,132 @@ mod tests {
         let second = redact(&first.text);
         assert_eq!(first.text, second.text);
         assert!(second.is_clean());
+    }
+    // ---- 第 8 步新认的几类（D553） ----
+
+    /// GitHub 有四代前缀。只认 `ghp_` 的话，另外四种会原样漏过去。
+    #[test]
+    fn all_github_token_prefixes_are_redacted() {
+        for token in [
+            "ghp_0123456789abcdefghijABCDEFGHIJ",
+            "gho_0123456789abcdefghijABCDEFGHIJ",
+            "ghu_0123456789abcdefghijABCDEFGHIJ",
+            "ghs_0123456789abcdefghijABCDEFGHIJ",
+            "ghr_0123456789abcdefghijABCDEFGHIJ",
+        ] {
+            let result = redact(token);
+            assert!(
+                result.text.contains("[REDACTED:github_token]"),
+                "{token} 没被认出来：{}",
+                result.text
+            );
+        }
+    }
+
+    #[test]
+    fn gitlab_tokens_are_redacted() {
+        for token in [
+            "glpat-abcdefghij1234567890",
+            "gldt-abcdefghij1234567890",
+            "glrt-abcdefghij1234567890",
+        ] {
+            let result = redact(&format!("token: {token}"));
+            assert!(
+                result.text.contains("[REDACTED:gitlab_token]"),
+                "{token} 没被认出来：{}",
+                result.text
+            );
+        }
+    }
+
+    #[test]
+    fn slack_google_and_stripe_are_redacted() {
+        let cases = [
+            ("xoxb-1234567890-abcdefghij", "[REDACTED:slack_token]"),
+            (
+                "AIzaSyA1234567890abcdefghijklmnopqrstuv",
+                "[REDACTED:google_api_key]",
+            ),
+            ("sk_live_abcdefghij1234567890", "[REDACTED:stripe_key]"),
+        ];
+        for (token, placeholder) in cases {
+            let result = redact(&format!("key={token}"));
+            assert!(
+                result.text.contains(placeholder),
+                "{token} 没被认出来：{}",
+                result.text
+            );
+            assert!(
+                !result.text.contains(token),
+                "{token} 还在：{}",
+                result.text
+            );
+        }
+    }
+
+    /// `Bearer <长串>` 收得住；`Bearer abc` 这种示例不收。
+    #[test]
+    fn a_bearer_header_is_redacted_but_a_short_word_is_not() {
+        let long = redact("Authorization: Bearer abcdefghij1234567890klmnop");
+        assert!(
+            long.text.contains("[REDACTED:bearer_token]"),
+            "{}",
+            long.text
+        );
+        assert!(
+            !long.text.contains("abcdefghij1234567890klmnop"),
+            "{}",
+            long.text
+        );
+
+        let short = redact("Authorization: Bearer abc");
+        assert!(short.is_clean(), "太短的不当凭据：{}", short.text);
+    }
+
+    /// Forgejo 的令牌没有固定前缀，靠上下文认；单独一串 40 位 hex 不认。
+    #[test]
+    fn a_forgejo_token_needs_context() {
+        let with_context = redact("Authorization: token 0123456789abcdef0123456789abcdef01234567");
+        assert!(
+            with_context.text.contains("[REDACTED:forgejo_token]"),
+            "{}",
+            with_context.text
+        );
+        assert!(
+            !with_context
+                .text
+                .contains("0123456789abcdef0123456789abcdef01234567"),
+            "{}",
+            with_context.text
+        );
+
+        // commit sha 也是 40 位 hex——不能当凭据。
+        let sha = redact("commit 3f2a9c1e7b4d5a6f8e9d0c1b2a3f4e5d6c7b8a90");
+        assert!(sha.is_clean(), "sha 不是凭据：{}", sha.text);
+    }
+
+    /// `Bearer ghp_xxx` 要报成 GitHub 令牌，不是"不透明 bearer"。
+    #[test]
+    fn a_specific_kind_wins_over_the_generic_bearer() {
+        let result = redact("Authorization: Bearer ghp_0123456789abcdefghijABCDEFGHIJ");
+        assert!(
+            result.text.contains("[REDACTED:github_token]"),
+            "{}",
+            result.text
+        );
+        assert_eq!(result.hits[0].kind, RedactionKind::GithubToken);
+    }
+
+    /// `secret_kinds` 只报类型，**不带原文**。
+    #[test]
+    fn secret_kinds_names_types_without_the_text() {
+        let text = "token=ghp_0123456789abcdefghijABCDEFGHIJ 和 sk-abcdefghijklmnop1234567890";
+        let kinds = secret_kinds(text);
+        assert!(kinds.contains(&RedactionKind::GithubToken), "{kinds:?}");
+        assert!(kinds.contains(&RedactionKind::ApiKey), "{kinds:?}");
+        // 占位符里没有原文的任何一段。
+        for kind in &kinds {
+            assert!(!kind.placeholder().contains("ghp_"), "{kind:?}");
+        }
     }
 }

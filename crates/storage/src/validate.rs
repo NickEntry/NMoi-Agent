@@ -49,6 +49,8 @@ pub enum IssueCode {
     BrokenSetting,
     /// `attachments` 的行指向一个盘上不存在的文件（工作区模式下模型可能清过）。
     MissingAttachmentFile,
+    /// 某一列里躺着明文凭据（D553）：导入的备份、工具回执里的鉴权头、模型抄进来的 `.env`。
+    PlaintextSecret,
 }
 
 impl IssueCode {
@@ -70,6 +72,7 @@ impl IssueCode {
             IssueCode::DividerNothingBelow => "divider_nothing_below",
             IssueCode::BrokenSetting => "broken_setting",
             IssueCode::MissingAttachmentFile => "missing_attachment_file",
+            IssueCode::PlaintextSecret => "plaintext_secret",
         }
     }
 }
@@ -86,6 +89,10 @@ pub enum Repair {
     RewriteClock,
     /// 把时间戳夹到合理区间（原值进隔离区）。
     ClampTimestamp,
+    /// 把明文凭据那几段换成占位符，**其余文字一个字不动**（D553）。
+    ///
+    /// 不整行删：那条消息的其余内容还是用户的东西，为了一个令牌扔掉一段对话不值。
+    RedactSecrets,
     /// 无法自动修复，只能人工处理。
     None,
 }
@@ -194,15 +201,21 @@ pub enum Block {
     Dividers,
     Archive,
     Attachments,
+    /// 明文凭据（D553）：**单独一块**，因为它与"结构坏了"是两件事。
+    ///
+    /// 合进别的块会有两个问题：① 用户点"会话结构 → 一键清理"时不该顺手脱敏；
+    /// ② 这一块的修复动作是"改内容"，与别处的"隔离 / 删行"不同类。
+    Secrets,
 }
 
 impl Block {
-    pub const ALL: [Block; 5] = [
+    pub const ALL: [Block; 6] = [
         Block::Settings,
         Block::Sessions,
         Block::Dividers,
         Block::Archive,
         Block::Attachments,
+        Block::Secrets,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -212,6 +225,7 @@ impl Block {
             Block::Dividers => "dividers",
             Block::Archive => "archive",
             Block::Attachments => "attachments",
+            Block::Secrets => "secrets",
         }
     }
 
@@ -223,6 +237,7 @@ impl Block {
             Block::Dividers => "上下文分界线",
             Block::Archive => "归档",
             Block::Attachments => "附件",
+            Block::Secrets => "明文凭据",
         }
     }
 
@@ -239,6 +254,8 @@ impl Block {
             Block::Archive => true,
             // 孤儿附件行删掉；盘上文件不动（可能是用户自己的）。
             Block::Attachments => true,
+            // 明文凭据：原地脱敏（只换命中的那几段）。
+            Block::Secrets => true,
         }
     }
 }
@@ -291,6 +308,7 @@ fn block_of(code: IssueCode) -> Block {
         | IssueCode::DividerNothingBelow => Block::Dividers,
         IssueCode::MissingArchiveRef | IssueCode::ArchiveHashMismatch => Block::Archive,
         IssueCode::MissingAttachmentFile => Block::Attachments,
+        IssueCode::PlaintextSecret => Block::Secrets,
         // 其余都是消息/单元层面的结构问题。
         IssueCode::OrphanMessage
         | IssueCode::MalformedToolCalls
@@ -362,6 +380,12 @@ pub fn scan_blocks(
     }
     if scope.deep() && want(Block::Dividers) {
         issues.extend(check_dividers(conn, scope)?);
+    }
+    // 明文凭据（D553）：与结构无关，只与**内容**有关，所以它跟 `deep` 走——
+    // 开库那一步（`Scope::Structure`）不扫它：一个 15 MB 的库全表过一遍正则
+    // 要几百毫秒，而"开库"是每一屏都要付一次的代价。
+    if scope.deep() && want(Block::Secrets) {
+        issues.extend(check_secrets(conn, scope)?);
     }
 
     let scanned: usize = match scope {
@@ -443,6 +467,101 @@ fn check_settings(conn: &Connection) -> Result<Vec<Issue>, rusqlite::Error> {
 /// （`notes/design/storage-management.md` §4 那条）。
 ///
 /// 老库的 BLOB 行（`path` 为 NULL）不算：它的字节在库里，没有盘上文件是正常的。
+/// 明文凭据扫描（D553，P7.5 第 8 步）。
+///
+/// 防的是"**别的路径**把明文凭据写进库"——导入的备份、MCP 工具回执里带的
+/// `Authorization` 头、模型把一段 `.env` 抄进正文、归档里那份原始工具输出。
+/// L1/L2 管的是"我们主动存的那几份密钥"；这一条管的是**被动漏进来的那些**。
+///
+/// # 为什么是 Warning 而不是 Blocking
+///
+/// 一条凭据漏进库里，说明**已经**漏了。阻塞开库不会让它消失，只会让用户
+/// 连"去把它删掉"这个界面都打不开——那是把"一条脏数据"放大成"应用打不开"（D449 的老账）。
+///
+/// 所以：报出来、点名在哪一列、给一个能一键脱敏的动作。
+///
+/// # 修复动作是"原地脱敏"，不是"删这一行"
+///
+/// 那条消息的**其余内容还是用户的东西**。删掉整行等于为了一个令牌扔掉一段对话。
+/// `Repair::RedactSecrets` 把命中的那几段换成 `[REDACTED:…]`，别的字一个不动。
+fn check_secrets(conn: &Connection, scope: Scope<'_>) -> Result<Vec<Issue>, rusqlite::Error> {
+    use nmoi_core::redact::secret_kinds;
+
+    let conv = session_of(scope);
+    let mut issues = Vec::new();
+
+    // 要扫的列：**所有能存文本的地方**。少扫一处，那一处就是"看起来干净"的假象。
+    //
+    // | 表 | 列 | 为什么在这儿 |
+    // |---|---|---|
+    // | `message_parts` | `body` | 正文 / 思考 / 工具参数 / 工具结果**全在这里**（v16 之后 `messages` 上那三列已删） |
+    // | `message_versions` | `origin_message` / `tooledit_message` / `reasoning` | 版本：三列都可能脏（v10 改过名） |
+    // | `archive` | `content` | 归档：被换下去的大块工具输出原文 |
+    // | `settings` | `payload` | 设置：自定义 Header 里可能写了明文鉴权头 |
+    //
+    // **`messages` 上已经没有正文列了**（v16 的 `DROP COLUMN content / reasoning / tool_calls`）。
+    // 早先按"messages.content"去写会直接 `no such column` —— 那种错只有真跑才看得见。
+    let queries: [(&str, &str); 4] = [
+        (
+            "message_parts",
+            "SELECT message_id || '/' || part_id, body FROM message_parts
+              WHERE (?1 IS NULL OR message_id IN
+                     (SELECT id FROM messages WHERE conv_id = ?1))",
+        ),
+        // 列名是 `origin_message` / `tooledit_message`（v10 从 raw_text / edited_text 改名），
+        // 另外还有一个 `reasoning`——思考也存了版本。三列拼起来一起扫。
+        (
+            "message_versions",
+            "SELECT message_id || '/' || version_no,
+                    origin_message || COALESCE(tooledit_message, '') || COALESCE(reasoning, '')
+               FROM message_versions
+              WHERE (?1 IS NULL OR message_id IN
+                     (SELECT id FROM messages WHERE conv_id = ?1))",
+        ),
+        (
+            "archive",
+            "SELECT ref, content FROM archive WHERE (?1 IS NULL OR conv_id = ?1)",
+        ),
+        // `settings` 没有 `conv_id`：它是全局的，只查这一条会话时也照扫——
+        // 一份脏的自定义 Header 与"当前在看哪条会话"无关。
+        (
+            "settings",
+            "SELECT scope || '/' || doc_key, payload FROM settings
+              WHERE (?1 IS NOT NULL OR ?1 IS NULL)",
+        ),
+    ];
+
+    for (table, sql) in queries {
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map([conv], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (key, text) = row?;
+            let kinds = secret_kinds(&text);
+            if kinds.is_empty() {
+                continue;
+            }
+            // 只说"哪一类"，**不回传片段**：报告本身也要被导出、被截图。
+            let names: Vec<&str> = kinds.iter().map(|kind| kind.placeholder()).collect();
+            issues.push(Issue::new(
+                IssueCode::PlaintextSecret,
+                Severity::Warning,
+                table,
+                key.clone(),
+                None,
+                format!(
+                    "{table} 的 {key} 里有明文凭据：{}。\
+                     一键脱敏会把那几段换成占位符，其余文字一个字不动。",
+                    names.join("、")
+                ),
+                Repair::RedactSecrets,
+            ));
+        }
+    }
+    Ok(issues)
+}
+
 fn check_attachments(conn: &Connection, scope: Scope<'_>) -> Result<Vec<Issue>, rusqlite::Error> {
     let conv = session_of(scope);
     let mut stmt = conn.prepare(

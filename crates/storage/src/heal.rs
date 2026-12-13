@@ -11,7 +11,9 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::repo::StorageError;
-use crate::validate::{now_ms, Issue, IssueCode, Repair, SemanticReport, Severity, MIN_SANE_MS};
+use crate::validate::{
+    now_ms, Block, Issue, IssueCode, Repair, SemanticReport, Severity, MIN_SANE_MS,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveredAction {
@@ -70,8 +72,13 @@ pub fn restore_defaults(
             });
             continue;
         }
-        if issue.severity != Severity::Blocking {
-            // 警告项也可以修，但默认不动：它们不阻塞启动。
+        if issue.severity != Severity::Blocking && issue.block != Block::Secrets {
+            // 警告项默认不动：它们不阻塞启动。
+            //
+            // **凭据那一块是例外**（D553）：它的严重度是 `Warning`（不该因为一条令牌
+            // 就把整库锁成打不开），但它**该被修**——"有明文凭据在库里"与
+            // "有个时间戳可疑"不是一回事。判据按块走，不按严重度走：
+            // 严重度说的是"要不要拦住启动"，块说的是"这属于哪一类问题"。
             out.skipped.push(SkippedAction {
                 issue_id: issue.id.clone(),
                 reason: "警告项，不需要阻塞修复".into(),
@@ -195,7 +202,202 @@ fn apply_repair(
             }))
         }
         Repair::None => Ok(None),
+        // 明文凭据（D553）：**原地脱敏**，不隔离、不删行。
+        //
+        // 与其他分支的根本区别：别的修复是"这一行不能要了"，这一条是
+        // "这一行里有一小段不能要了"。所以先把它原样抄进隔离区（万一用户想对照），
+        // 再把命中的那几段换成占位符，其余文字一个字不动。
+        Repair::RedactSecrets => {
+            let Some(before) = read_secret_row(conn, issue)? else {
+                return Ok(None);
+            };
+            let quarantine_id =
+                quarantine_row(conn, issue.table, &issue.row_key, issue.code, &before, now)?;
+            let changed = redact_secret_row(conn, issue)?;
+            if changed == 0 {
+                // 读到了、但正则一个也没命中：说明这一条已经被人手动改干净了。
+                // 不当成"修好了"——隔离区那条留着，跳过这一项。
+                return Ok(None);
+            }
+            log_recovery(conn, batch_id, issue, &quarantine_id, now)?;
+            Ok(Some(RecoveredAction {
+                issue_id: issue.id.clone(),
+                action: issue.repair,
+                table: issue.table.to_string(),
+                row_key: issue.row_key.clone(),
+                quarantine_id,
+            }))
+        }
     }
+}
+
+/// 把要脱敏的那一行读成 JSON（给隔离区留底用）。
+///
+/// 与 [`read_row_json`] 分开是因为这两件事允许的表不一样：那个只认三张表
+/// （隔离流程只对它们有意义），而这个要认 `check_secrets` 扫的那四处。
+fn read_secret_row(conn: &Connection, issue: &Issue) -> Result<Option<String>, StorageError> {
+    // `Issue::table` 就是 `check_secrets` 里写的那一段（`message_parts` / `archive` /
+    // `settings`），没有"表.列"的写法——那是我中途改过一版留下的，现在不成立了。
+    let base = issue.table.split('.').next().unwrap_or(issue.table);
+    let (key_column, key) = match base {
+        "archive" => ("ref", issue.row_key.as_str()),
+        "settings" => {
+            // `settings` 的主键是两列，row_key 是拼出来的 `scope/doc_key`。
+            let (scope, doc_key) = issue.row_key.split_once('/').ok_or_else(|| {
+                StorageError::Inconsistent("settings 的 row_key 不是 scope/key".into())
+            })?;
+            let payload: Option<String> = conn
+                .query_row(
+                    "SELECT payload FROM settings WHERE scope = ?1 AND doc_key = ?2",
+                    rusqlite::params![scope, doc_key],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            return Ok(payload.map(|text| serde_json::json!({ "payload": text }).to_string()));
+        }
+        "message_parts" | "message_versions" => {
+            let (message, part) = issue
+                .row_key
+                .split_once('/')
+                .ok_or_else(|| StorageError::Inconsistent("row_key 不是 消息/块".into()))?;
+            let column = if base == "message_parts" {
+                "body"
+            } else {
+                "origin_message"
+            };
+            let text: Option<String> = conn
+                .query_row(
+                    &format!(
+                        "SELECT {column} FROM {base} WHERE message_id = ?1 AND {} = ?2",
+                        if base == "message_parts" {
+                            "part_id"
+                        } else {
+                            "version_no"
+                        }
+                    ),
+                    rusqlite::params![message, part],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            return Ok(text.map(|text| serde_json::json!({ "text": text }).to_string()));
+        }
+        _ => return Ok(None),
+    };
+    read_row_json(conn, base, key_column, key)
+}
+
+/// 原地脱敏：把命中那几段换成占位符。返回改了几列（0 = 没命中，什么也没动）。
+fn redact_secret_row(conn: &Connection, issue: &Issue) -> Result<usize, StorageError> {
+    use nmoi_core::redact::redact;
+
+    let base = issue.table.split('.').next().unwrap_or(issue.table);
+    let mut changed = 0usize;
+
+    // 每一处要改的（列名, 定位条件, 参数）。
+    //
+    // 一条消息可能有三列同时脏（正文 + 思考 + 块），所以要逐列过一遍，
+    // 而不是"改完第一处就 return"。
+    // `messages` 上没有正文列（v16 把 content / reasoning / tool_calls 都删了），
+    // 所以这里没有那一支——要脱敏的文字全在 `message_parts` 与 `message_versions` 里。
+    match base {
+        "message_parts" => {
+            let Some((message, part)) = issue.row_key.split_once('/') else {
+                return Ok(0);
+            };
+            let current: Option<String> = conn
+                .query_row(
+                    "SELECT body FROM message_parts WHERE message_id = ?1 AND part_id = ?2",
+                    rusqlite::params![message, part],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(text) = current {
+                let cleaned = redact(&text);
+                if !cleaned.is_clean() {
+                    conn.execute(
+                        "UPDATE message_parts SET body = ?1 WHERE message_id = ?2 AND part_id = ?3",
+                        rusqlite::params![cleaned.text, message, part],
+                    )?;
+                    changed += 1;
+                }
+            }
+        }
+        "message_versions" => {
+            let Some((message, version)) = issue.row_key.split_once('/') else {
+                return Ok(0);
+            };
+            // 三列都可能脏（v10 之后叫 origin_message / tooledit_message，另有 reasoning）。
+            for column in ["origin_message", "tooledit_message", "reasoning"] {
+                let current: Option<String> = conn
+                    .query_row(
+                        &format!(
+                            "SELECT {column} FROM message_versions
+                              WHERE message_id = ?1 AND version_no = ?2"
+                        ),
+                        rusqlite::params![message, version],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                let Some(text) = current else { continue };
+                let cleaned = redact(&text);
+                if cleaned.is_clean() {
+                    continue;
+                }
+                conn.execute(
+                    &format!(
+                        "UPDATE message_versions SET {column} = ?1
+                          WHERE message_id = ?2 AND version_no = ?3"
+                    ),
+                    rusqlite::params![cleaned.text, message, version],
+                )?;
+                changed += 1;
+            }
+        }
+        "archive" => {
+            let current: Option<String> = conn
+                .query_row(
+                    "SELECT content FROM archive WHERE ref = ?1",
+                    [&issue.row_key],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(text) = current {
+                let cleaned = redact(&text);
+                if !cleaned.is_clean() {
+                    conn.execute(
+                        "UPDATE archive SET content = ?1 WHERE ref = ?2",
+                        rusqlite::params![cleaned.text, issue.row_key],
+                    )?;
+                    changed += 1;
+                }
+            }
+        }
+        "settings" => {
+            let Some((scope, doc_key)) = issue.row_key.split_once('/') else {
+                return Ok(0);
+            };
+            let current: Option<String> = conn
+                .query_row(
+                    "SELECT payload FROM settings WHERE scope = ?1 AND doc_key = ?2",
+                    rusqlite::params![scope, doc_key],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(text) = current {
+                let cleaned = redact(&text);
+                if !cleaned.is_clean() {
+                    conn.execute(
+                        "UPDATE settings SET payload = ?1 WHERE scope = ?2 AND doc_key = ?3",
+                        rusqlite::params![cleaned.text, scope, doc_key],
+                    )?;
+                    changed += 1;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(changed)
 }
 
 /// 撤销最近一批恢复：把隔离区的原始 JSON 整行写回。
