@@ -586,6 +586,73 @@ mod tests {
         (session, unit)
     }
 
+    // ---- D564：归档哈希坏了要能在体检里看见（审查 L-05）----
+    //
+    // `verify_archive_hashes` 早就写好了，但全仓没有调用点——所以"归档内容被改写
+    // 或截断"平时永远发现不了。接进 `Block::Archive` 的 deep 档，并降成 Warning：
+    // 内容是坏的这个事实用户该知道，但不该因此让整库打不开（那会让他连去看的界面都没有）。
+
+    #[test]
+    fn a_tampered_archive_shows_up_as_a_warning() {
+        use nmoi_core::archive::{ArchiveEntry, Origin};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let mut storage = open_ready(&path);
+        let session = storage
+            .create_conversation("哈希", "device-a", "default")
+            .unwrap();
+        let entry = ArchiveEntry::new_redacted(
+            "原始归档内容".to_string(),
+            SourceTag::ToolResult,
+            Origin {
+                session,
+                message: MessageId::new(session, 1),
+                turn: 1,
+            },
+            5,
+            1_700_000_000_000,
+        );
+        let rf = storage.put_archive(session, entry).unwrap();
+
+        // 干净的时候不该报。
+        let clean = storage
+            .scan_blocks(validate::Scope::All, &[validate::Block::Archive])
+            .unwrap();
+        assert!(
+            !clean
+                .summary()
+                .contains_key(validate::IssueCode::ArchiveHashMismatch.as_str()),
+            "干净的归档不该报哈希问题：{:?}",
+            clean.summary()
+        );
+
+        // 绕过接口直接改内容（模拟"被别的路径改写"）。
+        storage
+            .conn
+            .execute(
+                "UPDATE archive SET content = '被改过了' WHERE ref = ?1",
+                [rf.to_string()],
+            )
+            .unwrap();
+
+        let report = storage
+            .scan_blocks(validate::Scope::All, &[validate::Block::Archive])
+            .unwrap();
+        let hit = report
+            .issues
+            .iter()
+            .find(|issue| issue.code == validate::IssueCode::ArchiveHashMismatch)
+            .expect("哈希不一致必须报出来");
+        assert_eq!(
+            hit.severity,
+            validate::Severity::Warning,
+            "这一条不该阻塞开库——它修不了，拦住只会让用户连界面都打不开"
+        );
+        // 关键：体检报出来了，而且**库照常能开**。
+        assert!(!report.has_blocking());
+    }
+
     // ---- D557：迁移前的副本必须包含 WAL 里的已提交事务（审查 F-02）----
     //
     // `std::fs::copy` 只复制主文件。`configure` 已经把 journal_mode 设成 WAL，
@@ -673,7 +740,6 @@ mod tests {
     #[test]
     fn redacting_an_archive_closes_all_three_loops() {
         use nmoi_core::archive::{ArchiveEntry, Origin};
-        use nmoi_core::ids::ArchiveRef;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app.db");

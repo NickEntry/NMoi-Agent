@@ -800,6 +800,20 @@ fn under<'p>(path: &'p str, prefix: &str) -> Option<&'p str> {
     path.strip_prefix(prefix)?.strip_prefix('/')
 }
 
+/// 这个相对路径在**那个 Workspace 里**存不存在（D563 / 审查 L-03）。
+///
+/// 为什么不写 `root.join(rest).exists()`：`join` 不解析 `..`，所以
+/// `/archive/../../etc/shadow` 能问出根外某个路径在不在——那不是内容泄露，
+/// 但确实是"根外信息"。走 `Workspace::resolve` 之后，越界的路径直接是错误，
+/// 与"这里没有这个文件"分得开。
+fn exists_in(workspace: &Workspace, relative: &str) -> bool {
+    match workspace.resolve(relative) {
+        Ok(path) => path.exists(),
+        // 越界 / 空路径：当作"没有"。调用方给的那句"不在"是准确的。
+        Err(_) => false,
+    }
+}
+
 /// 把 `path` 解析成"哪个根 + 哪个相对路径"。
 ///
 /// `/tmp` 与 `/archive` 没有会话上下文时**报错，不回落**：回落到宿主 `/tmp`
@@ -820,19 +834,22 @@ fn target<'a>(
                     .to_string(),
             ));
         };
-        if !rest.is_empty() && !root.join(rest).exists() {
-            return Err(ToolOutcome::failed(format!(
-                "取不到了：`{trimmed}` 不在。这一轮的那段归档已经没了\
-                 （会话删掉时整目录一起删，重新生成的历史也不会补回来）；\
-                 只能按标记那一行里的 token 数与描述处理，别再假设原文还在。"
-            )));
-        }
         let opened = Workspace::open(root).map_err(|error| {
             ToolOutcome::failed(format!(
                 "会话归档目录建不出来（{}）：{error}",
                 root.display()
             ))
         })?;
+        // 存在性检查**走 Workspace**（D563 / 审查 L-03）：以前是
+        // `root.join(rest).exists()`——它不解析 `..`，于是 `/archive/../../etc/shadow`
+        // 能问出"根外某个路径在不在"。虽然不是内容泄露，但那是根外信息。
+        if !rest.is_empty() && !exists_in(&opened, rest) {
+            return Err(ToolOutcome::failed(format!(
+                "取不到了：`{trimmed}` 不在。这一轮的那段归档已经没了\
+                 （会话删掉时整目录一起删，重新生成的历史也不会补回来）；\
+                 只能按标记那一行里的 token 数与描述处理，别再假设原文还在。"
+            )));
+        }
         return Ok(Target {
             workspace: std::borrow::Cow::Owned(opened),
             path: if rest.is_empty() {
@@ -853,18 +870,18 @@ fn target<'a>(
                     .to_string(),
             ));
         };
-        if !rest.is_empty() && !root.join(rest).exists() {
-            return Err(ToolOutcome::failed(format!(
-                "没有这张图：`{trimmed}`。这一轮的附件目录里只有发进来过的图；\
-                 先用 `list_dir` 的 `/images` 看一眼有什么。"
-            )));
-        }
         let opened = Workspace::open(root).map_err(|error| {
             ToolOutcome::failed(format!(
                 "会话附件目录建不出来（{}）：{error}",
                 root.display()
             ))
         })?;
+        if !rest.is_empty() && !exists_in(&opened, rest) {
+            return Err(ToolOutcome::failed(format!(
+                "没有这张图：`{trimmed}`。这一轮的附件目录里只有发进来过的图；\
+                 先用 `list_dir` 的 `/images` 看一眼有什么。"
+            )));
+        }
         return Ok(Target {
             workspace: std::borrow::Cow::Owned(opened),
             path: if rest.is_empty() {
@@ -885,14 +902,14 @@ fn target<'a>(
                     .to_string(),
             ));
         };
-        if !rest.is_empty() && !root.join(rest).exists() {
+        let opened = Workspace::open(root).map_err(|error| {
+            ToolOutcome::failed(format!("技能目录打不开（{}）：{error}", root.display()))
+        })?;
+        if !rest.is_empty() && !exists_in(&opened, rest) {
             return Err(ToolOutcome::failed(format!(
                 "技能里没有这个文件：`{trimmed}`。先用 `list_dir` 的 `/skills` 看一眼有什么。"
             )));
         }
-        let opened = Workspace::open(root).map_err(|error| {
-            ToolOutcome::failed(format!("技能目录打不开（{}）：{error}", root.display()))
-        })?;
         return Ok(Target {
             workspace: std::borrow::Cow::Owned(opened),
             path: if rest.is_empty() {
@@ -913,18 +930,18 @@ fn target<'a>(
                     .to_string(),
             ));
         };
-        if !rest.is_empty() && !root.join(rest).exists() {
-            return Err(ToolOutcome::failed(format!(
-                "没有这个文件：`{trimmed}`。这一轮的附件目录里只有用户发来的那些文件；\
-                 先用 `list_dir` 的 `/chat` 看一眼有什么。"
-            )));
-        }
         let opened = Workspace::open(root).map_err(|error| {
             ToolOutcome::failed(format!(
                 "会话文件目录建不出来（{}）：{error}",
                 root.display()
             ))
         })?;
+        if !rest.is_empty() && !exists_in(&opened, rest) {
+            return Err(ToolOutcome::failed(format!(
+                "没有这个文件：`{trimmed}`。这一轮的附件目录里只有用户发来的那些文件；\
+                 先用 `list_dir` 的 `/chat` 看一眼有什么。"
+            )));
+        }
         // `/chat` **可写**（用户 2026-11-22 明确：kelivo 那边是只读，我们这边要能写）。
         // 但它是"用户发来的原文件"，工具描述里写了不建议动——这里不拦，只提示。
         return Ok(Target {

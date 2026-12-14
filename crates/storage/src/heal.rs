@@ -334,6 +334,18 @@ fn read_secret_row(conn: &Connection, issue: &Issue) -> Result<Option<String>, S
         "archive" => ("ref", issue.row_key.as_str()),
         "settings" => {
             // `settings` 的主键是两列，row_key 是拼出来的 `scope/doc_key`。
+            //
+            // **从左边切**（D564 / 审查 L-04）：`scope` 是枚举里那几个固定串
+            // （`conversation` / `assistant` / `preset` …），**永远不含 `/`**；
+            // 而 `doc_key` 自己可能带（`watch/<会话 id>`、`annotations/<会话 id>`、
+            // `<预设 id>/<词条 id>`）。所以第一个 `/` 是分界，后面整段都属于 doc_key。
+            //
+            // 从右边切是错的（试过）：`conversation/watch/abc` 会切成
+            // scope=`conversation/watch`，那一行查不到，脱敏静默失效。
+            //
+            // 审查担心的是"`scope` 里将来出现 `/`"——那要改的是 `Scope` 的取值，
+            // 不是这里：真到了那一天，应该把 row_key 换成结构化编码（长度前缀或 JSON），
+            // 而不是靠调换切的方向。这一条记在 todo 的 L-04 里。
             let (scope, doc_key) = issue.row_key.split_once('/').ok_or_else(|| {
                 StorageError::Inconsistent("settings 的 row_key 不是 scope/key".into())
             })?;

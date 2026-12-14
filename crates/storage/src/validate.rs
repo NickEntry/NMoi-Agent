@@ -377,6 +377,11 @@ pub fn scan_blocks(
     }
     if scope.deep() && want(Block::Archive) {
         issues.extend(check_missing_refs(conn, scope)?);
+        // 归档内容哈希（D564 / 审查 L-05）：`verify_archive_hashes` 早就写好了，
+        // 但**全仓没有调用点**——所以"归档内容被改写或截断"平时永远发现不了。
+        // 挂在 `Block::Archive` 的 deep 档：它要读每一条归档的全文算哈希，
+        // 大库上很慢，只该在「调试 → 库体检」里跑。
+        issues.extend(check_archive_hashes(conn, scope)?);
     }
     if scope.deep() && want(Block::Dividers) {
         issues.extend(check_dividers(conn, scope)?);
@@ -730,6 +735,45 @@ fn check_unpaired_calls(
         ));
     }
     Ok(issues)
+}
+
+/// 归档内容哈希校验，按 scope 收窄（D564 / 审查 L-05）。
+///
+/// [`verify_archive_hashes`] 是"全表扫一遍"的裸函数，而且它报的是
+/// `Severity::Blocking` + `Repair::None`——那种组合会让库被拦住、而用户点不动任何东西。
+/// 这里包一层：按 scope 收窄，并且**降成 Warning**。
+///
+/// 判据是"这条记录坏没坏"与"能不能开库"是两件事：归档内容被改写说明有人动过它，
+/// 用户该知道；但把它变成"整库打不开"，他连去看一眼的界面都没有。
+fn check_archive_hashes(
+    conn: &Connection,
+    scope: Scope<'_>,
+) -> Result<Vec<Issue>, rusqlite::Error> {
+    // 全表扫太慢，而 deep 档已经只在「库体检」里跑了，这里给个上限兜底：
+    // 超过就只报前 N 条——"有几条坏的"比"扫不完"有用。
+    const LIMIT: usize = 500;
+    let raw = verify_archive_hashes(conn, LIMIT)?;
+    let conv = session_of(scope);
+    let mut out = Vec::new();
+    for issue in raw {
+        // 会话范围：只报这个会话里的归档。
+        if let Some(conv) = conv {
+            let belongs: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM archive WHERE ref = ?1 AND conv_id = ?2",
+                rusqlite::params![issue.row_key, conv],
+                |row| row.get(0),
+            )?;
+            if belongs == 0 {
+                continue;
+            }
+        }
+        out.push(Issue {
+            severity: Severity::Warning,
+            repair: Repair::None,
+            ..issue
+        });
+    }
+    Ok(out)
 }
 
 fn check_missing_refs(conn: &Connection, scope: Scope<'_>) -> Result<Vec<Issue>, rusqlite::Error> {

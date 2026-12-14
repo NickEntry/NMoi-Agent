@@ -234,12 +234,31 @@ fn parse_credentials(root: &Value) -> Result<Vec<ForgeCredential>, FfiError> {
 
 /// 一个随机前缀（反滥用那一道）。**不落日志**。
 ///
-/// # 为什么混一个计数器
+/// # 从系统熵源取（D562 / 审查 L-02）
 ///
-/// 只取 `SystemTime::now()` 的话，在时钟精度被裁到毫秒的容器里（本机就是这样），
-/// 连着两次调用会拿到**同一个纳秒值**——前缀退化成同一个串，而那意味着
-/// "重启一次网关，旧前缀还有效"。混一个只增不减的计数器，两次调用必然不同。
+/// 原来是"时间 + pid + 计数器"混出来的：本机时钟精度被裁到毫秒，所以要混计数器
+/// 才保证两次不同。但那个串的**可预测性**很高——知道大概时间的人能缩到很小一个范围，
+/// 而这一道本来就是挡"别的应用蹭端口"的，可猜的前缀等于没有。
+///
+/// 现在直接读 `/dev/urandom`。读不到才退回旧算法（宁可弱一点，也不要起不来网关）。
 fn random_prefix() -> String {
+    if let Some(text) = from_urandom(8) {
+        return text;
+    }
+    fallback_prefix()
+}
+
+/// 从 `/dev/urandom` 取 `bytes` 字节，十六进制。读不到给 `None`。
+fn from_urandom(bytes: usize) -> Option<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open("/dev/urandom").ok()?;
+    let mut buf = vec![0u8; bytes];
+    file.read_exact(&mut buf).ok()?;
+    Some(buf.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// 旧算法（时间 + pid + 计数器）。只在没有 `/dev/urandom` 时用。
+fn fallback_prefix() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -266,6 +285,22 @@ fn random_prefix() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- D562：前缀从系统熵源取（审查 L-02）----
+    //
+    // 「十六进制、16 位、两次不同」那条原有的测试已经覆盖（`prefix_is_hex_and_sixteen_long`
+    // 与 `two_prefixes_differ`），这里只补一条换了生成方式之后才需要的。
+
+    #[test]
+    fn prefix_is_accepted_by_the_start_endpoint_filter() {
+        // 网关那条路对前缀有字符校验（只许字母数字）。十六进制能过——
+        // 这一条防的是"换了生成方式之后前缀被自己那一层挡掉"。
+        let prefix = random_prefix();
+        assert!(
+            prefix.chars().all(|ch| ch.is_ascii_alphanumeric()),
+            "前缀过不了启动时的字符校验：{prefix}"
+        );
+    }
 
     #[test]
     fn gitconfig_rewrites_both_forges() {

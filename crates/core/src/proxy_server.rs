@@ -235,7 +235,8 @@ fn handle_client(
     read_exact(&mut client, &mut plen)?;
     let mut password = vec![0u8; plen[0] as usize];
     read_exact(&mut client, &mut password)?;
-    let ok = name == user.as_bytes() && password == pass.as_bytes();
+    let ok =
+        constant_time_eq(&name, user.as_bytes()) & constant_time_eq(&password, pass.as_bytes());
     client
         .write_all(&[0x01, if ok { 0 } else { 1 }])
         .map_err(|error| TransportError::Io(format!("回认证: {error}")))?;
@@ -322,6 +323,26 @@ fn handle_client(
 }
 
 /// 双向搬字节。两条线程各管一个方向，任一端 EOF 就结束。
+/// 恒定时间比较（D562 / 审查 L-01）。
+///
+/// 普通的 `==` 在第一个不同的字节上就返回，于是"前几个字节对了几次"能从耗时上看出来。
+/// 本地 SOCKS5 的用户名/密码是这样比的，威胁模型是"同设备上另一个进程"——
+/// 而 loopback 是全设备共享的（`secrets.md` §1）。
+///
+/// 长度不同也走完整轮比较：先比长度再早退，等于把"密码多长"漏出去。
+/// 这里不追求密码学级的严格（那要 `subtle`），只把"逐字节早退"这一条去掉。
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    let mut diff = (left.len() ^ right.len()) as u8;
+    let len = left.len().max(right.len());
+    for index in 0..len {
+        // 越界的那一侧按 0 参与比较：长度差已经记在 `diff` 里了。
+        let a = left.get(index).copied().unwrap_or(0);
+        let b = right.get(index).copied().unwrap_or(0);
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
 fn pump(client: TcpStream, remote: TcpStream) {
     let client_read = match client.try_clone() {
         Ok(stream) => stream,
