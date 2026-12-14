@@ -107,6 +107,10 @@ impl Scope {
     ///
     /// 现在这个 match 本身**就是全部变体的清单**（穷尽，加变体时编译会把人引到这里），
     /// 测试遍历的是**它**，不是 `ALL`。于是"在 `ALL` 里找不到自己"必然被撞上。
+    ///
+    /// `#[cfg(test)]`：它只服务那两条测试，非测试编译里用不上
+    /// （不加的话 clippy 的 `-D warnings` 会把它判成死代码）。
+    #[cfg(test)]
     const fn every_variant() -> &'static [Scope] {
         &[
             Scope::ModelOverrides,
