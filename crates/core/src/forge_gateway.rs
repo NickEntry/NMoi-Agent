@@ -58,6 +58,14 @@ pub struct ForgeGateway {
     stopped: Arc<AtomicBool>,
     /// 审计。有上限，界面上读它画那一页。
     audit: Arc<Mutex<Vec<AuditRow>>>,
+    /// 凭据那一份的**可写**句柄（D558 / 审查 F-06）。
+    ///
+    /// 以前凭据是启动时复制进 `Shared` 的一份不可变快照：用户吊销令牌、或者把
+    /// 「允许写入」关掉之后，**已经起着的网关仍然拿着旧的那一份**——它照样能 push，
+    /// 直到用户手动重启应用。而重启会换端口，容器里的 `gitconfig` 又成了旧的。
+    ///
+    /// 所以留一个句柄：`update` 就地换掉，端口与前缀都不变。
+    shared: Arc<Shared>,
 }
 
 impl ForgeGateway {
@@ -77,11 +85,14 @@ impl ForgeGateway {
 
         let shared = Arc::new(Shared {
             transport,
-            credentials,
+            credentials: std::sync::RwLock::new(credentials),
             prefix: prefix.clone(),
             audit: Arc::clone(&audit),
         });
         let flag = Arc::clone(&stopped);
+        // 线程里那一份是克隆的：`shared` 自己还要留在 `ForgeGateway` 上，
+        // `update` 靠它就地换凭据（D558）。
+        let thread_shared = Arc::clone(&shared);
         std::thread::Builder::new()
             .name("forge-gateway".into())
             .spawn(move || {
@@ -90,7 +101,7 @@ impl ForgeGateway {
                         break;
                     }
                     let Ok(stream) = incoming else { continue };
-                    let shared = Arc::clone(&shared);
+                    let shared = Arc::clone(&thread_shared);
                     // 每条连接一条线程：git 会并发开好几条（fetch 的多个 pack）。
                     // 串行处理会让一个慢 fetch 把整次 clone 拖死。
                     std::thread::spawn(move || {
@@ -104,7 +115,23 @@ impl ForgeGateway {
             prefix,
             stopped,
             audit,
+            shared,
         })
+    }
+
+    /// 换掉凭据（D558）。**端口与前缀都不变**，所以容器里的 `gitconfig` 不用重写。
+    ///
+    /// 为什么不是"停掉再起一个"：重启会换端口（`bind("127.0.0.1:0")`），
+    /// 而容器里的 `gitconfig` 里写的是旧端口——那条 `insteadOf` 就指向一个没人听的端口，
+    /// 用户看到的是"git 突然连不上了"。换凭据是原地的事，不该牵动端口。
+    ///
+    /// 传空表 = 吊销所有：之后的请求一律 403 并说明"没配凭据"，
+    /// 而不是继续拿着旧令牌跑（审查 F-06 报的就是这个）。
+    pub fn update(&self, credentials: Vec<ForgeCredential>) {
+        if let Ok(mut held) = self.shared.credentials.write() {
+            // 旧的先 drop：`SecretHandle` 的 drop 会 zeroize，令牌不会留在内存里。
+            *held = credentials;
+        }
     }
 
     /// 端口。写进容器里的 `gitconfig` 用它。
@@ -136,14 +163,27 @@ impl ForgeGateway {
 /// 线程之间共享的那一份。
 struct Shared {
     transport: Arc<dyn Transport>,
-    credentials: Vec<ForgeCredential>,
+    /// 凭据（D558）：**可写**。见 [`ForgeGateway::update`]。
+    ///
+    /// 用 `RwLock` 而不是 `Mutex`：读是每条请求都做的事（fetch/push 并发好几条），
+    /// 写只在用户改设置时发生。`Mutex` 会把并发的 git 请求排成一条。
+    credentials: std::sync::RwLock<Vec<ForgeCredential>>,
     prefix: String,
     audit: Arc<Mutex<Vec<AuditRow>>>,
 }
 
 impl Shared {
-    fn credential(&self, forge: forge::Forge) -> Option<&ForgeCredential> {
-        self.credentials.iter().find(|row| row.forge == forge)
+    /// 找一家的凭据。**拿不到就给 `None`**——包括锁中毒。
+    ///
+    /// 锁中毒（有线程在持锁时 panic）不该让网关变成"所有人都能写"，
+    /// 所以 `None` 在这里的方向是对的：宁可回 403，也不要放一条没判过的请求过去。
+    fn credential_with<T>(
+        &self,
+        forge: forge::Forge,
+        use_it: impl FnOnce(&ForgeCredential) -> T,
+    ) -> Option<T> {
+        let rows = self.credentials.read().ok()?;
+        rows.iter().find(|row| row.forge == forge).map(use_it)
     }
 
     fn push_audit(&self, row: AuditRow) {
@@ -177,12 +217,13 @@ fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
         return write_text(&mut stream, 404, "Not Found", "not found");
     };
 
-    // ② 判据。
-    let allow_write =
-        forge::Forge::from_host(rest.trim_start_matches('/').split('/').next().unwrap_or(""))
-            .and_then(|forge| shared.credential(forge))
-            .map(|cred| cred.allow_write)
-            .unwrap_or(false);
+    // ② 判据。**每次都现读**（D558）：用户刚关掉「允许写入」的话，
+    // 这一条请求就该被拒，而不是等到网关重启。
+    let host_of = rest.trim_start_matches('/').split('/').next().unwrap_or("");
+    let forge_of = forge::Forge::from_host(host_of);
+    let allow_write = forge_of
+        .and_then(|forge| shared.credential_with(forge, |cred| cred.allow_write))
+        .unwrap_or(false);
 
     let routed = match forge::route(&request.method, rest, allow_write) {
         Ok(routed) => routed,
@@ -194,12 +235,11 @@ fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     };
 
     // ③ 凭据。没配就明确说，别转发一个必然 401 的请求。
-    let Some(credential) = shared.credential(routed.forge) else {
-        let refusal = Refusal::NoCredential(routed.forge);
-        shared.push_audit(AuditRow::denied(now_ms(), &routed.host, &refusal));
-        return write_text(&mut stream, 403, "Forbidden", &refusal.to_string());
-    };
-    let Some(auth) = credential.header() else {
+    //
+    // `header()` 在这里就地取出来（而不是把 `&credential` 借出去用到后面）：
+    // 凭据那一份是可写的，借出去之后 `update` 就没法在别的线程里换它了。
+    let auth = shared.credential_with(routed.forge, |cred| cred.header());
+    let Some(auth) = auth.flatten() else {
         let refusal = Refusal::NoCredential(routed.forge);
         shared.push_audit(AuditRow::denied(now_ms(), &routed.host, &refusal));
         return write_text(&mut stream, 403, "Forbidden", &refusal.to_string());
@@ -521,6 +561,79 @@ mod tests {
             .unwrap_or(0);
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
         (status, body)
+    }
+
+    // ---- D558：换凭据就地生效（审查 F-06）----
+    //
+    // 以前凭据是启动时的一份不可变快照：吊销令牌、关掉「允许写入」之后，
+    // 已经起着的网关仍拿着旧的那一份，照样能 push，直到用户重启应用。
+    // 而重启会换端口，容器里的 `gitconfig` 又成了旧的——所以不能靠重启。
+
+    #[test]
+    fn update_drops_a_revoked_token_without_changing_the_port() {
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), false);
+        let port = gateway.port();
+
+        // 先证明这条路径本来是通的（否则下面的 403 说明不了任何事）。
+        let (status, _) = hit(
+            port,
+            "GET /abc123/github.com/o/r.git/info/refs?service=git-upload-pack HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\n\r\n",
+        );
+        assert_eq!(status, 200);
+        assert_eq!(recorder.calls.load(Ordering::SeqCst), 1);
+
+        // 吊销：推一份空的凭据过去。
+        gateway.update(Vec::new());
+        assert_eq!(gateway.port(), port, "换凭据不该换端口");
+
+        let (status, body) = hit(
+            port,
+            "GET /abc123/github.com/o/r.git/info/refs?service=git-upload-pack HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\n\r\n",
+        );
+        assert_eq!(status, 403, "吊销之后必须拒，实际回包：{body}");
+        assert_eq!(
+            recorder.calls.load(Ordering::SeqCst),
+            1,
+            "被拒的请求不该被转发出去"
+        );
+        gateway.stop();
+    }
+
+    #[test]
+    fn update_can_turn_write_off_and_it_applies_immediately() {
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), true);
+        let port = gateway.port();
+
+        // 开着写权限：`git-receive-pack` 的 POST 该过。
+        //
+        // 这里必须用 POST：`route` 判的是"先看是不是写、再看方法对不对"，
+        // 而 receive-pack 只配 POST。用 GET 会先撞上 WriteNotAllowed，
+        // 那一条测的就不是"写权限开关"而是别的东西了。
+        let (status, body) = hit(
+            port,
+            "POST /abc123/github.com/o/r.git/git-receive-pack HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
+        );
+        assert_eq!(status, 200, "开着写权限时该放行：{body}");
+
+        // 关掉写权限，同一份凭据、同一个端口。
+        gateway.update(vec![ForgeCredential::new(
+            Forge::GitHub,
+            SecretHandle::new("forge", "ghp_test_token"),
+            false,
+        )]);
+
+        let (status, body) = hit(
+            port,
+            "POST /abc123/github.com/o/r.git/git-receive-pack HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
+        );
+        assert_eq!(status, 403, "关掉写权限之后 push 必须立刻被拒：{body}");
+        gateway.stop();
     }
 
     #[test]

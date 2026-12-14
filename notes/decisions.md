@@ -11355,3 +11355,53 @@ ref 变了就是换行主键，所以走"新 ref 插一行 → 改引用 → 删
 删完再查 `archive WHERE ref = 旧 ref` 就查不到了，这是我第一版漏掉的地方，测试抓到的。
 文件名走 `ArchiveRef::file_name()`，不自己拼：少一个 `.txt` 只会让 `remove_file`
 报 NotFound，而那种失败是静默的。
+
+## D557 迁移前的副本改走 Online Backup（审查 F-02，2026-12-14）
+
+原来那一行是 `std::fs::copy(&path, &backup)`。它只复制主文件，而 `configure` 在它之前
+已经把 `journal_mode` 设成 WAL——所以"上一次进程被杀 / 还没 checkpoint"时，
+最近提交的事务还在 `nmoi.db-wal` 里，主文件是**旧快照**。复制出来的 `.bak` 于是缺数据，
+而用户以为有得回退。
+
+改成 `backup::backup_to`：SQLite Online Backup 读的是**连接看到的那份库**（含 WAL 里已提交的），
+写完在副本上跑 integrity / foreign_key 校验，过了才 rename 发布。
+校验不过就**不迁移**（`OpenError::MigrationBackup`）——带着一份不可信的副本去改结构，
+等于把唯一的退路也赌掉。
+
+### 写这条测试时踩的两个坑
+
+1. **关掉连接时 SQLite 会自己 checkpoint**，所以"写一行、不 checkpoint、关连接"
+   造不出"主文件是旧快照"的现场——第一版测试在修复前也是绿的。
+   要复现崩溃现场，得在**连接还开着**的时候把 `app.db` 与 `app.db-wal` 一起抄走。
+2. `wal_autocheckpoint=0` 只是不让它自动合并，关闭连接时那一次合并照样发生。
+
+判据必须是"副本里查得到那条只在 WAL 里的会话"。第一版测试（关掉连接那种）
+修复前也是绿的——那种测试比没有更糟，所以改掉了。
+
+## D558 代码托管网关的凭据可以就地换（审查 F-06，2026-12-14）
+
+`ForgeGateway::start` 把凭据复制进 `Shared`，之后每条请求都读那份**不可变快照**。
+`ForgeRepository.revoke` 只 `Vault.clear`、`setAllowWrite` 只写 SharedPreferences，
+两处都不碰网关。结果：吊销令牌、关掉「允许写入」之后，已经起着的网关照样能 push，
+直到应用重启。
+
+### 为什么不是"停掉再起一个"
+
+重启会换端口（`bind("127.0.0.1:0")`），而容器里的 `gitconfig` 里写的是旧端口——
+那条 `insteadOf` 就指向一个没人听的端口，用户看到的是"git 突然连不上了"。
+换凭据是原地的事，不该牵动端口。所以 `Shared.credentials` 从 `Vec` 变成 `RwLock<Vec>`，
+加一个 `ForgeGateway::update`：端口与前缀都不变，只换那一份凭据。
+
+用 `RwLock` 而不是 `Mutex`：读是每条请求都做的事（fetch 会并发开好几条），
+写只在用户改设置时发生。`Mutex` 会把并发的 git 请求排成一条。
+
+锁中毒时 `credential_with` 给 `None`（= 403），不给"所有人都能写"。
+
+### 顺带
+
+`credential()` 原来返回 `&ForgeCredential`，借出去之后别的线程就没法换它了。
+改成 `credential_with(forge, |cred| …)`：把要用的那一小段就地算出来（`allow_write`
+与 `header()`），不把借用带出去。
+
+FFI 加了 `nmoi_forge_gateway_update_json`（JNI 符号 108 → **109**），
+界面在**吊销 / 拨写权限 / 存新令牌**三处都调一次 `pushToGateway`。

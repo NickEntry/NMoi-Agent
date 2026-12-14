@@ -75,13 +75,42 @@ internal object ForgeRepository {
         return Vault.save(context, vaultId(forge), trimmed).isSuccess
     }
 
-    /** 吊销：删掉这一家的令牌。**网关照常跑**，只是它拿不到凭据了。 */
+    /**
+     * 吊销：删掉这一家的令牌。
+     *
+     * **网关不会自己知道**（D558 / 审查 F-06）：它启动时拿的是一份凭据副本。
+     * 所以这里删完要立刻把新的那一份推过去——否则已经起着的网关仍拿着旧令牌，
+     * 照样能 push，直到应用重启。调用方负责 `pushToGateway`（它是挂起函数，
+     * 这个函数保持同步，界面上的动作路径才不会被迫改成协程）。
+     */
     fun revoke(context: Context, forge: String) {
         Vault.clear(context, vaultId(forge))
     }
 
     fun setAllowWrite(context: Context, forge: String, allow: Boolean) {
         prefs(context).edit().putBoolean(key(forge), allow).apply()
+    }
+
+    /**
+     * 把当前凭据推给**已经起着的**网关（D558）。没起就什么都不做。
+     *
+     * 为什么不是"重启网关"：重启会换端口（`bind("127.0.0.1:0")`），而容器里的
+     * `gitconfig` 里写着旧端口——那条 `insteadOf` 就指向一个没人听的端口，
+     * 用户看到的是"git 突然连不上了"。换凭据是原地的事，不该牵动端口。
+     *
+     * 返回 `true` = 推过去了；`false` = 网关没在跑（或推失败），此时下一次
+     * `startGateway` 会带上新凭据，所以**不需要**额外补救。
+     */
+    suspend fun pushToGateway(context: Context): Boolean {
+        if (!NativeBridge.loaded) return false
+        val spec = org.json.JSONObject()
+            .put("forge", turnArray(context) ?: org.json.JSONArray())
+            .toString()
+        return NmoiFfi.forgeGatewayUpdate(spec)
+            .onFailure { NLog.w("Forge", "凭据推给网关失败：${it.message}") }
+            .getOrNull()
+            ?.optBoolean("running", false)
+            ?: false
     }
 
     /**

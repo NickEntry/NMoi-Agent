@@ -107,6 +107,9 @@ internal fun ForgeScreen(onBack: () -> Unit) {
                             row = row,
                             onToggleWrite = { on ->
                                 ForgeRepository.setAllowWrite(context, row.forge, on)
+                                // 立刻推给已起着的网关（D558）：不然关掉写权限之后
+                                // 它还拿着旧的那一份，push 照样能过。
+                                scope.launch(Dispatchers.IO) { ForgeRepository.pushToGateway(context) }
                                 reload()
                                 notice = if (on) {
                                     "「${row.label}」允许写入：模型可以发评论、建 issue、开 PR"
@@ -120,6 +123,8 @@ internal fun ForgeScreen(onBack: () -> Unit) {
                             },
                             onRevoke = {
                                 ForgeRepository.revoke(context, row.forge)
+                                // 吊销也要立刻生效（D558）：网关那份副本里还有这个令牌。
+                                scope.launch(Dispatchers.IO) { ForgeRepository.pushToGateway(context) }
                                 reload()
                                 notice = "已吊销「${row.label}」的令牌"
                             },
@@ -160,6 +165,8 @@ internal fun ForgeScreen(onBack: () -> Unit) {
                                     val ok = ForgeRepository.saveToken(context, forge, draft)
                                     editing = null
                                     draft = ""
+                                    // 新令牌同样要推进去（D558）：不然这一轮网关还用着旧的。
+                                    scope.launch(Dispatchers.IO) { ForgeRepository.pushToGateway(context) }
                                     reload()
                                     notice = if (ok) {
                                         "已存好「${ForgeRepository.labelOf(forge)}」的令牌"

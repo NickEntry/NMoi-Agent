@@ -495,6 +495,14 @@ internal object NativeBridge {
      */
     external fun forgeGatewayStartJson(spec: String): String
 
+    /**
+     * 就地换凭据（D558）：`{forge:[{forge,token,allow_write}]}`。
+     *
+     * **端口与前缀都不变**，所以容器里的 `gitconfig` 不用重写。返回
+     * `{updated,running,count}`——`running=false` 表示网关本来就没起。
+     */
+    external fun forgeGatewayUpdateJson(spec: String): String
+
     /** 停网关（D549）。幂等。 */
     external fun forgeGatewayStopJson(): String
 

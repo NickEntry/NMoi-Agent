@@ -157,16 +157,13 @@ Android 上的 onnxruntime + warble 那套音素/时长/音高流程。体积账
 | F-05 | shellguard 换行 / 命令替换绕过拒绝档 | **已修**（D555） |
 | F-03 | `RedactSecrets` 把明文留在隔离区 | **已修**（D556） |
 | F-04 | archive 脱敏不改哈希 / ref / 物化文件 | **已修**（D556） |
-| F-02 | 迁移前 `.bak` 只 `fs::copy` 主库，漏 WAL | 未修 |
-| F-06 | 吊销令牌 / 关写权限不即时影响已启动网关 | 未修 |
+| F-02 | 迁移前 `.bak` 只 `fs::copy` 主库，漏 WAL | **已修**（D557） |
+| F-06 | 吊销令牌 / 关写权限不即时影响已启动网关 | **已修**（D558） |
 | F-07 | MCP stdio 无上限、超时被逐行重置、子进程树泄漏 | 未修 |
 | F-08 | MCP SSE 接受任意绝对 endpoint 并转发自定义 Header | 未修 |
 | F-09 | 本地 HTML 预览开 JS 且无网络拦截 | 未修 |
 | F-10 | 全局 cleartext（已备案的取舍） | 按取舍保留 |
 | L-01～L-06 | 恒定时间比较、CSPRNG 前缀、路径存在性 oracle、`row_key` 分隔符、`verify_archive_hashes` 无调用点、正则覆盖面 | 未修 |
-
-F-02 值得优先：修法已经现成——`storage::backup::backup_to` 就是 SQLite Online Backup，
-迁移前那一段改调它即可，再补一条"有未 checkpoint 的 WAL 时 `.bak` 含最新数据"的测试。
 
 L-05 与 F-04 是同一件事的两面：`verify_archive_hashes` 全仓没有调用点，
 所以归档哈希坏了平时不会发现。修 F-04 时用上了它（测试里直接调），但**启动路径仍然没接**。

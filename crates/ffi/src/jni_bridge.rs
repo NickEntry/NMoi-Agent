@@ -1997,6 +1997,30 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_forgeGatewayStartJson
         .unwrap_or(std::ptr::null_mut())
 }
 
+/// `NativeBridge.forgeGatewayUpdateJson(spec)`：就地换凭据（D558）。端口与前缀都不变。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_forgeGatewayUpdateJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || {
+        let Some(spec) = spec else {
+            return bad_string();
+        };
+        let Ok(c_spec) = CString::new(spec) else {
+            return take_json(crate::json::err_json("bad_argument", "spec 含 NUL 字节"));
+        };
+        take_json(crate::forge::nmoi_forge_gateway_update_json(
+            c_spec.as_ptr(),
+        ))
+    });
+    env.new_string(text)
+        .map(|text| text.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
 /// `NativeBridge.forgeGatewayStopJson()`：停网关（D549）。
 #[no_mangle]
 pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_forgeGatewayStopJson<'local>(

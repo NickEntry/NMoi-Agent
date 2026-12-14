@@ -86,6 +86,10 @@ pub enum OpenError {
     SchemaTooNew { found: i64, supported: i64 },
     #[error(transparent)]
     Migration(#[from] MigrateError),
+    /// 迁移前的副本没通过校验（D557）。**故意在迁移之前返回**：
+    /// 带着一份不可信的副本去改结构，等于把唯一的退路也赌掉。
+    #[error("迁移前的副本没通过校验（{}）：{:?}", path, problems)]
+    MigrationBackup { path: String, problems: Vec<String> },
     #[error("语义损坏阻塞启动，有 {} 条待处理", .report.issues.len())]
     Semantic { report: SemanticReport },
     #[error("SQLite 错误: {0}")]
@@ -253,10 +257,27 @@ impl Storage {
         // 迁移前先留一份副本（用户 2026-11-04 的要求）：迁移改的是库的形状，
         // 改坏了没有第二份可回退。副本只留一份（`<库>.v<旧版本>.bak`），
         // 同一版本反复打开不会越攒越多。
+        //
+        // **不能用 `std::fs::copy`**（D557 / 审查 F-02）：它只复制主文件，
+        // 而 `configure` 已经把 `journal_mode` 设成 WAL——上一次进程被杀、或者
+        // 还没 checkpoint 时，最近提交的事务还在 `nmoi.db-wal` 里，主文件是旧快照。
+        // 那样复制出来的 `.bak` 会缺最近的数据，而用户以为有得回退。
+        //
+        // 改用 SQLite Online Backup（`backup::backup_to`）：它读的是**连接看到的那份库**，
+        // 包含 WAL 里已提交的内容，写完还会在副本上跑 integrity / foreign_key 校验，
+        // 过了才发布（顺序是"写 .tmp → 验证 → rename"，中途被杀只留一个 `.tmp`）。
         if found > 0 && found < SCHEMA_VERSION {
             let backup = path.with_extension(format!("v{found}.bak"));
             if !backup.exists() {
-                std::fs::copy(&path, &backup)?;
+                let report = backup::backup_to(&conn, &backup)?;
+                if !report.verified {
+                    // 验证不过就**不迁移**：一个验证不过的备份比没有备份更坏，
+                    // 而带着它继续改结构，等于把唯一的退路也赌掉了。
+                    return Err(OpenError::MigrationBackup {
+                        path: backup.display().to_string(),
+                        problems: report.problems,
+                    });
+                }
             }
         }
         migrate::migrate(&mut conn, SCHEMA_VERSION)?;
@@ -563,6 +584,80 @@ mod tests {
         let unit = AtomicUnit::turn(message).unwrap();
         storage.append_unit(session, &unit).unwrap();
         (session, unit)
+    }
+
+    // ---- D557：迁移前的副本必须包含 WAL 里的已提交事务（审查 F-02）----
+    //
+    // `std::fs::copy` 只复制主文件。`configure` 已经把 journal_mode 设成 WAL，
+    // 所以"进程被杀 / 还没 checkpoint"时最近提交的事务还在 `-wal` 里，主文件是旧快照。
+    // 那样复制出来的 `.bak` 缺最新数据，而用户以为有得回退。
+    //
+    // 这一条造的是**真的旧版本库 + 真的未 checkpoint WAL**：先迁到 v22，
+    // 写一行、不 checkpoint 就把它关掉（关闭时 SQLite 通常会 checkpoint，
+    // 所以用 `PRAGMA wal_autocheckpoint=0` + 不关闭连接的方式做不到——
+    // 见下面注释），再走 `open_with` 触发迁移前备份。
+
+    #[test]
+    fn pre_migration_backup_includes_committed_wal_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        std::fs::create_dir_all(&live).unwrap();
+        let src = live.join("app.db");
+
+        // 1) 造一个 v22 的库，写一行，**不让 WAL 合并进主文件**。
+        //
+        // 关掉自动 checkpoint 还不够：最后一个连接关闭时 SQLite 自己会 checkpoint，
+        // 那样主文件就是完整的，这一条测试等于什么都没验。所以要模拟
+        // "进程被杀、WAL 还留在盘上"——连接开着的时候把两个文件一起抄走。
+        {
+            let mut conn = Connection::open(&src).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.pragma_update(None, "synchronous", "FULL").unwrap();
+            conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+            migrate::migrate(&mut conn, 22).unwrap();
+            conn.execute(
+                "INSERT INTO conversations(id, title, created_at, updated_at, schema_version, device_origin)
+                 VALUES ('c-wal', '只在 WAL 里', 0, 0, 22, 'dev')",
+                [],
+            )
+            .unwrap();
+
+            let wal = live.join("app.db-wal");
+            let size = std::fs::metadata(&wal).map(|meta| meta.len()).unwrap_or(0);
+            assert!(size > 0, "WAL 应该是非空的，否则这条测试测不到东西");
+
+            // 崩溃现场：主文件 + WAL 一起抄走（抄的时候连接还开着，WAL 没被合并）。
+            std::fs::copy(&src, dir.path().join("app.db")).unwrap();
+            std::fs::copy(&wal, dir.path().join("app.db-wal")).unwrap();
+        }
+
+        let path = dir.path().join("app.db");
+
+        // 2) 打开崩溃现场：版本比 SCHEMA_VERSION 旧 → 先留副本、再迁移。
+        let storage = match Storage::open(&path).expect("open") {
+            OpenOutcome::Ready(storage) => storage,
+            OpenOutcome::Blocked(blocked) => {
+                panic!("不该被拦下：{:?}", blocked.report().summary())
+            }
+        };
+
+        // 3) 副本里必须有那条只在 WAL 里的会话。
+        let backup = path.with_extension("v22.bak");
+        assert!(backup.exists(), "迁移前应该留下副本：{}", backup.display());
+        let copy = Connection::open_with_flags(&backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+        let found: i64 = copy
+            .query_row(
+                "SELECT COUNT(*) FROM conversations WHERE id = 'c-wal'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("副本里连表都读不到，说明复制得不完整");
+        assert_eq!(found, 1, "副本里少了只在 WAL 里的那条会话——主文件是旧快照");
+        drop(copy);
+
+        // 4) 迁移照常发生。
+        assert_eq!(storage.schema_version().unwrap(), SCHEMA_VERSION);
     }
 
     // ---- D556：脱敏必须闭合成环（审查 F-03 / F-04）----

@@ -511,6 +511,15 @@ internal object NmoiFfi {
     suspend fun forgeGatewayStart(spec: String): Result<JSONObject> =
         call("forge_gateway_start") { NativeBridge.forgeGatewayStartJson(spec) }
 
+    /**
+     * 就地换凭据（D558）。端口与前缀不变，所以 `gitconfig` 不用重写。
+     *
+     * 用户吊销令牌、或者拨动「允许写入」之后**立刻**调它：不然已经起着的网关
+     * 还拿着旧的那一份，照样能 push，直到应用重启（审查 F-06）。
+     */
+    suspend fun forgeGatewayUpdate(spec: String): Result<JSONObject> =
+        call("forge_gateway_update") { NativeBridge.forgeGatewayUpdateJson(spec) }
+
     /** 停网关（D549）。幂等。 */
     suspend fun forgeGatewayStop(): Result<JSONObject> =
         call("forge_gateway_stop") { NativeBridge.forgeGatewayStopJson() }

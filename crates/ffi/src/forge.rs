@@ -87,6 +87,37 @@ pub extern "C" fn nmoi_forge_gateway_start_json(spec: *const c_char) -> *mut c_c
     })
 }
 
+/// 就地换凭据（D558）。**不换端口、不换前缀**，所以容器里的 `gitconfig` 不用重写。
+///
+/// 入参与 [`nmoi_forge_gateway_start_json`] 的 `forge` 字段同形：
+/// `{"forge":[{"forge":"github","token":"…","allow_write":true}]}`。
+/// 空数组 = 吊销所有——之后的请求一律 403 并说明没配凭据。
+///
+/// 出参：`{"updated":true,"count":N,"running":bool}`。
+/// `running=false` 表示网关本来就没起（这时只返回一句"没在跑"，不替调用方起一个）。
+///
+/// 为什么要有这一条：凭据原来是启动时的一份不可变快照，用户吊销令牌或关掉写权限之后，
+/// 已经起着的网关还拿着旧的那一份——它照样能 push，直到应用重启。
+/// 而重启会换端口，容器里的 `gitconfig` 又成了旧的，反而更糟。
+#[no_mangle]
+pub extern "C" fn nmoi_forge_gateway_update_json(spec: *const c_char) -> *mut c_char {
+    run_json(|| {
+        let text = read_str(spec, "spec")?;
+        let root: Value = serde_json::from_str(text)
+            .map_err(|error| FfiError::new("bad_argument", format!("spec 不是 JSON：{error}")))?;
+        let credentials = parse_credentials(&root)?;
+        let count = credentials.len();
+        let mut running = false;
+        if let Ok(held) = slot().lock() {
+            if let Some(gateway) = held.as_ref() {
+                gateway.update(credentials);
+                running = true;
+            }
+        }
+        Ok(json!({ "updated": running, "count": count, "running": running }))
+    })
+}
+
 /// 停网关。
 #[no_mangle]
 pub extern "C" fn nmoi_forge_gateway_stop_json(_unused: *const c_char) -> *mut c_char {
