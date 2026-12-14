@@ -72,18 +72,19 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      22,858,386
-sha256    841707cabe997ace86e0800bf907e511（前 32）
-commit   64871d9（D553：明文凭据扫描与原地脱敏，P7.5 第 8 步）
-CI run   49139592947（ci）；verify 49139592875 同 commit 全绿
-         android-check 不触发：这一笔只改 .rs 与 notes
+字节      22,895,526
+sha256    f0a239d76a1950f2d9a4997388bf6874（前 32）
+commit    f4bd550（D554 技能描述不截断 / D555 工作区与 shellguard / D556 脱敏闭环）
+          这一笔之后只有一次 Kotlin 编译修正（withStorageHandle 的 lambda 要返回 Result），
+          不含行为改动
+CI run   49375041082（ci）；verify 49374562293 与 android-check 49375041018 全绿
 schema   v23（+1：messages(conv_id, unit_id) 索引，D539）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
           assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
-          `cmp` 与下载件一致（22,858,386 / 841707ca）
+          `cmp` 与下载件一致（22,895,526 / f0a239d7）
 快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525），
-          这一版 **4681** 条、fetched_at 2026-12-13T17:18:48Z（就是这次构建那一刻）
+          这一版 4,359,238 字节（条数见包里那份的 fetched_at，这一轮没数）
 词表      assets/tokenizers/builtin-1017.json 在包里，解压后 **6,367,257 字节**
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里
 JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **108**（D552 加了
