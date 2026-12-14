@@ -59,10 +59,55 @@ pub enum SseError {
     /// （没有换行的巨块 / 二进制），继续读下去只会把内存吃光。
     #[error("SSE 单行超过 {limit} 字节")]
     LineTooLong { limit: usize },
+    /// 一帧攒了太多字节（D566）：单行都合规，合起来超预算。
+    #[error("SSE 一帧超过 {limit} 字节")]
+    FrameTooLarge { limit: usize },
 }
 
 /// 默认单行上限。1 MiB 是"一个塞满 base64 图片的 JSON"都可能碰到的量级。
 pub const DEFAULT_MAX_LINE_BYTES: usize = 1024 * 1024;
+
+/// 一帧最多攒多少字节（D566 / 审查 R-03）。
+///
+/// 单行有上限挡不住"一帧里塞几十万条 `data:`"——每条都很短，合起来却能吃掉内存。
+/// 16 MiB 是一个塞满 base64 图片的 JSON 的十几倍，正常帧碰不到。
+pub const DEFAULT_MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
+/// 有界读一行（D566 / 审查 R-03）。
+///
+/// 为什么不用 `read_until`：它会一直往 `Vec` 里追加到遇见换行——对面发一段不含换行的
+/// 字节，`max_line_bytes` 还没判到，内存已经涨上去了。这个版本用 `fill_buf`/`consume`
+/// 边读边数，到 `limit + 1` 就停，返回 `(读到的字节, 是否超限的计数)`。
+///
+/// 返回的第二个值**可能大于 limit**（多读的那一个字节就是"超了"的证据），
+/// 调用方据此判 `LineTooLong`。
+fn read_line_bounded<R: BufRead>(
+    reader: &mut R,
+    limit: usize,
+) -> std::io::Result<(Vec<u8>, usize)> {
+    let mut out = Vec::new();
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            let len = out.len();
+            return Ok((out, len));
+        }
+        // 这一块里有没有换行：有就只取到换行为止（含换行）。
+        let take = match chunk.iter().position(|byte| *byte == b'\n') {
+            Some(at) => at + 1,
+            None => chunk.len(),
+        };
+        // 预算：再拿下去就超过 limit 了，就只拿到 limit + 1 为止。
+        let room = (limit + 1).saturating_sub(out.len()).max(1);
+        let take = take.min(room);
+        out.extend_from_slice(&chunk[..take]);
+        reader.consume(take);
+        let len = out.len();
+        if len > limit || out.last() == Some(&b'\n') {
+            return Ok((out, len));
+        }
+    }
+}
 
 /// 把字节流切成帧。持有内部状态（跨读取的半个帧）。
 pub struct SseReader<R: BufRead> {
@@ -70,8 +115,11 @@ pub struct SseReader<R: BufRead> {
     event: Option<String>,
     id: Option<String>,
     data: Vec<String>,
+    /// 当前这一帧已经攒了多少字节（D566）。空行 `take_frame` 之后清零。
+    frame_bytes: usize,
     finished: bool,
     max_line_bytes: usize,
+    max_frame_bytes: usize,
 }
 
 impl<R: BufRead> SseReader<R> {
@@ -81,8 +129,10 @@ impl<R: BufRead> SseReader<R> {
             event: None,
             id: None,
             data: Vec::new(),
+            frame_bytes: 0,
             finished: false,
             max_line_bytes: DEFAULT_MAX_LINE_BYTES,
+            max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
         }
     }
 
@@ -102,25 +152,46 @@ impl<R: BufRead> SseReader<R> {
         }
 
         loop {
-            let mut line = Vec::new();
-            let read = self
-                .inner
-                .read_until(b'\n', &mut line)
+            // **有界读一行**（D566 / 审查 R-03）：以前是 `read_until` 之后再判
+            // `line.len()`，而 `read_until` 会一直往里追加——对面发一段不含换行的字节，
+            // 上限还没判到，内存已经涨上去了。`take(limit + 1)` 读到上限就停，
+            // 于是"先分配再检查"变成"边读边停"。
+            let (line, read) = read_line_bounded(&mut self.inner, self.max_line_bytes)
                 .map_err(|error| SseError::Io(error.to_string()))?;
 
             if read == 0 {
                 self.finished = true;
                 // 收尾：EOF 前没等到空行，攒着的东西不能吞掉。
+                //
+                // 但**先判预算**（D566）：一直发短行、最后才 EOF 的那种流，
+                // 这一帧可能已经攒了远超预算的字节——直接 `take_frame()` 等于
+                // 把整段交给调用方，而那正是要挡的。
+                if self.frame_bytes > self.max_frame_bytes {
+                    return Err(SseError::FrameTooLarge {
+                        limit: self.max_frame_bytes,
+                    });
+                }
                 if !self.data.is_empty() || self.event.is_some() {
                     return Ok(Some(self.take_frame()));
                 }
                 return Ok(None);
             }
 
-            if line.len() > self.max_line_bytes {
+            // 超限时 `read_line_bounded` 已经把这一行截到上限 + 1，这里只判。
+            if read > self.max_line_bytes {
                 self.finished = true;
                 return Err(SseError::LineTooLong {
                     limit: self.max_line_bytes,
+                });
+            }
+
+            // 帧预算（D566）：**每一行都算**，包括注释与空行——
+            // 对面可以靠"只发注释"把一帧灌满，那一行也是字节。
+            self.frame_bytes += line.len();
+            if self.frame_bytes > self.max_frame_bytes {
+                self.finished = true;
+                return Err(SseError::FrameTooLarge {
+                    limit: self.max_frame_bytes,
                 });
             }
 
@@ -153,6 +224,7 @@ impl<R: BufRead> SseReader<R> {
     }
 
     fn take_frame(&mut self) -> SseFrame {
+        self.frame_bytes = 0;
         SseFrame {
             event: self.event.take(),
             data: std::mem::take(&mut self.data).join("\n"),
@@ -170,6 +242,69 @@ pub fn buffered<R: std::io::Read>(reader: R) -> SseReader<BufReader<R>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- D566：有界读取与帧预算（审查 R-03）----
+
+    #[test]
+    fn a_line_without_newline_stops_at_the_limit() {
+        // 一段 10 MiB、没有换行的字节：以前 `read_until` 会把它整个读进 Vec，
+        // 上限判在**读完之后**——内存已经涨上去了。
+        let huge = vec![b'x'; 10 * 1024 * 1024];
+        let mut reader = SseReader::new(std::io::Cursor::new(huge)).with_max_line_bytes(1024);
+        let error = reader.next_frame().expect_err("超长单行必须报错");
+        assert!(
+            matches!(error, SseError::LineTooLong { .. }),
+            "错误类型不对：{error}"
+        );
+    }
+
+    #[test]
+    fn a_frame_full_of_short_data_lines_stops_at_the_budget() {
+        // 每条 `data:` 都很短（单行上限挡不住），合起来超帧预算。
+        //
+        // 显式给一个**小预算**（而不是用 16 MiB 的默认值）：这条测的是"累加会停"，
+        // 不是"预算刚好是 16 MiB"。用默认值得造 16 MiB 数据，慢而且说明不了更多。
+        let mut body = String::new();
+        for index in 0..2_000 {
+            body.push_str(&format!("data: {index}\n"));
+        }
+        let mut reader = SseReader::new(std::io::Cursor::new(body.into_bytes()));
+        reader.max_frame_bytes = 1024;
+        let error = reader.next_frame().expect_err("超预算的一帧必须报错");
+        assert!(
+            matches!(error, SseError::FrameTooLarge { .. }),
+            "错误类型不对：{error}"
+        );
+    }
+
+    #[test]
+    fn a_frame_of_comments_alone_still_counts_against_the_budget() {
+        // 对面可以只发注释（`:` 开头）把一帧灌满——那一行也是字节，也要算。
+        let mut body = String::new();
+        for _ in 0..2_000 {
+            body.push_str(": ping\n");
+        }
+        let mut reader = SseReader::new(std::io::Cursor::new(body.into_bytes()));
+        reader.max_frame_bytes = 1024;
+        let error = reader.next_frame().expect_err("只发注释也该被预算拦住");
+        assert!(
+            matches!(error, SseError::FrameTooLarge { .. }),
+            "错误类型不对：{error}"
+        );
+    }
+
+    #[test]
+    fn a_normal_frame_still_parses() {
+        // 别把正常帧也拦了：帧预算只该在"对面在灌"的时候触发。
+        let body = "event: message\ndata: {\"a\":1}\ndata: 第二行\n\n";
+        let mut reader = SseReader::new(std::io::Cursor::new(body.as_bytes()));
+        let frame = reader.next_frame().unwrap().expect("该有一帧");
+        assert_eq!(frame.event.as_deref(), Some("message"));
+        assert_eq!(frame.data, "{\"a\":1}\n第二行");
+        // 预算用完一帧就该清零：下一帧不该继承上一帧的计数。
+        assert!(reader.next_frame().unwrap().is_none());
+    }
+
     use std::io::{Cursor, Read};
 
     fn frames(raw: &str) -> Vec<SseFrame> {

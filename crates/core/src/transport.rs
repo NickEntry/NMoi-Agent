@@ -533,18 +533,47 @@ fn read_response<R: Read + Send + 'static>(
     }
 }
 
+/// 响应行的字节上限（D566）。状态行与每个头都走这个。
+const MAX_LINE: usize = 64 * 1024;
+
+/// 有界读一行（D566 / 审查 R-03）。
+///
+/// 为什么不用 `read_until`：它一直追加到遇见换行——对面发一段不含换行的字节，
+/// 上限还没判到，内存已经涨上去了。这个版本边读边数，到 `limit + 1` 就停。
+///
+/// 返回的计数**可能大于 limit**，调用方据此判超限。
+fn read_line_bounded<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<(Vec<u8>, usize)> {
+    let mut out = Vec::new();
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            let len = out.len();
+            return Ok((out, len));
+        }
+        let take = match chunk.iter().position(|byte| *byte == b'\n') {
+            Some(at) => at + 1,
+            None => chunk.len(),
+        };
+        let room = (limit + 1).saturating_sub(out.len()).max(1);
+        let take = take.min(room);
+        out.extend_from_slice(&chunk[..take]);
+        reader.consume(take);
+        let len = out.len();
+        if len > limit || out.last() == Some(&b'\n') {
+            return Ok((out, len));
+        }
+    }
+}
+
 fn read_line<R: Read>(reader: &mut BufReader<R>) -> Result<String, TransportError> {
-    let mut line = Vec::new();
-    let read = reader
-        .read_until(b'\n', &mut line)
-        .map_err(|error| map_io_error(error, "读响应"))?;
+    let (line, read) =
+        read_line_bounded(reader, MAX_LINE).map_err(|error| map_io_error(error, "读响应"))?;
     if read == 0 {
         return Err(TransportError::Protocol("响应提前结束".into()));
     }
-    if line.len() > 64 * 1024 {
+    if read > MAX_LINE {
         return Err(TransportError::Protocol(format!(
-            "单行超过 64 KiB（{} 字节）",
-            line.len()
+            "单行超过 64 KiB（已读到 {read} 字节）"
         )));
     }
     Ok(String::from_utf8_lossy(&line)
@@ -690,12 +719,18 @@ impl<R: BufRead> ChunkedBody<R> {
 
     fn read_size_line(&mut self) -> io::Result<u64> {
         loop {
-            let mut line = Vec::new();
-            let read = self.inner.read_until(b'\n', &mut line)?;
+            // 块大小行很短（十六进制 + 可选扩展），给 1 KiB 就够（D566）。
+            let (line, read) = read_line_bounded(&mut self.inner, 1024)?;
             if read == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
                     "分块流在块大小处结束",
+                ));
+            }
+            if read > 1024 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "块大小行超过 1 KiB",
                 ));
             }
             let text = String::from_utf8_lossy(&line);
@@ -715,16 +750,26 @@ impl<R: BufRead> ChunkedBody<R> {
 
     /// 读完尾部的 trailer 头，直到空行。
     fn drain_trailers(&mut self) -> io::Result<()> {
-        loop {
-            let mut line = Vec::new();
-            let read = self.inner.read_until(b'\n', &mut line)?;
+        // trailer 行数也设个上限：正常实现顶多几个（D566）。
+        for _ in 0..64 {
+            let (line, read) = read_line_bounded(&mut self.inner, MAX_LINE)?;
             if read == 0 {
                 return Ok(());
+            }
+            if read > MAX_LINE {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "trailer 行超过 64 KiB",
+                ));
             }
             if line.iter().all(|byte| matches!(byte, b'\r' | b'\n')) {
                 return Ok(());
             }
         }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "trailer 超过 64 行",
+        ))
     }
 }
 

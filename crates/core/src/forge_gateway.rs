@@ -200,6 +200,33 @@ impl Shared {
     }
 }
 
+/// 恒定时间地剥掉前缀（D566 / 审查 R-07）。
+///
+/// 返回 `Some(剩余部分)` = 剥成功；`None` = 不匹配。
+///
+/// 为什么不直接用 `str::strip_prefix`：它逐字节比较、第一个不同的字节就返回，
+/// 于是"前几个字节对了几次"能从响应时间上看出来。这个网关挡的是"同设备另一个
+/// App 蹭端口"，而回环的延迟抖动很小——那种时间差是能测出来的。
+///
+/// 长度不同也走完整轮比较（长度差先进 `diff`），否则"前缀多长"会漏出去。
+fn strip_prefix_constant_time<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let bytes = text.as_bytes();
+    let want = prefix.as_bytes();
+    // 只比**前缀那么长**的那一段。`text` 比 `prefix` 短就直接不匹配
+    // （不能按 0 补齐去比：那样 `/abc` 与 `/abc123` 会被判成"前三个字节对上了"）。
+    if bytes.len() < want.len() {
+        return None;
+    }
+    let mut diff = 0u8;
+    for index in 0..want.len() {
+        diff |= bytes[index] ^ want[index];
+    }
+    if diff != 0 {
+        return None;
+    }
+    Some(&text[want.len()..])
+}
+
 /// 处理一条连接：读请求、判、转发、写回包。
 fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
@@ -213,9 +240,20 @@ fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     };
 
     // ① 前缀：不在里面的一律 404。这一步挡的是"别的应用蹭端口"。
-    let Some(rest) = request.target.strip_prefix(&format!("/{}", shared.prefix)) else {
+    //
+    // **恒定时间比较 + 要求后面紧跟 `/`**（D566 / 审查 R-07）：
+    //
+    // - 以前是 `strip_prefix`，逐字节比较、不匹配就提前返回，于是同设备另一个 App
+    //   可以靠响应时间逐字符恢复前缀（回环延迟抖动小，理论上可行）；
+    // - 而且它不要求后接 `/`，`/prefixXYZ/...` 也会过前缀这一层——虽然 `route`
+    //   多半会按 host 白名单拒掉，但那是"多余地宽松"，不是"多一层保险"。
+    let expected = format!("/{}", shared.prefix);
+    let Some(rest) = strip_prefix_constant_time(&request.target, &expected) else {
         return write_text(&mut stream, 404, "Not Found", "not found");
     };
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return write_text(&mut stream, 404, "Not Found", "not found");
+    }
 
     // ② 判据。**每次都现读**（D558）：用户刚关掉「允许写入」的话，
     // 这一条请求就该被拒，而不是等到网关重启。
@@ -633,6 +671,37 @@ mod tests {
              Host: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
         );
         assert_eq!(status, 403, "关掉写权限之后 push 必须立刻被拒：{body}");
+        gateway.stop();
+    }
+
+    // ---- D566：前缀比较与边界（审查 R-07）----
+
+    #[test]
+    fn a_wrong_prefix_does_not_leak_how_many_bytes_matched() {
+        // 判据是"结论对不对"，不是"耗时分不分得开"——耗时那条在测试里测不准。
+        // 这里只钉住语义：前缀必须整段对上。
+        assert_eq!(
+            strip_prefix_constant_time("/abc123/github.com", "/abc123"),
+            Some("/github.com")
+        );
+        assert_eq!(strip_prefix_constant_time("/abc123", "/abc123"), Some(""));
+        assert_eq!(strip_prefix_constant_time("/abc124/x", "/abc123"), None);
+        // 比前缀短：也算不匹配（以前 `strip_prefix` 也这样，这里钉住）。
+        assert_eq!(strip_prefix_constant_time("/abc", "/abc123"), None);
+    }
+
+    #[test]
+    fn a_prefix_must_be_followed_by_a_slash() {
+        // `/abc123XYZ/...` 不许过前缀这一层（R-07 指出的多余宽松）。
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), false);
+        let (status, _) = hit(
+            gateway.port(),
+            "GET /abc123XYZ/github.com/o/r.git/info/refs?service=git-upload-pack HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\n\r\n",
+        );
+        assert_eq!(status, 404, "前缀后面不是 / 时必须 404");
+        assert_eq!(recorder.calls.load(Ordering::SeqCst), 0, "不该被转发");
         gateway.stop();
     }
 

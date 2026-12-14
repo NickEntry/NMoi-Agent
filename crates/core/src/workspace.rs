@@ -414,7 +414,13 @@ impl Workspace {
             return Err(WorkspaceError::EmptyPattern);
         }
         let path = self.resolve(relative)?;
-        self.ensure_inside(&path)?;
+        // **和 `write_file` 走同一道写保护**（D566 / 审查 R-09）。
+        //
+        // 以前这里只有 `ensure_inside`：它 canonicalize 路径（会跟随符号链接），
+        // 于是"最终路径是一条指向根外的链接"这一种**静态**情况也被放过了——
+        // `fs::read_to_string` 读到根外的东西、`fs::write` 写到根外去。
+        // `write_file` 在 D555 修过这一条，而 `edit_file` 漏了。
+        self.ensure_writable(&path)?;
         let content = fs::read_to_string(&path).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => WorkspaceError::NotFound {
                 path: relative.to_string(),
@@ -1131,6 +1137,25 @@ mod tests {
         let victim = outside.join("victim.txt");
         fs::write(&victim, "原始内容").unwrap();
         victim
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn edit_file_refuses_a_symlink_pointing_outside() {
+        // D555 修了 `write_file`，`edit_file` 当时漏了（审查 R-09）：
+        // 它只做 `ensure_inside`，而那会**跟随**符号链接——于是读的是根外那份、
+        // 写回去也写到根外去。
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(dir.path().join("ws")).unwrap();
+        let victim = outside_target(&dir);
+        std::os::unix::fs::symlink(&victim, workspace.root().join("x")).unwrap();
+
+        let result = workspace.edit_file("x", "原始内容", "被改了", false);
+        assert!(
+            matches!(result, Err(WorkspaceError::OutsideRoot { .. })),
+            "该拒，实际：{result:?}"
+        );
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "原始内容");
     }
 
     #[cfg(unix)]

@@ -286,19 +286,22 @@ fn hits(rule: &RuleDef, normalized: &str) -> bool {
         .any(|segment| segment_matches(rule, segment))
 }
 
-/// 这一行里有**这一层解析不了**的写法（D555）。
+/// 这一行里有**这一层解析不了**的写法（D555 / D566）。
 ///
 /// 判据是"我看不懂它会不会再执行一条命令"，而不是"它看起来危险"：
 ///
 /// - `$(…)` / 反引号：命令替换，里面是另一条命令；
 /// - `<(` / `>(`：进程替换；
+/// - `(…)` / `{…;}`：子 shell 与命令组（**D566 补上**：以前注释里写了、代码里没查，
+///   于是 `{ chmod 777 x; }` 这种询问档的写法一条规则都命中不了，直接 Allow）；
 /// - `eval` / `sh -c` / `bash -c`：把字符串再交给 shell 解释一遍；
-/// - `(…)` / `{…;}`：子 shell 与命令组。
+/// - 变量当命令名（`$x -rf /`、`${CMD} …`）：这一层不展开变量，
+///   所以"这条命令叫什么"是不知道的（**D566 补上**：以前同样漏了）。
 ///
 /// 认出来就**一律先问**（`Decision::Ask`），不去尝试完整解析——按 `notes/command-safety.md`
 /// 那条已有的规矩（"变量展开与命令替换不求值"），这一层本来就不是沙箱；
 /// 但"看不懂"必须 fail-closed，否则规则表承诺的"危险命令会问一句"在
-/// `echo $(rm -rf /)` 这种写法上就不成立了。
+/// `echo $(rm -rf /)`、`x=rm; $x -rf /` 这种写法上就不成立了。
 ///
 /// 反引号在 [`normalize`] 里会被删掉（那是给规则表做归一用的），所以这一条判断
 /// 必须拿**原文**做，不能拿归一后的串。
@@ -312,6 +315,27 @@ fn opaque_construct(raw: &str) -> Option<&'static str> {
     }
     if lowered.contains("<(") || lowered.contains(">(") {
         return Some("进程替换");
+    }
+    // 子 shell / 命令组（D566）：`(cmd)`、`{ cmd; }`。
+    //
+    // 判据是**括号出现在一条命令的起始位置**，不是"这一行里有括号"——
+    // 后者会把 `grep "foo(" file`、`echo "(a)"` 这类正常命令也问一遍，
+    // 那等于把这一层变成"每条都问"。
+    if let Some(why) = group_construct(raw) {
+        return Some(why);
+    }
+    // 变量当命令名（D566）：`$x -rf /`、`${CMD} x`、`x=rm; $x -rf /`。
+    //
+    // 这一层不展开变量，所以命令名是 `$x`——规则表里的 `rm` 一条都命中不了，
+    // 而 `/bin/sh -c` 照样会把它展开成 `rm`。认不出就必须问。
+    //
+    // 只判**命令名位置**上是变量，不判参数里的 `$`：`echo $HOME` 太常见，
+    // 一律问会把这一层变成"每条都问"。
+    if command_names(raw)
+        .iter()
+        .any(|token| token.starts_with('$'))
+    {
+        return Some("命令名是变量（这一层不展开变量）");
     }
     // `eval` / `sh -c` 这类：按词判，避免 `evaluate`、`shell` 这种误命中。
     for token in lowered.split(|ch: char| ch.is_whitespace() || ch == ';' || ch == '&' || ch == '|')
@@ -333,6 +357,61 @@ fn opaque_construct(raw: &str) -> Option<&'static str> {
         ) && pair[1] == "-c"
         {
             return Some("把字符串再交给 shell 解释（-c）");
+        }
+    }
+    None
+}
+
+/// 这一行里**每一条子命令**的命令名（尽量粗，够判"是不是变量"就行）。
+///
+/// 与 [`segments`] 的区别：那个是给规则表做匹配的（会先 `normalize`），
+/// 而这个要看**原文**——`$x` 在归一之后可能已经被拆散了。
+///
+/// 跳过前置环境赋值（`x=rm`）与 `sudo` 这类包装词，因为真正的命令名在它们后面。
+fn command_names(raw: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for chunk in raw.split([';', '&', '|', '\n', '\r']) {
+        for token in chunk
+            .split(|ch: char| ch.is_whitespace() || matches!(ch, '(' | ')' | '{' | '}'))
+            .filter(|token| !token.is_empty())
+        {
+            // `x=rm` 这种前置赋值：它不是命令名，下一个才是。
+            if token.contains('=') && !token.starts_with('$') && !token.starts_with('-') {
+                continue;
+            }
+            // `sudo` / `env` 这类包装词：真正的命令名在它后面。
+            if WRAPPERS.contains(&token.to_lowercase().as_str()) {
+                continue;
+            }
+            out.push(token.trim_matches(|ch: char| ch == '"' || ch == '\''));
+            break;
+        }
+    }
+    out
+}
+
+/// 括号出现在**命令起始位置**时算"看不懂"（D566）。
+///
+/// `(rm -rf build)`、`{ rm -rf build; }`、`if x; then (cd y && rm z); fi` 都算；
+/// `grep "foo(" file`、`echo "(a)"` 不算——它们的括号在参数里，不是分组。
+fn group_construct(raw: &str) -> Option<&'static str> {
+    let mut previous_is_boundary = true;
+    for ch in raw.chars() {
+        match ch {
+            // 这些字符之后，下一个非空白 token 就是一条命令的开头。
+            ';' | '&' | '|' | '\n' | '\r' => previous_is_boundary = true,
+            '(' => {
+                if previous_is_boundary {
+                    return Some("子 shell（(…)）");
+                }
+            }
+            '{' => {
+                if previous_is_boundary {
+                    return Some("命令组（{…;}）");
+                }
+            }
+            ch if ch.is_whitespace() => {}
+            _ => previous_is_boundary = false,
         }
     }
     None
@@ -805,6 +884,63 @@ mod review_probe {
     fn deny_outranks_the_opaque_ask() {
         // 拒绝档优先：`$(…)` 里包着根删除，结论应当是 Deny 而不是 Ask。
         assert!(matches!(decide_line("echo $(rm -rf /)"), Decision::Deny(_)));
+    }
+
+    // ---- D566：变量当命令名、命令组、子 shell（R-02）----
+    //
+    // 这三类以前全是 Allow。前两条尤其要紧：`x=rm; $x -rf /` 在默认配置下
+    // **直接删根**（拒绝档也命中不了，因为命令名是 `$x`）；
+    // `{ chmod 777 x; }` 这类询问档的写法，包一层花括号就没人问了。
+
+    #[test]
+    fn a_variable_as_the_command_name_is_asked() {
+        for line in ["x=rm; $x -rf /", "$CMD -rf /", "${RM} -rf /"] {
+            assert!(
+                !matches!(decide_line(line), Decision::Allow),
+                "这一条被放过了：{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn grouping_syntax_is_asked() {
+        for line in [
+            "{ rm -rf build; }",
+            "(rm -rf build)",
+            "{ chmod 777 x; }",
+            "{ git reset --hard; }",
+            "(chmod 777 x)",
+            "ls; (cd /tmp && rm -rf x)",
+        ] {
+            assert!(
+                !matches!(decide_line(line), Decision::Allow),
+                "这一条被放过了：{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn grouping_syntax_in_arguments_is_not_flagged() {
+        // 判据是"括号在命令起始位置"，不是"这一行里有括号"——
+        // 后者会把下面这些正常命令也问一遍，那等于把这一层关掉。
+        for line in [
+            "grep \"foo(\" file.txt",
+            "echo \"(a)\"",
+            // 注意不能用 `rm -rf (x)` 当反例：`rm` 本身是询问档，它会因为
+            // 命令名而 Ask，与括号无关——那样这条测试就成了"因为别的原因绿着"。
+            "ls (x)",
+            "find . -name '*.rs'",
+        ] {
+            assert!(matches!(decide_line(line), Decision::Allow), "误伤：{line}");
+        }
+    }
+
+    #[test]
+    fn a_variable_in_an_argument_is_not_flagged() {
+        // `echo $HOME` 太常见。只判命令名位置。
+        for line in ["echo $HOME", "cd $HOME", "ls $PWD"] {
+            assert!(matches!(decide_line(line), Decision::Allow), "误伤：{line}");
+        }
     }
 
     #[test]

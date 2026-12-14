@@ -114,6 +114,79 @@ class TarGzTest {
         assertEquals("ELF", File(cat.canonicalPath).readText())
     }
 
+    // ------------------------------------------------- R-01：链式相对链接
+    //
+    // 审查报的那一条：`linkEscapes` 只做**词法**弹栈，`resolve` 只校验父目录，
+    // 两者都不看磁盘上已经存在的符号链接。于是一条链可以每一步都"合法"，
+    // 合起来却指到 dest 外面。
+    //
+    // 这里造的就是它给的那四步：`a -> .`、`a/z`（目录）、`a/z/b -> ..`、
+    // `a/z/q -> b/../../nmoi.db`。判据是：解完之后 dest 里**不能有任何**
+    // 真实路径落在 dest 外的链接。
+
+    @Test
+    fun `链式相对链接不许逃出 dest`() {
+        val dir = Files.createTempDirectory("targz-chain").toFile()
+        val dest = File(dir, "rootfs")
+        // dest 外面放一个"应用数据"文件，用来判断有没有被指到。
+        val outside = File(dir, "nmoi.db").apply { writeText("应用数据") }
+
+        val archive = archive(
+            dir,
+            listOf(
+                entry("a", '2', link = "."),
+                entry("a/z", '5'),
+                entry("a/z/b", '2', link = ".."),
+                entry("a/z/q", '2', link = "b/../../nmoi.db"),
+            ),
+        )
+        TarGz.extract(archive, dest)
+
+        // 把 dest 里每一条链接的真实落点都算出来：一个都不许落在 dest 外。
+        val root = dest.canonicalPath
+        dest.walkTopDown().forEach { file ->
+            if (Files.isSymbolicLink(file.toPath())) {
+                val real = runCatching { file.canonicalPath }.getOrNull() ?: return@forEach
+                assertTrue(
+                    "链接 ${file.relativeTo(dest)} 的真实落点 $real 跑出了 dest",
+                    real == root || real.startsWith(root + File.separator),
+                )
+            }
+        }
+        assertEquals("应用数据", outside.readText())
+    }
+
+    @Test
+    fun `硬链接的源不许是 dest 外的真实文件`() {
+        // 同一套链条 + 一条硬链接指向它：`linkInto` 会对源做 `toRealPath()`，
+        // 而那个解析会跟随到 dest 外——于是硬链接（或退化出来的符号链接）
+        // 就落到了应用数据上。
+        val dir = Files.createTempDirectory("targz-hard").toFile()
+        val dest = File(dir, "rootfs")
+        File(dir, "nmoi.db").writeText("应用数据")
+
+        val archive = archive(
+            dir,
+            listOf(
+                entry("a", '2', link = "."),
+                entry("a/z", '5'),
+                entry("a/z/b", '2', link = ".."),
+                entry("a/z/q", '2', link = "b/../../nmoi.db"),
+                entry("h", '1', link = "a/z/q"),
+            ),
+        )
+        TarGz.extract(archive, dest)
+
+        val root = dest.canonicalPath
+        dest.walkTopDown().forEach { file ->
+            val real = runCatching { file.canonicalPath }.getOrNull() ?: return@forEach
+            assertTrue(
+                "${file.relativeTo(dest)} 的真实落点 $real 跑出了 dest",
+                real == root || real.startsWith(root + File.separator),
+            )
+        }
+    }
+
     @Test
     fun `越界条目被拒-不会写到 dest 外面`() {
         val dir = Files.createTempDirectory("targz3").toFile()

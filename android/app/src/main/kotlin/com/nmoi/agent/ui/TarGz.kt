@@ -169,6 +169,27 @@ internal object TarGz {
                                 target.toPath(),
                                 File(link).toPath(),
                             )
+                            // **落地之后再验一次真实落点**（D566 / 审查 R-01）。
+                            //
+                            // `linkEscapes` 只做词法弹栈，看不见磁盘上**已经存在**的
+                            // 符号链接。于是一条链可以每一步都合法：
+                            //
+                            //   a -> .            （词法：无 `..`，通过）
+                            //   a/z               （目录）
+                            //   a/z/b -> ..       （词法：弹掉 z，通过）
+                            //   a/z/q -> b/../../nmoi.db  （词法：弹两次，通过）
+                            //
+                            // 而 `a/z/b` 实际指回 root，所以 `a/z/q` 解析到 dest 外。
+                            // 词法算不出这件事——只有问磁盘才算得出。
+                            //
+                            // 所以这里建完立刻 `canonicalPath`：不在 dest 内就删掉这一条。
+                            // 删的是刚建的那条链接本身（不是它指向的东西）。
+                            if (!realInside(root, target)) {
+                                runCatching { java.nio.file.Files.deleteIfExists(target.toPath()) }
+                                skipped += "拒绝越界符号链接（真实落点在外）：$path -> $link"
+                                skipEntry(stream, size)
+                                continue
+                            }
                             symlinks += 1
                             skipEntry(stream, size)
                         }
@@ -176,7 +197,7 @@ internal object TarGz {
                             // 硬链接：**建真硬链接**。复制内容会把 coreutils 那一百多份 10 MB applet
                             // 变成 1 GB 以上的磁盘占用，rootfs 一装就爆。
                             target.parentFile?.mkdirs()
-                            when (linkInto(target, resolve(root, link))) {
+                            when (linkInto(target, resolve(root, link), root)) {
                                 LinkKind.Hard -> hardLinks += 1
                                 LinkKind.Relative -> {
                                     symlinks += 1
@@ -214,7 +235,7 @@ internal object TarGz {
         // 流走完了再补硬链接：tar 不保证"源在前"，但**到这一步源一定都在磁盘上**。
         for ((path, link) in pendingLinks) {
             val target = resolve(root, path)
-            when (linkInto(target, resolve(root, link))) {
+            when (linkInto(target, resolve(root, link), root)) {
                 LinkKind.Hard -> hardLinks += 1
                 LinkKind.Relative -> {
                     symlinks += 1
@@ -320,6 +341,22 @@ internal object TarGz {
         return false
     }
 
+    /**
+     * 这条路径的**真实落点**还在 `root` 里吗（D566 / 审查 R-01）。
+     *
+     * 与 [`linkEscapes`] 的分工：那个是**词法**预判（便宜，先挡掉明显越界的），
+     * 这个是**落地后**的实测——它问的是磁盘，所以能看见前面条目留下的符号链接。
+     *
+     * 链接指向一个还不存在的东西时，`canonicalPath` 会抛（中间那段不存在）。
+     * 那种情况按"不知道"处理：**放行**，因为后面写那条路径时还会再验一次
+     * （`resolve` 的父目录检查 + `clearBeforeWrite`）。反过来（一律拒绝）
+     * 会让正常的"先建链接、后建目标"的包解不出来。
+     */
+    private fun realInside(root: File, path: File): Boolean {
+        val real = runCatching { path.canonicalPath }.getOrNull() ?: return true
+        return real == root.path || real.startsWith(root.path + File.separator)
+    }
+
     private enum class LinkKind { Hard, Relative, None }
 
     /**
@@ -330,11 +367,25 @@ internal object TarGz {
      * coreutils 那一百多条 10 MB applet 变成 1 GB 以上。符号链接两头都躲开了：
      * 容器里 `cat` 一样能跑，因为它本来只关心 `argv[0]`。
      */
-    private fun linkInto(target: File?, source: File?): LinkKind {
+    private fun linkInto(target: File?, source: File?, root: File? = null): LinkKind {
         if (target == null || source == null) return LinkKind.None
         // 源要取**真实**那一份：覆盖安装时源本身可能就是上一次退化成符号链接的那一条，
         // 对着链接建硬链接得到的是"链接的链接"，容器里 `argv[0]` 就认错了。
         val real = runCatching { source.toPath().toRealPath() }.getOrNull() ?: return LinkKind.None
+        // **源的真实落点必须在 root 里**（D566 / 审查 R-01）。
+        //
+        // `toRealPath()` 会跟随符号链接——如果源是一条指到 dest 外的链接
+        // （比如链式相对链接那一串），这里拿到的是应用私有目录里的真实文件，
+        // 建出来的硬链接就落到了应用数据上。
+        if (root != null) {
+            val rootReal = runCatching { root.canonicalPath }.getOrNull()
+            if (rootReal != null) {
+                val sourceReal = real.toString()
+                if (sourceReal != rootReal && !sourceReal.startsWith(rootReal + File.separator)) {
+                    return LinkKind.None
+                }
+            }
+        }
         if (!java.nio.file.Files.isRegularFile(real)) return LinkKind.None
         val noFollow = arrayOf(java.nio.file.LinkOption.NOFOLLOW_LINKS)
         if (java.nio.file.Files.isDirectory(target.toPath(), *noFollow)) return LinkKind.None

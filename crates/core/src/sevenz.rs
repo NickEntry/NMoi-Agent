@@ -429,10 +429,20 @@ const BUF: usize = 64 * 1024;
 /// 导出时名字由调用方从盘上路径算出来，算错了在这里当场拒绝，比事后发现"导出包里
 /// 有个奇怪的条目"便宜得多。
 fn check_name(name: &str) -> Result<(), SevenZError> {
+    // Windows 盘符前缀（D566 / 审查 R-10）：`C:foo` 在 Windows 上 `Path::join`
+    // 会**离开目标目录**（盘符相对路径），而 CI 明确覆盖 Windows。
+    // 判据是"第一段里带冒号"——`a:b` 这种在 Linux 上只是普通文件名，
+    // 但为了跨平台一致，一律拒；导出时名字由我们自己算，撞不到这个。
+    let has_drive = name
+        .split(['/', '\\'])
+        .next()
+        .map(|first| first.contains(':'))
+        .unwrap_or(false);
     let bad = name.is_empty()
         || name.starts_with('/')
         || name.starts_with('\\')
         || name.contains('\0')
+        || has_drive
         || name
             .split(['/', '\\'])
             .any(|part| part == ".." || part == ".")
@@ -742,6 +752,22 @@ mod tests {
         let header = &bytes[32 + next_offset..];
         assert!(header.contains(&K_EMPTY_STREAM));
         assert!(header.contains(&K_EMPTY_FILE));
+    }
+
+    #[test]
+    fn windows_drive_prefixes_are_refused() {
+        // R-10：`C:foo` 在 Windows 上是盘符相对路径，`Path::join` 会离开目标目录。
+        for name in ["C:foo", "C:/foo", "c:\\foo", "Z:"] {
+            assert!(
+                matches!(
+                    write(&[Entry::new(name, b"x".to_vec())]),
+                    Err(SevenZError::UnsafeName(_))
+                ),
+                "{name} 该被拒绝"
+            );
+        }
+        // 但冒号出现在非首段不算盘符（Linux 上只是普通文件名）。
+        assert!(write(&[Entry::new("a/b:c.txt", b"x".to_vec())]).is_ok());
     }
 
     #[test]
