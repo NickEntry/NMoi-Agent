@@ -144,7 +144,9 @@ pub extern "C" fn nmoi_skills_list_json(root: *const c_char) -> *mut c_char {
 
 /// 这一轮要进上下文的技能块：**只有 name + description**。
 ///
-/// 入参 `{"root":"…","use_all":bool,"names":["…"]}`，回 `{"text":"## 可用技能…","count":N}`。
+/// 入参 `{"root":"…","use_all":bool,"names":["…"],"description_chars":N}`，
+/// 回 `{"text":"## 可用技能…","count":N}`。
+/// `description_chars` 省略或 `0` = **不截断**（D554 的默认档）。
 /// `text` 为空串 = 这一轮没有技能进上下文（一个都没勾 / 目录里没有）。
 ///
 /// 为什么由 core 拼而不是界面拼：这一段的措辞与"要读 SKILL.md 全文"那句提醒
@@ -181,14 +183,21 @@ pub extern "C" fn nmoi_skills_block_json(input: *const c_char) -> *mut c_char {
         if visible.is_empty() {
             return Ok(json!({ "text": "", "count": 0 }));
         }
+        // 描述长度上限（D554）：`0` 或缺失 = 不截断。默认不截断，界面上那个数可调。
+        //
+        // 这一项**由界面递进来**，不在这里读设置：core 不认识 Android 的
+        // SharedPreferences，而"哪台机器上的偏好"不该由协议层决定。
+        let description_chars = root
+            .get("description_chars")
+            .and_then(Value::as_u64)
+            .map(|value| value as usize)
+            .unwrap_or(nmoi_core::skills::DEFAULT_DESCRIPTION_CHARS);
         // `context_block` 用的是 registry 里"已启用"的那一批，而这里的可见集合是
         // 按助手/会话的勾选算出来的——所以自己拼，但格式照抄它（同一份措辞）。
         let mut out = String::from("## 可用技能\n\n");
         for skill in &visible {
-            let description = nmoi_core::archive::truncate_chars(
-                &skill.description,
-                nmoi_core::skills::DEFAULT_DESCRIPTION_CHARS,
-            );
+            let description =
+                nmoi_core::skills::clip_description(&skill.description, description_chars);
             out.push_str(&format!("- **{}**：{}\n", skill.name, description));
         }
         out.push_str("\n以上只是技能索引：需要用到某个技能时，先读取它的 SKILL.md 全文再动手。\n");

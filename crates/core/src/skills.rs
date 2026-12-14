@@ -31,8 +31,17 @@ use crate::workspace::{ReadOptions, ReadResult, Workspace, WorkspaceError};
 pub const SKILL_FILE: &str = "skill.md";
 /// 发现深度：`skills/<name>/SKILL.md` 与 `skills/<category>/<name>/SKILL.md` 都要能找到。
 pub const DEFAULT_SCAN_DEPTH: usize = 2;
-/// 插入上下文时的描述长度上限（一行，避免把上下文吃掉）。
-pub const DEFAULT_DESCRIPTION_CHARS: usize = 160;
+/// 插入上下文时的描述长度上限。
+///
+/// **默认 0 = 不截断**（D554）。以前是 160：那时技能描述都是人写的一两句，
+/// 160 足够；而现在的技能描述常常是一条 `description:` 里塞着"什么时候用、
+/// 覆盖哪些东西"——截到 160 正好切在"Use when …"之前，模型看到的是一句
+/// 半截的话，于是它不知道这个技能到底管什么，也不会去读全文。
+///
+/// 代价说清楚：不截断时这一块会随技能数线性变长（本机十来个技能、每条几百字，
+/// 约两三千 token）。所以它是个**可调的数**，不是写死的常量——用户觉得吃窗口就填个
+/// 正数回来；`0` 永远是"一个字都不省"。
+pub const DEFAULT_DESCRIPTION_CHARS: usize = 0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillMeta {
@@ -133,10 +142,13 @@ impl SkillRegistry {
     /// 插进上下文的技能提示块：**只有 name + description**。
     ///
     /// `container_root` 为 `Some("/skills")` 时，提示里带容器内的读取路径。
+    ///
+    /// 用 [`DEFAULT_DESCRIPTION_CHARS`]——默认不截断。界面上那个数由 FFI 传进来。
     pub fn context_block(&self, container_root: Option<&str>) -> Option<String> {
         self.context_block_with_limit(container_root, DEFAULT_DESCRIPTION_CHARS)
     }
 
+    /// `description_chars = 0` 表示**不截断**。
     pub fn context_block_with_limit(
         &self,
         container_root: Option<&str>,
@@ -149,7 +161,7 @@ impl SkillRegistry {
 
         let mut out = String::from("## 可用技能\n\n");
         for skill in &enabled {
-            let description = truncate_chars(&skill.description, description_chars);
+            let description = clip_description(&skill.description, description_chars);
             out.push_str(&format!("- **{}**：{}\n", skill.name, description));
         }
         out.push_str("\n以上只是技能索引：需要用到某个技能时，先读取它的 SKILL.md 全文再动手。\n");
@@ -371,6 +383,19 @@ fn first_paragraph(body: &str) -> Option<String> {
         .map(|line| line.to_string())
 }
 
+/// 描述截到 `max_chars` 个字符；`0` = **不截断**。
+///
+/// 为什么不直接用 [`crate::archive::truncate_chars`]：那个的 `0` 是"给空串"
+/// （它是给"最多保留几个字"这类地方用的，0 意味着一个字都不留）。
+/// 而这里 `0` 是"不限制"——两者语义相反，混用一次就会让所有技能描述消失，
+/// 而那种错不会报错，只会让模型看不见技能。所以这一层单独判 0。
+pub fn clip_description(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return text.to_string();
+    }
+    truncate_chars(text, max_chars)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SkillError {
     #[error("技能不存在: {name}")]
@@ -471,6 +496,57 @@ mod tests {
         // 正文细节不进去
         assert!(!block.contains("qpdf"));
         assert!(block.contains("技能索引"));
+    }
+
+    // ---- 描述截断（D554）----
+
+    #[test]
+    fn clip_description_zero_keeps_the_whole_text() {
+        // 0 = 不截断。这一条是**防回归**：`truncate_chars` 的 0 是"给空串"，
+        // 直接把 0 递进去会让所有技能描述变成空行——不报错，只是模型看不见技能。
+        let long = "短描述".repeat(200);
+        assert_eq!(clip_description(&long, 0), long);
+        assert_eq!(clip_description("短", 0), "短");
+        assert_eq!(clip_description("", 0), "");
+    }
+
+    #[test]
+    fn clip_description_positive_limit_keeps_length_and_ellipsis() {
+        let text = "一二三四五六七八九十";
+        let clipped = clip_description(text, 5);
+        assert_eq!(clipped.chars().count(), 5);
+        assert!(clipped.ends_with('…'));
+        // 没超上限就原样
+        assert_eq!(clip_description("短", 5), "短");
+    }
+
+    #[test]
+    fn context_block_default_does_not_clip_long_descriptions() {
+        // 默认档（`context_block`，不传上限）= 不截断：整条描述都要在里面。
+        let (_dir, mut registry) = fixture();
+        let long = format!("{}{}", "很长的描述".repeat(60), "Use when 后面才是重点。");
+        registry.skills.get_mut("pdf-tools").unwrap().description = long.clone();
+        registry.set_enabled("pdf-tools", true).unwrap();
+        let block = registry.context_block(None).unwrap();
+        assert!(block.contains(&long));
+        assert!(block.contains("Use when 后面才是重点。"));
+    }
+
+    #[test]
+    fn context_block_with_limit_still_clips_when_asked() {
+        let (_dir, mut registry) = fixture();
+        registry.skills.get_mut("pdf-tools").unwrap().description = "很长的描述".repeat(60);
+        registry.set_enabled("pdf-tools", true).unwrap();
+        let block = registry.context_block_with_limit(None, 20).unwrap();
+        let line = block
+            .lines()
+            .find(|line| line.contains("pdf-tools"))
+            .unwrap()
+            .to_string();
+        // 名字之外那段被截到 20 个字符（含省略号）。
+        let body = line.split('：').nth(1).unwrap();
+        assert_eq!(body.chars().count(), 20);
+        assert!(body.ends_with('…'));
     }
 
     #[test]

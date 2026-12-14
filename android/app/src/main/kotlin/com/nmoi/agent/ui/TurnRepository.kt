@@ -167,7 +167,14 @@ private suspend fun skillsBlock(context: android.content.Context): String? {
     val useAll = ToolingRepository.skillsUseAll(context)
     val picked = ToolingRepository.skillsPicked(context).toList()
     if (!useAll && picked.isEmpty()) return null
-    return NmoiFfi.skillsBlock(root.absolutePath, useAll, picked)
+    // 描述截断（D554）：0 = 不截断，是默认档。这个数只有界面知道（SharedPreferences），
+    // core 收的是一个数，不认识 Android 的偏好存法。
+    return NmoiFfi.skillsBlock(
+        root = root.absolutePath,
+        useAll = useAll,
+        names = picked,
+        descriptionChars = AppSettings.skillDescriptionChars(context),
+    )
         .onFailure { NLog.w("Skills", "技能块拼不出来：${it.message}") }
         .getOrNull()
         ?.optString("text")
@@ -633,15 +640,21 @@ internal object TurnRepository {
                         row.put("lorebook", filtered.toString())
                     }
                 }
-                // 作者注释与示例消息（D547）：整段 JSON 递进去，core 那边决定插在哪儿。
+                // 作者注释与示例消息（D547 / D554）：整段 JSON 递进去，core 那边决定插在哪儿。
+                //
+                // 三态（D554）：会话**没有**自己那一份 → 用助手那份（跟随）；
+                // 会话有 → 用会话那份（覆盖，别的会话不受影响）；会话有但内容空 →
+                // **一个字都不发**（关掉，不是退回助手）。判据只有两样：有没有那个 key、
+                // 文档里内容空不空（`effectiveAnnotations` 一处实现）。
                 //
                 // 为什么是整段而不是拆成几个字段：core 的 `Annotations` 是一个结构体，
                 // 拆开发等于把"这两样总是一起算"这件事在协议层抹掉，而调用点会有一半
                 // 传默认值。没配就一个字都不发——core 那边 `None` 与"空内容"是同一个意思，
                 // 但少发一次解析、也少一个能填错的字段。
                 .also { row ->
-                    if (assistant.annotations.isSet) {
-                        row.put("annotations", assistant.annotations.toJson())
+                    val source = ConversationAnnotations.loadOn(handle, sessionId)
+                    effectiveAnnotations(source, assistant.annotations)?.let { chosen ->
+                        row.put("annotations", chosen.toJson())
                     }
                 }
                 // 索引摘要（D322）：降级过的块要写一行索引，走「摘要」这个角色指定的模型。

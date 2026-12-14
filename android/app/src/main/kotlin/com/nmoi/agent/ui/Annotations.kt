@@ -131,9 +131,22 @@ internal data class ExampleLine(
  * **认不出来就当没配**：这一段是"请求里插进去的东西"，读坏了最坏的结果是
  * 那一段话不进请求（用户会立刻发现），而不是把一份错的内容发出去。
  * 与 `TodoRepo.load` 那条静默是同一类，代价也写在那里。
+ *
+ * 会话级覆盖那里**不能用这一条**：那一层的"当没配"意思是"跟随助手"，
+ * 而"当没配"与"关掉"是两件事（D554）。那边用 [parseAnnotationsOrNull]。
  */
-internal fun parseAnnotations(raw: String?): Annotations {
-    if (raw.isNullOrBlank()) return Annotations()
+internal fun parseAnnotations(raw: String?): Annotations =
+    parseAnnotationsOrNull(raw) ?: Annotations()
+
+/**
+ * 同上，但读不出来给 `null`——把"没有这一段"与"这一段读坏了"分开。
+ *
+ * 为什么需要分开：会话级覆盖（D554）的三态里，`null` 与"空的一份"是两种完全不同的
+ * 结果（跟随助手 / 一份都不带）。这里要是像 [parseAnnotations] 那样把读坏的也当成
+ * 空的一份，一份坏文档就会让**助手那份作者注释也消失**——静默、而且看起来像"我明明配了"。
+ */
+internal fun parseAnnotationsOrNull(raw: String?): Annotations? {
+    if (raw.isNullOrBlank()) return null
     return runCatching {
         val root = JSONObject(raw)
         val note = root.optJSONObject("note")?.let { row ->
@@ -169,6 +182,6 @@ internal fun parseAnnotations(raw: String?): Annotations {
         Annotations(note = note, examples = examples)
     }.getOrElse { failure ->
         NLog.w("Annotations", "作者注释读不出来：${failure.message}")
-        Annotations()
+        null
     }
 }

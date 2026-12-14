@@ -567,13 +567,26 @@ internal object NmoiFfi {
         call("skills_list") { NativeBridge.skillsListJson(root) }
 
     /** 这一轮要进上下文的技能块（D444）：`{text, count}`。 */
-    suspend fun skillsBlock(root: String, useAll: Boolean, names: List<String>): Result<JSONObject> =
+    /**
+     * 技能块（D444）。`descriptionChars` = 每条描述最多几个字，**0 = 不截断**（D554）。
+     *
+     * 这个数由界面递进来：core 不认识 SharedPreferences，"哪台机器上的偏好"不该进协议层。
+     * 不传时 core 用它自己的默认值（0，不截断）。
+     */
+    suspend fun skillsBlock(
+        root: String,
+        useAll: Boolean,
+        names: List<String>,
+        descriptionChars: Int = 0,
+    ): Result<JSONObject> =
         call("skills_block") {
             NativeBridge.skillsBlockJson(
                 JSONObject()
                     .put("root", root)
                     .put("use_all", useAll)
                     .put("names", org.json.JSONArray(names))
+                    // 负数当 0：core 那边是无符号，负数传过去会被当成"省略"。
+                    .put("description_chars", descriptionChars.coerceAtLeast(0))
                     .toString(),
             )
         }

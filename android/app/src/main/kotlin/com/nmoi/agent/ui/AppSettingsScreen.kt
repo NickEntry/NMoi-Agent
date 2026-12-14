@@ -80,6 +80,10 @@ internal fun AppSettingsScreen(
     var shortText by remember { mutableStateOf(AppSettings.imageShortEdge(context).toString()) }
     var qualityText by remember { mutableStateOf(AppSettings.imageQuality(context).toString()) }
     var roundsText by remember { mutableStateOf(AppSettings.maxRounds(context).toString()) }
+    // 技能描述截断（D554）：0 = 不截断，默认就是 0。
+    var skillCharsText by remember {
+        mutableStateOf(AppSettings.skillDescriptionChars(context).toString())
+    }
     var imageLimitText by remember { mutableStateOf(AppSettings.imageLimit(context).toString()) }
     // 视频 / 音频各自的上限（D526）：与图片是三个独立的数，不共用一个。
     var videoLimitText by remember { mutableStateOf(AppSettings.videoLimit(context).toString()) }
@@ -118,6 +122,14 @@ internal fun AppSettingsScreen(
         delay(100)
         roundsText.trim().toIntOrNull()?.takeIf { it in 0..10_000 }
             ?.let { AppSettings.setMaxRounds(context, it) }
+    }
+    // 技能描述截断（D554）：**空着不写**。清空输入框是一个中间状态——
+    // 用户可能正要把 160 改成 40，清空那一下不该被记成"0"（那会顺手把截断关掉）。
+    LaunchedEffect(skillCharsText) {
+        delay(100)
+        skillCharsText.trim().toIntOrNull()
+            ?.takeIf { it in 0..AppSettings.MAX_SKILL_DESCRIPTION_CHARS }
+            ?.let { AppSettings.setSkillDescriptionChars(context, it) }
     }
     LaunchedEffect(imageLimitText) {
         delay(100)
@@ -433,6 +445,47 @@ internal fun AppSettingsScreen(
                                 AppSettings.setMaxRounds(context, AppSettings.DEFAULT_MAX_ROUNDS)
                                 roundsText = AppSettings.DEFAULT_MAX_ROUNDS.toString()
                                 notice = "工具轮数上限恢复成不限制"
+                            }
+                        }
+                    }
+                }
+                }
+
+                // —— 技能描述长度（D554）——
+                //
+                // 这一项是"技能块进上下文时每条描述最多几个字"。默认 0 = 不截断：
+                // 现在的技能描述常常把"什么时候用"写在后面，截断正好切在那一句之前，
+                // 模型于是不知道这个技能管什么——表现是"装了但没生效"。
+                // 代价是不截断时这一块会变长，所以给一个可填的数，而不是写死。
+                if (section == SettingsSection.Generation) {
+                SettingsCard(modifier = Modifier.padding(top = 10.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                        Text(
+                            text = "技能描述截断（0 = 不截断）",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "技能块里每条描述最多保留几个字。0 = 原文全带——" +
+                                "描述里的「什么时候该用」常常在最后一句，截掉之后模型就不知道它管什么。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                        SettingField(
+                            value = skillCharsText,
+                            onChange = { skillCharsText = it },
+                            placeholder = AppSettings.DEFAULT_SKILL_DESCRIPTION_CHARS.toString(),
+                            modifier = Modifier.padding(top = 10.dp),
+                        )
+                        Row(modifier = Modifier.padding(top = 8.dp)) {
+                            SettingChip("恢复不截断", selected = false) {
+                                AppSettings.setSkillDescriptionChars(
+                                    context,
+                                    AppSettings.DEFAULT_SKILL_DESCRIPTION_CHARS,
+                                )
+                                skillCharsText = AppSettings.DEFAULT_SKILL_DESCRIPTION_CHARS.toString()
+                                notice = "技能描述恢复成不截断"
                             }
                         }
                     }

@@ -391,6 +391,8 @@ internal fun ChatScreen(
      */
     var providerNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var modelSheet by remember { mutableStateOf(false) }
+    /** 「这一条会话的作者注释」（D554）。 */
+    var annotationsSheet by remember(sessionId) { mutableStateOf(false) }
     var thinkingSheet by remember { mutableStateOf(false) }
     /** 发送队列那一层小窗（长按发送键进）。 */
     var queueSheet by remember { mutableStateOf(false) }
@@ -1138,7 +1140,13 @@ internal fun ChatScreen(
                     if (!useAll && picked.isEmpty()) {
                         ""
                     } else {
-                        NmoiFfi.skillsBlock(root.absolutePath, useAll, picked)
+                        NmoiFfi.skillsBlock(
+                            root = root.absolutePath,
+                            useAll = useAll,
+                            names = picked,
+                            // 与真实请求同一个数（D554）：面板里看到的长度就是发出去的长度。
+                            descriptionChars = AppSettings.skillDescriptionChars(context),
+                        )
                             .getOrNull()?.optString("text").orEmpty()
                     }
                 }
@@ -1548,7 +1556,8 @@ internal fun ChatScreen(
         editingId != null || moreForId != null || shareOpen || selectionMoreOpen ||
         selecting || modelSheet || thinkingSheet || queueSheet || todoSheet || plusMenu || regenFailure != null ||
         stopPrompt != null || toolsPanel || filesPanel || filesPreview != null ||
-            archivePreview != null || recording != null || searchOpen || asrOpen
+            archivePreview != null || recording != null || searchOpen || asrOpen ||
+            annotationsSheet
     BackHandler(enabled = overlayOpen) {
         when {
             // 录音（D519）先收：按返回等于"这段不要了"。不拦的话它会退到抽屉/退出应用，
@@ -1572,6 +1581,7 @@ internal fun ChatScreen(
             filesPanel -> filesPanel = false
             thinkingSheet -> thinkingSheet = false
             modelSheet -> modelSheet = false
+            annotationsSheet -> annotationsSheet = false
             confirmDelete != null -> confirmDelete = null
             confirmDeleteMany.isNotEmpty() -> confirmDeleteMany = emptyList()
             editingId != null -> editingId = null
@@ -2231,12 +2241,29 @@ internal fun ChatScreen(
                 }
                 // 顶栏这一格也读 `ContextMeter`（D453）：没算完写「计算中」，
                 // 不写 0——0 会被当成"窗口是空的"，而真实情况往往是"还没算"。
-                ModelBar(
-                    label = modelLabel,
-                    percentText = ContextMeter.label(meterKey),
-                    percent = contextPercent,
-                    onClick = { modelSheet = true },
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ModelBar(
+                        label = modelLabel,
+                        percentText = ContextMeter.label(meterKey),
+                        percent = contextPercent,
+                        onClick = { modelSheet = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                    // 「这一条会话的作者注释」（D554）：三态（跟随 / 单设 / 关掉）的入口。
+                    //
+                    // 为什么挂在模型条这一行的右端：这一行已经是"这一条会话现在按什么发"
+                    // 的说明区（模型、占用），而作者注释也是同一类东西——它决定这一轮
+                    // 请求里带什么。放进工具面板或助手页都不对：那两处分别是"能力"与"助手级"。
+                    IconActionButton(
+                        image = ActionIcons.Ellipsis,
+                        description = "这一条会话的作者注释",
+                        onClick = { annotationsSheet = true },
+                        compact = true,
+                    )
+                }
             }
 
             Box(
@@ -3084,6 +3111,18 @@ internal fun ChatScreen(
                     wantTop = true
                 },
                 onDismiss = { miniMapOpen = false },
+            )
+        }
+
+        if (annotationsSheet) {
+            // 这一条会话的作者注释（D554）。助手那份从 `assistant` 现读——
+            // 用户可能刚在助手页改过，这里再拿一份缓存的会显示旧内容。
+            ConversationAnnotationsSheet(
+                sessionId = sessionId,
+                databasePath = databasePath,
+                assistantAnnotations = assistant.annotations,
+                onDismiss = { annotationsSheet = false },
+                onNotice = { notice = it },
             )
         }
 
@@ -7783,9 +7822,10 @@ private fun ModelBar(
     /** 着色用的数。`null` = 没有数（那时不按阈值染色）。 */
     percent: Int?,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(start = 60.dp, end = 16.dp)
             .clickable(onClick = onClick),

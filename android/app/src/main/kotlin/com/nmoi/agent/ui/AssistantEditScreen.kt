@@ -1029,7 +1029,14 @@ private fun numberText(value: Double?): String? = when {
 }
 
 /**
- * 作者注释与示例消息（D547）。
+ * 作者注释与示例消息（D547）。**助手页与会话级覆盖面板共用这一张**（D554）。
+ *
+ * 两处共用而不是各写一张：形状、判据、那三颗位置胶囊的置灰规则都该一模一样，
+ * 抄一份的结局一定是两边慢慢分叉，而分叉之后用户看到的是"同一个东西两处说法不同"。
+ * 差别只在外面那层标题与"跟随 / 覆盖 / 关掉"那一行——那属于调用方。
+ *
+ * 注意：这张卡用的 `Card` / `Label` / `Input` 是本文件的 private 组件，
+ * 所以它不能挪到别的文件去（挪过去就得把那三个也一起搬）。共用只到"调用"这一层。
  *
  * # 为什么两样放在同一张卡里
  *
@@ -1049,7 +1056,7 @@ private fun numberText(value: Double?): String? = when {
  * 而不是让它们看起来还能点。
  */
 @Composable
-private fun AnnotationsCard(
+internal fun AnnotationsCard(
     value: Annotations,
     onChange: (Annotations) -> Unit,
 ) {

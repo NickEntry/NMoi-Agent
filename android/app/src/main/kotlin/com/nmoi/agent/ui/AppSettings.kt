@@ -18,6 +18,7 @@ internal object AppSettings {
     private const val KEY_IMAGE_SHORT = "image.short_edge"
     private const val KEY_IMAGE_QUALITY = "image.quality"
     private const val KEY_MAX_ROUNDS = "turn.max_rounds"
+    private const val KEY_SKILL_DESCRIPTION_CHARS = "skills.description_chars"
     private const val KEY_IMAGE_LIMIT = "context.image_limit"
     private const val KEY_VIDEO_LIMIT = "context.video_limit"
     private const val KEY_AUDIO_LIMIT = "context.audio_limit"
@@ -46,6 +47,20 @@ internal object AppSettings {
     const val DEFAULT_MAX_ROUNDS = 0
     const val MIN_MAX_ROUNDS = 0
     const val MAX_MAX_ROUNDS = 10_000
+
+    /**
+     * 技能描述进上下文时最多几个字（D554）。**默认 0 = 不截断**。
+     *
+     * 以前写死 160。那时技能描述都是一两句人话，160 够；而现在的描述常常把
+     * "什么时候用、覆盖哪些东西"全塞在 `description:` 一行里——截到 160 正好切在
+     * "Use when …"之前，模型看到的是一句半截的话，于是它不知道这个技能管什么，
+     * 也不会去读全文。那种表现是"技能装了但好像没生效"，很难查。
+     *
+     * 代价说清楚：不截断时这一块随技能数线性变长（十来个技能、每条几百字，约两三千 token）。
+     * 觉得吃窗口就填个正数回来；**0 永远是"一个字都不省"**。
+     */
+    const val DEFAULT_SKILL_DESCRIPTION_CHARS = 0
+    const val MAX_SKILL_DESCRIPTION_CHARS = 20_000
 
     /** 图片压缩的出厂值（用户 2026-11-04 定）：开、长边 2048、短边 2048、质量 90%。 */
     const val DEFAULT_IMAGE_LONG = 2048
@@ -444,6 +459,29 @@ internal object AppSettings {
             .putInt(KEY_MAX_ROUNDS, value.coerceIn(MIN_MAX_ROUNDS, MAX_MAX_ROUNDS))
             .apply()
     }
+
+    /**
+     * 技能描述进上下文时最多几个字（D554）。**0 = 不截断**，这也是默认。
+     *
+     * 负数当 0 处理：界面上只让填数字，而"负几个字"没有意义，
+     * 与其报错拦住发送，不如当成"不限制"——那正是用户最可能的意思。
+     */
+    fun skillDescriptionChars(context: Context): Int =
+        prefs(context).getInt(KEY_SKILL_DESCRIPTION_CHARS, DEFAULT_SKILL_DESCRIPTION_CHARS)
+            .coerceIn(0, MAX_SKILL_DESCRIPTION_CHARS)
+
+    fun setSkillDescriptionChars(context: Context, value: Int) {
+        prefs(context).edit()
+            .putInt(
+                KEY_SKILL_DESCRIPTION_CHARS,
+                value.coerceIn(0, MAX_SKILL_DESCRIPTION_CHARS),
+            )
+            .apply()
+    }
+
+    /** 那一行右边的摘要：0 读作"不截断"，别让用户去猜 0 是什么意思。 */
+    fun skillDescriptionLabel(context: Context): String =
+        skillDescriptionChars(context).let { if (it <= 0) "不截断" else "$it 字" }
 
     /** 一行摘要，给设置索引页那一行用。 */
     fun summary(context: Context): String =
