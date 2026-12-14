@@ -565,6 +565,99 @@ mod tests {
         (session, unit)
     }
 
+    // ---- D556：脱敏必须闭合成环（审查 F-03 / F-04）----
+    //
+    // 三条判据，缺一条就等于"库里干净了、明文还在别处"：
+    // 1. 隔离区那份留底里不能有明文（同一个 SQLite 文件，整库备份会带走它）；
+    // 2. `archive.content_hash` 要跟着内容走，否则 `verify_archive_hashes` 判 Blocking；
+    // 3. 物化文件 `sessions/<id>/archive/<ref>.txt` 要换成脱敏后的内容——
+    //    那才是 `/archive` 与容器 `cat` 真正读的那一份。
+
+    const LEAKED: &str = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+
+    #[test]
+    fn redacting_an_archive_closes_all_three_loops() {
+        use nmoi_core::archive::{ArchiveEntry, Origin};
+        use nmoi_core::ids::ArchiveRef;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let mut storage = open_ready(&path);
+        let session = storage
+            .create_conversation("脱敏", "device-a", "default")
+            .unwrap();
+
+        let content = format!("工具输出：token={LEAKED} 其余文字照旧。");
+        let entry = ArchiveEntry::new_redacted(
+            content.clone(),
+            SourceTag::ToolResult,
+            Origin {
+                session,
+                message: MessageId::new(session, 1),
+                turn: 1,
+            },
+            10,
+            1_700_000_000_000,
+        );
+        let rf = storage.put_archive(session, entry.clone()).unwrap();
+
+        // 物化文件确实带着明文（前提成立，否则下面的判据是空的）。
+        let file = storage.archive_file(session, &rf);
+        assert!(std::fs::read_to_string(&file).unwrap().contains(LEAKED));
+
+        // 扫描 → 修复。
+        let report = storage
+            .scan_blocks(validate::Scope::All, &[validate::Block::Secrets])
+            .unwrap();
+        assert!(!report.issues.is_empty(), "带明文凭据的归档必须被扫出来");
+        let recovery = storage.repair_issues(&report).unwrap();
+        assert!(!recovery.actions.is_empty(), "这一块必须真的被修");
+
+        // 1) 隔离区留底不能有明文。
+        let payload: String = storage
+            .conn
+            .query_row(
+                "SELECT payload FROM quarantine ORDER BY created_at DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!payload.contains(LEAKED), "隔离区里还留着明文：{payload}");
+        assert!(
+            payload.contains("[REDACTED:github_token]"),
+            "留底该是脱敏后的：{payload}"
+        );
+
+        // 2) 哈希跟着内容走：全量校验不该报 ArchiveHashMismatch。
+        let hashes = validate::verify_archive_hashes(&storage.conn, 100).unwrap();
+        assert!(hashes.is_empty(), "哈希与内容不一致：{hashes:?}");
+
+        // 3) 内容变了 → ref 变了 → 旧物化文件不该还带着明文，
+        //    而新 ref 那一份必须是脱敏后的内容。
+        let new_ref: String = storage
+            .conn
+            .query_row("SELECT ref FROM archive LIMIT 1", [], |row| row.get(0))
+            .unwrap();
+        assert_ne!(new_ref, rf.to_string(), "内容变了 ref 就该变");
+        let cleaned = std::fs::read_to_string(&file).unwrap_or_default();
+        assert!(!cleaned.contains(LEAKED), "旧物化文件里还有明文：{cleaned}");
+        let fresh = std::fs::read_to_string(
+            storage.archive_file(session, &ArchiveRef::parse(&new_ref).unwrap()),
+        )
+        .unwrap();
+        assert!(!fresh.contains(LEAKED));
+        assert!(
+            fresh.contains("其余文字照旧"),
+            "除了凭据那一段，别的字不该动"
+        );
+
+        // 4) 再扫一遍是干净的（用户点"修好了"之后看到的那一屏）。
+        let again = storage
+            .scan_blocks(validate::Scope::All, &[validate::Block::Secrets])
+            .unwrap();
+        assert!(again.issues.is_empty(), "修完还报：{:?}", again.issues);
+    }
+
     /// 语义损坏 → 阻塞 → 恢复默认（隔离）→ 撤销 → 坏记录回来。
     /// 这是设计文档 §4.4 那一条"阻塞而非静默修复"的端到端验收。
     #[test]

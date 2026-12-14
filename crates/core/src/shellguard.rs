@@ -197,6 +197,11 @@ pub fn decide_with(rules: &Rules, line: &str, config: &GuardConfig) -> Decision 
     }
 
     let normalized = normalize(line).to_lowercase();
+    // 解析不了的写法先记一笔（D555）：这条判据必须拿**原文**，反引号在归一里被删了。
+    // 只当兜底——拒绝档（`deny`）的优先级比它高，所以不在这里提前 return。
+    let opaque = opaque_construct(line);
+    // 粗分词只给拒绝档用，所以在这里算一次（不是每条 deny 规则算一遍）。
+    let coarse = coarse_segments(line);
     let mut asked: Option<Hit> = None;
     for rule in &rules.rules {
         if config.off_rules.contains(&rule.id) {
@@ -206,7 +211,15 @@ pub fn decide_with(rules: &Rules, line: &str, config: &GuardConfig) -> Decision 
         if !group_on && !rule.deny {
             continue;
         }
-        if !hits(rule, &normalized) {
+        // 拒绝档多认一遍**粗分词**（D555）：`echo $(rm -rf /)` 在 `segments` 里只有一段，
+        // 命令名是 `echo`，那条 `rm -r 根目录` 的硬拦截就漏了——而点一下"允许"它真会跑。
+        // 询问档不走粗分词：那里多认一段只是多问一句，而这里少认一段是把 `/` 删掉。
+        let hit_rule = if rule.deny {
+            hits(rule, &normalized) || coarse.iter().any(|segment| segment_matches(rule, segment))
+        } else {
+            hits(rule, &normalized)
+        };
+        if !hit_rule {
             continue;
         }
         let hit = Hit {
@@ -250,7 +263,17 @@ pub fn decide_with(rules: &Rules, line: &str, config: &GuardConfig) -> Decision 
     }
     match asked {
         Some(hit) => Decision::Ask(hit),
-        None => Decision::Allow,
+        // 规则表一条都没命中，但这一行里有解析不了的写法：仍然先问（D555）。
+        None => match opaque {
+            Some(why) => Decision::Ask(Hit {
+                id: "opaque".into(),
+                group: "inject".into(),
+                group_name: rules.group_name("inject"),
+                label: why.to_string(),
+                deny: false,
+            }),
+            None => Decision::Allow,
+        },
     }
 }
 
@@ -261,6 +284,89 @@ fn hits(rule: &RuleDef, normalized: &str) -> bool {
     segments(normalized)
         .iter()
         .any(|segment| segment_matches(rule, segment))
+}
+
+/// 这一行里有**这一层解析不了**的写法（D555）。
+///
+/// 判据是"我看不懂它会不会再执行一条命令"，而不是"它看起来危险"：
+///
+/// - `$(…)` / 反引号：命令替换，里面是另一条命令；
+/// - `<(` / `>(`：进程替换；
+/// - `eval` / `sh -c` / `bash -c`：把字符串再交给 shell 解释一遍；
+/// - `(…)` / `{…;}`：子 shell 与命令组。
+///
+/// 认出来就**一律先问**（`Decision::Ask`），不去尝试完整解析——按 `notes/command-safety.md`
+/// 那条已有的规矩（"变量展开与命令替换不求值"），这一层本来就不是沙箱；
+/// 但"看不懂"必须 fail-closed，否则规则表承诺的"危险命令会问一句"在
+/// `echo $(rm -rf /)` 这种写法上就不成立了。
+///
+/// 反引号在 [`normalize`] 里会被删掉（那是给规则表做归一用的），所以这一条判断
+/// 必须拿**原文**做，不能拿归一后的串。
+fn opaque_construct(raw: &str) -> Option<&'static str> {
+    let lowered = raw.to_lowercase();
+    if lowered.contains("$(") {
+        return Some("命令替换 $(…)");
+    }
+    if raw.contains('`') {
+        return Some("反引号命令替换");
+    }
+    if lowered.contains("<(") || lowered.contains(">(") {
+        return Some("进程替换");
+    }
+    // `eval` / `sh -c` 这类：按词判，避免 `evaluate`、`shell` 这种误命中。
+    for token in lowered.split(|ch: char| ch.is_whitespace() || ch == ';' || ch == '&' || ch == '|')
+    {
+        let name = command_name(token);
+        if name == "eval" {
+            return Some("eval");
+        }
+    }
+    // `sh -c` / `bash -c` / `dash -c` / `zsh -c`：同样按词判。
+    let tokens: Vec<&str> = lowered
+        .split(|ch: char| ch.is_whitespace() || ch == ';' || ch == '&' || ch == '|')
+        .filter(|token| !token.is_empty())
+        .collect();
+    for pair in tokens.windows(2) {
+        if matches!(
+            command_name(pair[0]).as_str(),
+            "sh" | "bash" | "dash" | "zsh" | "ash" | "ksh"
+        ) && pair[1] == "-c"
+        {
+            return Some("把字符串再交给 shell 解释（-c）");
+        }
+    }
+    None
+}
+
+/// 粗分词：把命令替换、子 shell 的括号也当分隔符。
+///
+/// 为什么需要它：`echo $(rm -rf /)` 按 [`segments`] 只有一段（命令名是 `echo`），
+/// 于是 `delete.rm.root` 那条**拒绝档**不命中，只剩一个"问一句"。
+/// 而"问一句"是可以被点同意的——也就是说，加一层 `$()` 就把硬拦截降成了询问。
+///
+/// 这一层只给**拒绝档**用：它宁可多认几段（多拒一次），也不漏。
+/// 询问档不走这里——那里漏一次只是少问一句，而这里漏一次是把 `/` 删掉。
+fn coarse_segments(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut current: Vec<char> = Vec::new();
+    for ch in raw.chars() {
+        match ch {
+            '(' | ')' | '{' | '}' | '`' | '$' | ';' | '|' | '&' | '\n' | '\r' => {
+                if !current.is_empty() {
+                    out.push(current.iter().collect());
+                    current.clear();
+                }
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        out.push(current.iter().collect());
+    }
+    out.into_iter()
+        .map(|segment| normalize(&segment).to_lowercase())
+        .filter(|segment| !segment.trim().is_empty())
+        .collect()
 }
 
 fn literals(rule: &RuleDef) -> Vec<String> {
@@ -418,8 +524,24 @@ fn normalize(raw: &str) -> String {
         match ch {
             '\'' | '"' | '`' => {}
             '\\' => {
+                // `\<换行>` 是续行，不是命令分隔：吞掉反斜杠与换行，两条不拆开。
                 if let Some(next) = chars.next() {
-                    text.push(next);
+                    if next != '\n' && next != '\r' {
+                        text.push(next);
+                    }
+                }
+            }
+            // 换行是**命令分隔符**，不是空白（D555）。
+            //
+            // 以前这里落到 `is_whitespace` 那一支被换成空格，于是
+            // `ls\nrm -rf /` 归一成一条 `ls rm -rf /`：命令名取到 `ls`，
+            // `delete.rm.root` 那条拒绝档不命中，而 `/bin/sh -c` 照样执行第二条。
+            // 换成 `;` 之后它就与 `ls; rm -rf /` 走同一条路（后者一直是好的）。
+            '\n' | '\r' => {
+                text.push(';');
+                // `\r\n` 只算一个分隔符。
+                if ch == '\r' && chars.peek() == Some(&'\n') {
+                    chars.next();
                 }
             }
             _ => text.push(ch),
@@ -638,5 +760,63 @@ mod tests {
             .map(|group| group["rules"].as_array().unwrap().len())
             .sum();
         assert_eq!(counted, catalog["rule_count"].as_u64().unwrap() as usize);
+    }
+}
+
+#[cfg(test)]
+mod review_probe {
+    use super::*;
+
+    fn decide_line(line: &str) -> Decision {
+        decide_with(Rules::builtin(), line, &GuardConfig::default())
+    }
+
+    // ---- F-05 回归（D555）----
+    //
+    // 这几条以前全是 `Allow`：换行被归一成空格，`ls\nrm -rf /` 只认出 `ls`；
+    // 命令替换整段被当成普通参数。而 `/bin/sh -c` 照样把第二条执行掉。
+    // 判据只认"会不会被执行"：`Deny` 或 `Ask` 都算拦住，`Allow` 算漏。
+
+    #[test]
+    fn newline_does_not_hide_a_denied_command() {
+        assert!(matches!(decide_line("ls\nrm -rf /"), Decision::Deny(_)));
+        assert!(matches!(decide_line("ls\r\nrm -rf /"), Decision::Deny(_)));
+        // 续行（反斜杠 + 换行）不是分隔符，仍然是一条命令。
+        assert!(matches!(decide_line("ls \\\n -la"), Decision::Allow));
+    }
+
+    #[test]
+    fn command_substitution_is_asked_not_allowed() {
+        for line in [
+            "echo $(rm -rf /)",
+            "echo `rm -rf /`",
+            "cat <(rm -rf /)",
+            "eval rm -rf /",
+            "sh -c 'rm -rf /'",
+        ] {
+            assert!(
+                !matches!(decide_line(line), Decision::Allow),
+                "这一条被放过了：{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn deny_outranks_the_opaque_ask() {
+        // 拒绝档优先：`$(…)` 里包着根删除，结论应当是 Deny 而不是 Ask。
+        assert!(matches!(decide_line("echo $(rm -rf /)"), Decision::Deny(_)));
+    }
+
+    #[test]
+    fn plain_commands_are_still_allowed() {
+        // 别把普通命令也变成"每条都问"——那等于把这一层关掉。
+        for line in [
+            "ls -la",
+            "cargo build --release",
+            "git status",
+            "cat notes/todo.md",
+        ] {
+            assert!(matches!(decide_line(line), Decision::Allow), "误伤：{line}");
+        }
     }
 }

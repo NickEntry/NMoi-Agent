@@ -110,6 +110,56 @@ impl Workspace {
         Ok(())
     }
 
+    /// 写之前的越界检查（D555 / 审查 F-01）。
+    ///
+    /// [`Self::ensure_inside`] 只 canonicalize 那一个路径——**写文件时不够**：
+    ///
+    /// - 最终路径本身可能是一条指向根外的符号链接。`canonicalize` 会跟随它，
+    ///   于是检查通过、`fs::write` 也跟随它，`filesDir/nmoi.db` 就被截断了；
+    /// - 只校验父目录时，父目录是根本身，必然通过。
+    ///
+    /// 所以这一层查两样：最终路径若是符号链接直接拒绝；父目录 canonicalize 之后必须在根内。
+    /// 拒绝符号链接而不是"跟随后再判"：工作区里由模型或容器创建的链接不该成为写入口，
+    /// 而"跟随之后判"在最后一步仍有一个 `exists → write` 的窗口（TOCTOU）。
+    fn ensure_writable(&self, path: &Path) -> Result<(), WorkspaceError> {
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink() {
+                return Err(WorkspaceError::OutsideRoot {
+                    path: path.display().to_string(),
+                });
+            }
+        }
+        match path.parent() {
+            Some(parent) if parent != self.root.as_path() => self.ensure_inside(parent),
+            // 根目录本身一定在根内：`canonicalize(root) == root`。
+            _ => Ok(()),
+        }
+    }
+
+    /// 建目录前的检查：**先验证再创建**，否则中间那段符号链接会先在根外造出目录。
+    ///
+    /// 做法是找出最近的已存在祖先、canonicalize 它、确认在根内，然后再 `create_dir_all`。
+    fn ensure_creatable(&self, path: &Path) -> Result<(), WorkspaceError> {
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink() {
+                return Err(WorkspaceError::OutsideRoot {
+                    path: path.display().to_string(),
+                });
+            }
+        }
+        let mut probe = path;
+        while !probe.exists() {
+            match probe.parent() {
+                Some(parent) => probe = parent,
+                None => break,
+            }
+        }
+        if probe == self.root.as_path() {
+            return Ok(());
+        }
+        self.ensure_inside(probe)
+    }
+
     pub fn read_file(
         &self,
         relative: &str,
@@ -251,6 +301,9 @@ impl Workspace {
                 path: relative.to_string(),
             });
         }
+        // 先验证再创建（D555）：`create_dir_all` 会跟随中间那段符号链接，
+        // 校验放在它后面就变成"先在根外造出目录，再报错"。
+        self.ensure_creatable(&path)?;
         fs::create_dir_all(&path)?;
         self.ensure_inside(&path)?;
         Ok(WriteResult {
@@ -277,9 +330,13 @@ impl Workspace {
             });
         }
         if let Some(parent) = target.parent() {
+            // 同样先验证再创建（D555）。
+            self.ensure_creatable(parent)?;
             fs::create_dir_all(parent)?;
             self.ensure_inside(parent)?;
         }
+        // 目标若是符号链接，`target.exists()` 已经（跟随之后）判成"已存在"而拒绝，
+        // 所以这里不再单独查——重复的检查会让人以为它拦住了什么。
         fs::rename(&from, &target)?;
         Ok(RenameResult {
             from: relative.to_string(),
@@ -329,10 +386,15 @@ impl Workspace {
 
     pub fn write_file(&self, relative: &str, content: &str) -> Result<WriteResult, WorkspaceError> {
         let path = self.resolve(relative)?;
+        // 先建父目录、再校验，顺序不能反（D555）：反过来的话，中间那段指向根外的
+        // 符号链接会先在根外造出目录，然后才报 OutsideRoot——副作用已经留下了。
         if let Some(parent) = path.parent() {
+            self.ensure_creatable(parent)?;
             fs::create_dir_all(parent)?;
             self.ensure_inside(parent)?;
         }
+        // 最终路径单独查：它本身可能是一条指向根外的符号链接（审查 F-01）。
+        self.ensure_writable(&path)?;
         fs::write(&path, content.as_bytes())?;
         Ok(WriteResult {
             path: relative.to_string(),
@@ -1053,6 +1115,86 @@ mod tests {
             .write_file("README.md", "# demo\nhello world\n")
             .unwrap();
         (dir, workspace)
+    }
+
+    // ---- 符号链接逃逸（D555 / 审查 F-01）----
+    //
+    // 这几条以前都能写出去：`write_file` 只校验父目录，而父目录是根本身必然通过；
+    // 最终路径是一条指向根外的链接时，`fs::write` 跟随它，直接截断根外的文件。
+    // 默认工作区是 `filesDir/workspace`，数据库在 `filesDir/nmoi.db`——
+    // 也就是说 `ln -s ../nmoi.db x` 之后一次写就能把正在用的库截断。
+
+    #[cfg(unix)]
+    fn outside_target(dir: &tempfile::TempDir) -> std::path::PathBuf {
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let victim = outside.join("victim.txt");
+        fs::write(&victim, "原始内容").unwrap();
+        victim
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_file_refuses_a_symlink_pointing_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(dir.path().join("ws")).unwrap();
+        let victim = outside_target(&dir);
+        std::os::unix::fs::symlink(&victim, workspace.root().join("x")).unwrap();
+
+        let result = workspace.write_file("x", "覆盖");
+        assert!(matches!(result, Err(WorkspaceError::OutsideRoot { .. })));
+        // 关键：根外那个文件一个字都不能变。
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "原始内容");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_file_refuses_a_symlinked_directory_inside_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(dir.path().join("ws")).unwrap();
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, workspace.root().join("link")).unwrap();
+
+        let result = workspace.write_file("link/child.txt", "写进去");
+        assert!(matches!(result, Err(WorkspaceError::OutsideRoot { .. })));
+        assert!(!outside.join("child.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn make_dir_does_not_create_anything_outside_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(dir.path().join("ws")).unwrap();
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, workspace.root().join("link")).unwrap();
+
+        let result = workspace.make_dir("link/deep/child");
+        assert!(result.is_err());
+        // 以前是"先在根外建好 deep/child，再报 OutsideRoot"：副作用留在那儿。
+        assert!(!outside.join("deep").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_entry_into_a_symlinked_directory_is_refused() {
+        // 这一条才是 rename 的真实缺口：目标父目录是一条指向根外的链接时，
+        // 以前会先 `create_dir_all` 到根外、再报 OutsideRoot（副作用已经留下）。
+        //
+        // 目标**本身**是符号链接那种情况不在这里测：`target.exists()` 跟随之后
+        // 判成"已存在"，早就被拒了——那种测试在修复前也是绿的，等于没测。
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(dir.path().join("ws")).unwrap();
+        workspace.write_file("a.txt", "内容").unwrap();
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, workspace.root().join("link")).unwrap();
+
+        let result = workspace.rename_entry("a.txt", "link/deep/a.txt");
+        assert!(result.is_err());
+        assert!(!outside.join("deep").exists());
+        assert!(workspace.root().join("a.txt").exists());
     }
 
     #[test]

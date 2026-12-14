@@ -205,14 +205,27 @@ fn apply_repair(
         // 明文凭据（D553）：**原地脱敏**，不隔离、不删行。
         //
         // 与其他分支的根本区别：别的修复是"这一行不能要了"，这一条是
-        // "这一行里有一小段不能要了"。所以先把它原样抄进隔离区（万一用户想对照），
+        // "这一行里有一小段不能要了"。所以先把这一行抄进隔离区（万一用户想对照），
         // 再把命中的那几段换成占位符，其余文字一个字不动。
+        //
+        // 抄进隔离区的那一份**也要脱敏**（D556 / 审查 F-03）：隔离区在同一个
+        // SQLite 文件里，而 `check_secrets` 不扫它、整库备份会把它一起带走——
+        // 原样留底等于"从被扫的正文搬到了不被扫的隔离区"，用户以为清干净了，其实没有。
+        // 代价说清楚：`undo_last` 撤销之后，那几段回来的是 `[REDACTED:…]` 而不是原值。
+        // 这是有意的取舍——撤销的目的是"把这一行恢复原样"，不是"把凭据请回来"。
         Repair::RedactSecrets => {
             let Some(before) = read_secret_row(conn, issue)? else {
                 return Ok(None);
             };
-            let quarantine_id =
-                quarantine_row(conn, issue.table, &issue.row_key, issue.code, &before, now)?;
+            let scrubbed = redact_payload(&before);
+            let quarantine_id = quarantine_row(
+                conn,
+                issue.table,
+                &issue.row_key,
+                issue.code,
+                &scrubbed,
+                now,
+            )?;
             let changed = redact_secret_row(conn, issue)?;
             if changed == 0 {
                 // 读到了、但正则一个也没命中：说明这一条已经被人手动改干净了。
@@ -231,8 +244,86 @@ fn apply_repair(
     }
 }
 
-/// 把要脱敏的那一行读成 JSON（给隔离区留底用）。
+/// 隔离区留底用的脱敏（D556）。
 ///
+/// 那一行是 JSON（`read_secret_row` 拼出来的），凭据在**字符串值**里。
+/// 直接对整段 JSON 跑正则也可以，但那样会把 JSON 的引号与转义一起搅进占位符，
+/// 于是留底那份不再是一份能读的 JSON——而"留底能对照"正是它存在的理由。
+///
+/// 所以逐字段走一遍：字符串值过 [`redact`]，其余（数字、布尔、嵌套）原样。
+/// 认不出是 JSON 就整段过一遍——宁可留底难看，也不要留底里带着明文。
+fn redact_payload(payload: &str) -> String {
+    use nmoi_core::redact::redact;
+
+    let Ok(value) = serde_json::from_str::<Value>(payload) else {
+        return redact(payload).text;
+    };
+    scrub_value(value).to_string()
+}
+
+fn scrub_value(value: Value) -> Value {
+    use nmoi_core::redact::redact;
+
+    match value {
+        Value::String(text) => Value::String(redact(&text).text),
+        Value::Array(items) => Value::Array(items.into_iter().map(scrub_value).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, item)| (key, scrub_value(item)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// 旧 ref 对应的物化文件路径（D556）。
+///
+/// 拼法是 `archive_file` 那一份：`<库目录>/sessions/<会话 id>/archive/<去掉 ref# 的名字>.txt`。
+/// `archive` 表上有 `conv_id`，而会话目录要的就是它——所以在删行**之前**把路径算出来。
+/// 删完再查就查不到了，这是这条函数必须在这里调用的原因。
+///
+/// 文件不在就给 `None`：脱敏不该因为"物化文件早就被删了"而失败。
+fn stale_archive_file(conn: &Connection, old_ref: &str) -> Option<std::path::PathBuf> {
+    // 文件名走 `ArchiveRef::file_name`，不自己拼：它负责去掉 `ref#` 并补 `.txt`。
+    // 自己拼少一个 `.txt` 的话 `remove_file` 只会报 NotFound，而那种失败是静默的。
+    let reference = nmoi_core::ids::ArchiveRef::parse(old_ref).ok()?;
+    Some(archive_dir_for(conn, old_ref)?.join(reference.file_name()))
+}
+
+/// 那条归档所在的会话归档目录（`<库目录>/sessions/<id>/archive`）。
+fn archive_dir_for(conn: &Connection, rf: &str) -> Option<std::path::PathBuf> {
+    let conv: String = conn
+        .query_row("SELECT conv_id FROM archive WHERE ref = ?1", [rf], |row| {
+            row.get(0)
+        })
+        .optional()
+        .ok()
+        .flatten()?;
+    let uuid = uuid::Uuid::parse_str(&conv).ok()?;
+    archive_dir_of(conn, nmoi_core::ids::SessionId::from_uuid(uuid))
+}
+
+/// 库目录下的 `sessions/<id>/archive`。库路径存在 `PRAGMA database_list` 里。
+fn archive_dir_of(
+    conn: &Connection,
+    session: nmoi_core::ids::SessionId,
+) -> Option<std::path::PathBuf> {
+    let mut stmt = conn.prepare("PRAGMA database_list").ok()?;
+    let path: Option<String> = stmt
+        .query_map([], |row| row.get::<_, String>(2))
+        .ok()?
+        .filter_map(Result::ok)
+        .find(|path| !path.is_empty());
+    let path = std::path::PathBuf::from(path?);
+    let root = path.parent().map(|parent| parent.to_path_buf())?;
+    Some(
+        root.join("sessions")
+            .join(session.to_string())
+            .join("archive"),
+    )
+}
+
+/// 把要脱敏的那一行读成 JSON（给隔离区留底用）。
 /// 与 [`read_row_json`] 分开是因为这两件事允许的表不一样：那个只认三张表
 /// （隔离流程只对它们有意义），而这个要认 `check_secrets` 扫的那四处。
 fn read_secret_row(conn: &Connection, issue: &Issue) -> Result<Option<String>, StorageError> {
@@ -288,6 +379,8 @@ fn read_secret_row(conn: &Connection, issue: &Issue) -> Result<Option<String>, S
 
 /// 原地脱敏：把命中那几段换成占位符。返回改了几列（0 = 没命中，什么也没动）。
 fn redact_secret_row(conn: &Connection, issue: &Issue) -> Result<usize, StorageError> {
+    use crate::repo::sha256_hex;
+    use nmoi_core::ids::ArchiveRef;
     use nmoi_core::redact::redact;
 
     let base = issue.table.split('.').next().unwrap_or(issue.table);
@@ -365,10 +458,84 @@ fn redact_secret_row(conn: &Connection, issue: &Issue) -> Result<usize, StorageE
             if let Some(text) = current {
                 let cleaned = redact(&text);
                 if !cleaned.is_clean() {
-                    conn.execute(
-                        "UPDATE archive SET content = ?1 WHERE ref = ?2",
-                        rusqlite::params![cleaned.text, issue.row_key],
-                    )?;
+                    // 只改 `content` 是不够的（D556 / 审查 F-04）：
+                    //
+                    // - `content_hash` 与 `ref` 都是由内容算出来的（`ArchiveEntry::new_redacted`），
+                    //   改了内容不跟着改，`verify_archive_hashes` 会判 Blocking，
+                    //   而同一个 ref 之后再次 `commit_compression` 会撞 `Inconsistent`；
+                    // - 物化文件 `sessions/<id>/archive/<ref>.txt` 是 `/archive` 与容器
+                    //   `cat` 真正读的那一份，不改它就是"库里干净了、明文还在磁盘上"；
+                    // - `messages.archived_ref` 指着这个 ref，改 ref 就得一起改。
+                    //
+                    // ref 变了之后行主键也变，所以用新 ref 重新插一行、删旧行、
+                    // 把引用改过去——三步在同一个事务里（调用方已经包在事务里了）。
+                    let new_ref = ArchiveRef::from_content(&cleaned.text).to_string();
+                    let new_hash = sha256_hex(&cleaned.text);
+                    if new_ref != issue.row_key {
+                        // 物化文件的路径要在**删行之前**算出来（D556）：删完再查
+                        // `archive WHERE ref = 旧 ref` 就查不到了，旧文件于是留在盘上。
+                        let stale = stale_archive_file(conn, &issue.row_key);
+                        let write_dir = archive_dir_for(conn, &issue.row_key);
+                        let new_ref_reference = ArchiveRef::parse(&new_ref)
+                            .expect("new_ref 是 from_content 造出来的，必然合法");
+                        // 三步必须一起成或一起不成：中间断了会留下"两行同内容"
+                        // 或者"消息指着一个不存在的 ref"。这里没有外层事务
+                        // （`apply_repair` 是逐项调用的），所以自己开一个 SAVEPOINT。
+                        conn.execute_batch("SAVEPOINT redact_archive")?;
+                        let done = (|| -> Result<(), rusqlite::Error> {
+                            conn.execute(
+                                "INSERT INTO archive (ref, conv_id, content, tokens, source, descriptor,
+                                                      protected, origin_session, origin_message,
+                                                      origin_turn, content_hash, created_at, note)
+                                 SELECT ?1, conv_id, ?2, tokens, source, descriptor,
+                                        protected, origin_session, origin_message,
+                                        origin_turn, ?3, created_at, note
+                                 FROM archive WHERE ref = ?4",
+                                rusqlite::params![new_ref, cleaned.text, new_hash, issue.row_key],
+                            )?;
+                            conn.execute(
+                                "UPDATE messages SET archived_ref = ?1 WHERE archived_ref = ?2",
+                                rusqlite::params![new_ref, issue.row_key],
+                            )?;
+                            conn.execute("DELETE FROM archive WHERE ref = ?1", [&issue.row_key])?;
+                            Ok(())
+                        })();
+                        match done {
+                            Ok(()) => {
+                                conn.execute_batch("RELEASE redact_archive")?;
+                                // 旧物化文件必须删掉（D556）：`/archive/<hex>.txt` 与
+                                // 容器里的 `cat` 读的就是它，留着等于明文还在磁盘上。
+                                //
+                                // 删文件不在事务里（SQLite 管不到文件系统），所以放在
+                                // RELEASE 之后：库已经改完了，文件删不掉也不该回滚库。
+                                if let Some(stale) = stale {
+                                    let _ = std::fs::remove_file(stale);
+                                }
+                                // 再按新 ref 写一份（D556）：`/archive/<hex>.txt` 与
+                                // 容器里的 `cat` 读的是文件，不是库里那一列。
+                                // 只删不写的话，那条归档在文件这一侧就"取不回来了"。
+                                if let Some(dir) = write_dir {
+                                    let _ = std::fs::create_dir_all(&dir);
+                                    let _ = std::fs::write(
+                                        dir.join(new_ref_reference.file_name()),
+                                        cleaned.text.as_bytes(),
+                                    );
+                                }
+                            }
+                            Err(error) => {
+                                let _ = conn.execute_batch("ROLLBACK TO redact_archive");
+                                let _ = conn.execute_batch("RELEASE redact_archive");
+                                return Err(StorageError::Sqlite(error));
+                            }
+                        }
+                    } else {
+                        // 内容变了但 ref 撞上同一个值（哈希前 16 hex 相同）：极不可能，
+                        // 但也不能只改一半——直接按新内容更新，ref 不动。
+                        conn.execute(
+                            "UPDATE archive SET content = ?1, content_hash = ?2 WHERE ref = ?3",
+                            rusqlite::params![cleaned.text, new_hash, issue.row_key],
+                        )?;
+                    }
                     changed += 1;
                 }
             }
