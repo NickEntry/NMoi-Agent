@@ -305,6 +305,16 @@ private fun ImagePage(file: File) {
  *
  * base URL 给**所在目录**：页面里的 `<img src="a.png">` 才找得到——
  * 给文件本身的话，相对引用会解析成"文件路径 + a.png"。
+ *
+ * # 网络也要断（D561 / 审查 F-09）
+ *
+ * 上面那几条挡的是"读本地文件"，挡不住**往外发**：WebView 有应用级的 INTERNET 权限，
+ * 页面里的 `<img src="https://…">`、`fetch()`、`location=…` 都能出去，
+ * 把页面里读得到的文字编进 URL 带走。工作区里的 html 可以由模型写，
+ * 用户点开预览就会执行——所以默认断网。
+ *
+ * 判据是"这一页是给人看的静态内容"，不是"要不要跑应用"：本地图片、内联样式、
+ * 一小段脚本都还在，只是**不发网络请求**。真要看联网页面，用浏览器打开。
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -325,6 +335,11 @@ private fun HtmlPage(file: File) {
                 settings.allowFileAccessFromFileURLs = false
                 @Suppress("DEPRECATION")
                 settings.allowUniversalAccessFromFileURLs = false
+                // 断网（D561）：`file://` 与 `data:` 不受影响，本地图片照样显示。
+                // 这一条与上面几条是**两个方向**：那几条管"能不能读本地"，
+                // 这一条管"能不能往外发"。少一条就是一个往外泄的口子。
+                settings.blockNetworkLoads = true
+                settings.blockNetworkImage = true
                 webViewClient = object : WebViewClient() {
                     override fun onReceivedError(
                         view: WebView?,
@@ -334,13 +349,30 @@ private fun HtmlPage(file: File) {
                         // 只报主文档那一跳：页面里的图挂了不该让整页变成"打不开"。
                         if (request?.isForMainFrame == true) failed = true
                     }
+
+                    /**
+                     * 第二道闸：`blockNetworkLoads` 管的是资源加载，
+                     * 而**导航**（`location = "https://…"`、`<a href>` 点了、`window.open`）
+                     * 走的是另一条路。这里把非本地 scheme 全部拦下。
+                     */
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: android.webkit.WebResourceRequest?,
+                    ): Boolean {
+                        val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                        val local = scheme == "file" || scheme == "data" || scheme == "about"
+                        if (!local) {
+                            NLog.w("Files", "预览里的网页想跳去 $scheme://，拦下了")
+                        }
+                        return !local
+                    }
                 }
                 val html = runCatching { file.readText() }.getOrNull()
                 if (html == null) {
                     failed = true
                 } else {
                     val base = file.parentFile?.toURI()?.toString() ?: "file:///"
-                    NLog.i("Files", "渲染网页 ${file.name}（base=$base）")
+                    NLog.i("Files", "渲染网页 ${file.name}（base=$base，已断网）")
                     loadDataWithBaseURL(base, html, "text/html", "utf-8", null)
                 }
             }

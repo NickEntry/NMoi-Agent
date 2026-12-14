@@ -11405,3 +11405,61 @@ ref 变了就是换行主键，所以走"新 ref 插一行 → 改引用 → 删
 
 FFI 加了 `nmoi_forge_gateway_update_json`（JNI 符号 108 → **109**），
 界面在**吊销 / 拨写权限 / 存新令牌**三处都调一次 `pushToGateway`。
+
+## D559 MCP stdio 的三条上限与进程树（审查 F-07，2026-12-14）
+
+四条一起修，都是"对面不按协议说话时我们怎么收场"：
+
+- **单行 1 MiB**（`MAX_STDIO_LINE`）：`read_line` 会一直往 `String` 里追加到遇见换行，
+  一个输出一行不换行垃圾的 server 能让内存涨到 OOM。读的是 `take(LIMIT + 1)`，
+  所以"没有换行的无限输出"也会停——只判 `line.len()` 的话，那一行会先被完整收进来。
+- **队列 256 行**（`MAX_STDIO_QUEUE`）：通道原来是无界的，读线程一直入队、
+  请求方只取自己那一行，其余全留在内存里。改成 `sync_channel`：满了 `send` 阻塞，
+  这正是要的——不往内存里堆。
+- **总时限，不是逐行时限**：以前每一轮 `recv_timeout(timeout)`，收到任意非匹配行
+  就重新计时，于是一个持续吐心跳的 server 能让这次请求永不超时。
+  改成记一个 `Instant` deadline，每次按剩余时间等。另加 `MAX_STDIO_JUNK`：
+  一直吐非 JSON 就报"不像 MCP server"，那条错误比超时说得清。
+- **杀整棵进程树**：`child.kill()` 只杀直接子进程，而用户的命令很可能是
+  `sh -c "npx ..."`——`sh` 死了，`npx` 与它下面的 `node` 还活着，继续占着管道。
+  起进程时用 `pre_exec` 调 `setsid` 把它放进自己的进程组，收尾时 `kill(-pid, TERM)`、
+  200 ms 后 `kill(-pid, KILL)`。`with_stdio_stderr`（出错收尾那条路）也走同一个函数。
+
+`setsid` 是 async-signal-safe 的，在 fork 与 exec 之间调它安全。
+
+**非 Unix 没有进程组这一套**，那里退回只杀直接子进程，孙进程仍会存活——
+Windows 那条路记在 `notes/todo.md`。
+
+三条测试都用真进程（`sh -c`）：4 MB 无换行、无限吐非 JSON、`sh -c` 下面再起一个
+`sleep` 孙进程。都先撤掉修复验过是红的。
+
+## D560 MCP SSE 的 endpoint 只许同源（审查 F-08，2026-12-14）
+
+`open_sse` 收到 `endpoint` 帧后原来对 `http(s)://` 开头的地址**原样返回**，
+而 `sse_post` 会把 `server.headers` 一起带过去——用户可能在那里面配了
+`Authorization`。于是一个被劫持、或者配置错误的 SSE server 只要在 `endpoint` 帧里
+写自己的域名，就能让 App 把鉴权头发到第三方（SSRF + 凭据外泄）。
+
+判据：scheme + host + port 与配置里的 `base` 完全一致，否则拒绝并说清原因。
+相对路径照旧拼到 origin 上——那是这个协议本来的用法。
+
+`origin_of` 会补默认端口：不补的话 `http://a.com/x` 与 `http://a.com:80/y`
+会被判成不同来源，而同源写法（不少 server 就这么回）会被误拒。
+用户信息（`user:pass@host`）不属于来源，比之前去掉。
+
+## D561 本地 HTML 预览默认断网（审查 F-09，2026-12-14）
+
+WebView 原来关了跨域读与 `content://`，那几条挡的是"读本地文件"，
+挡不住**往外发**：WebView 有应用级 INTERNET 权限，页面里的 `<img src="https://…">`、
+`fetch()`、`location=…` 都能出去。工作区里的 html 可以由模型写，用户点开就执行。
+
+两条闸：
+
+- `settings.blockNetworkLoads = true` + `blockNetworkImage = true`——资源加载这一层断掉，
+  `file://` 与 `data:` 不受影响，本地图片照样显示；
+- `shouldOverrideUrlLoading` 拦**导航**——`blockNetworkLoads` 管不到
+  `location = "https://…"`、`<a href>` 点击、`window.open` 这条路径。
+  只放 `file` / `data` / `about`。
+
+判据是"这一页是给人看的静态内容"，不是"要不要跑应用"：脚本还在（图表、折叠都能用），
+只是不发网络请求。真要看联网页面，用浏览器打开。

@@ -43,6 +43,26 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 /// 允许的最短超时。比这更短的话，正常的一次往返都会被判成超时（HTTP 那一档尤其）。
 pub const MIN_TIMEOUT: Duration = Duration::from_millis(100);
 
+/// stdio 里**单行**最多多少字节（D559 / 审查 F-07）。
+///
+/// `BufReader::read_line` 会一直往 `String` 里追加到遇见换行——一个坏掉或者恶意的
+/// server 只要输出一行不换行的垃圾，内存就能涨到 OOM。1 MiB 已经远超任何正常的
+/// `tools/list` / `tools/call` 回包（那两者是 JSON 一行，实测几 KB 到几百 KB）。
+pub const MAX_STDIO_LINE: usize = 1024 * 1024;
+
+/// stdio 读线程最多排多少行（D559）。
+///
+/// 通道原来是无界的：server 持续写 stdout 时读线程不断入队，而请求方只取自己那一行，
+/// 剩下的全留在内存里。256 行够覆盖"一次请求期间 server 顺手吐的日志"，
+/// 再多就说明对面不是按协议在说话。
+pub const MAX_STDIO_QUEUE: usize = 256;
+
+/// 一次请求里最多容忍多少行"不是 JSON"的噪音（D559）。
+///
+/// 很多 server 会往 stdout 打启动横幅，所以几行是正常的；但一直打就说明
+/// 它没在按 MCP 说话——那种时候报"对面不是 MCP server"比报超时有用。
+pub const MAX_STDIO_JUNK: usize = 200;
+
 /// `timeout_ms` → 真正用的超时。`0` = 用默认；比 [`MIN_TIMEOUT`] 短的抬到下限。
 ///
 /// 下限存在的理由：一次正常的 HTTP 往返在慢网下也要几百毫秒，给 10 ms 的话
@@ -218,10 +238,15 @@ impl<'a> McpClient<'a> {
     }
 
     /// 收尾：STDIO 要杀掉子进程（不然 App 退出之后它还挂着）。
+    ///
+    /// **杀整棵进程树**（D559 / 审查 F-07）：`child.kill()` 只杀直接子进程，
+    /// 而用户填的命令很可能是 `sh -c "npx ..."`——`sh` 死了，`npx` 与它下面的
+    /// `node` 还活着，继续占着 stdout 管道，下一次连接就会读到上一次的残渣。
+    ///
+    /// 做法：起进程时把它放进**自己的进程组**（`setsid`），收尾时按组杀。
     pub fn close(&mut self) {
         if let Link::Stdio { child, .. } = &mut self.link {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_tree(child);
         }
     }
 
@@ -400,8 +425,9 @@ impl<'a> McpClient<'a> {
         let Link::Stdio { child, err, .. } = &mut self.link else {
             return error;
         };
-        let _ = child.kill();
-        let _ = child.wait();
+        // 同样按进程组杀（D559）：这一条是"出错收尾"，`sh -c` 下面的孙进程
+        // 不收掉的话会一直占着 stderr 管道，下面那 500 ms 的读也会读到它的残渣。
+        kill_tree(child);
         let Some(pipe) = err.take() else {
             return error;
         };
@@ -489,6 +515,18 @@ impl<'a> McpClient<'a> {
         for key in &server.env_remove {
             cmd.env_remove(key);
         }
+        // 自己的进程组（D559）：收尾时按组杀，`sh -c` 下面的孙进程才收得掉。
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // `setsid` 是 async-signal-safe 的，在 fork 与 exec 之间调它是安全的。
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc::setsid();
+                    Ok(())
+                });
+            }
+        }
         let mut child = cmd
             .spawn()
             .map_err(|error| McpError::Connect(format!("起不来 `{}`：{error}", program[0])))?;
@@ -500,18 +538,37 @@ impl<'a> McpClient<'a> {
         // 读线程：把 stdout 的每一行送过来，本线程只管"等多久"（D509）。
         // 它随 stdout 关闭而退出（`cat` 被 kill、server 退出都是这条路），
         // 也随接收端被丢掉而退出（`send` 失败就 break），所以不需要别的方式收尾。
-        let (tx, rx) = mpsc::channel();
+        //
+        // 三条上限（D559 / 审查 F-07）：
+        // - 单行 1 MiB：超了当协议错误，不把内存交给对面；
+        // - 队列 256 行：满了就丢，而不是让读线程一直往内存里堆；
+        // - 读的是 `take(MAX_STDIO_LINE + 1)`，所以"没有换行的无限输出"也会停。
+        let (tx, rx) = mpsc::sync_channel(MAX_STDIO_QUEUE);
         std::thread::Builder::new()
             .name(format!("mcp-stdio-{}", server.id))
             .spawn(move || {
                 let mut reader = BufReader::new(out);
-                let mut line = String::new();
                 loop {
-                    line.clear();
-                    match reader.read_line(&mut line) {
+                    // `take` 给的是一个上限，读到就停：对面写一行 10 MB 时
+                    // 我们只读 1 MiB 就判它坏了，而不是把 10 MB 收进来再判。
+                    let mut line = String::new();
+                    let read = (&mut reader)
+                        .take((MAX_STDIO_LINE + 1) as u64)
+                        .read_line(&mut line);
+                    match read {
                         Ok(0) => break,
                         Ok(_) => {
-                            if tx.send(Ok(line.clone())).is_err() {
+                            if line.len() > MAX_STDIO_LINE {
+                                let _ = tx.send(Err(format!(
+                                    "server 输出了一行超过 {MAX_STDIO_LINE} 字节的内容，\
+                                     不像 MCP 协议（这一行没有换行？）"
+                                )));
+                                break;
+                            }
+                            // `send` 在队列满时**阻塞**，而 `sync_channel` 的阻塞
+                            // 会把这个线程按住——那正是我们要的：不再往内存里堆。
+                            // 接收端被丢掉时 send 返回 Err，于是退出。
+                            if tx.send(Ok(line)).is_err() {
                                 break;
                             }
                         }
@@ -551,12 +608,43 @@ impl<'a> McpClient<'a> {
                 .ok_or_else(|| McpError::Protocol("事件流一开始就断了".into()))?;
             if frame.event.as_deref() == Some("endpoint") {
                 return Ok(Link::Sse {
-                    endpoint: resolve(&server.url, frame.data.trim()),
+                    endpoint: resolve(&server.url, frame.data.trim())?,
                     stream,
                 });
             }
         }
     }
+}
+
+/// 杀掉一棵进程树（D559）。
+///
+/// 前提是 [`start_stdio`] 里用 `setsid` 把它放进了自己的进程组——那样
+/// `killpg(-pgid)` 能一次收掉 `sh -c` 下面那一串。
+///
+/// 顺序：先 `SIGTERM`（让 server 有机会清自己的临时文件），给 200 ms，
+/// 再 `SIGKILL`。最后一定要 `wait()`：不 wait 的话子进程会变成僵尸。
+///
+/// 非 Unix（Windows）没有进程组这一套，退回只杀直接子进程——
+/// 这一条在 `notes/todo.md` 里记着，那条路上孙进程仍会存活。
+fn kill_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let pid = child.id() as i32;
+        if pid > 0 {
+            // 负号 = 按进程组发。`setsid` 之后 pgid == pid。
+            unsafe {
+                libc::kill(-pid, libc::SIGTERM);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
+    // 直接子进程也杀一次：万一 `setsid` 没生效（非 Unix、或者启动就失败了），
+    // 至少这一层是干净的。
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn write_line(child: &mut Child, message: &Value) -> Result<(), McpError> {
@@ -575,8 +663,22 @@ fn read_stdio_until(
     id: u64,
     timeout: Duration,
 ) -> Result<Value, McpError> {
+    // **总时限，不是每一行的时限**（D559 / 审查 F-07）。
+    //
+    // 以前每一轮循环都 `recv_timeout(timeout)`，收到任意一行非匹配行之后重新计时——
+    // 于是一个持续吐心跳或垃圾行的 server 能让这次请求**永不超时**。
+    // 现在记一个 deadline，每次按**剩余时间**等。
+    let deadline = std::time::Instant::now() + timeout;
+    let mut junk = 0usize;
     loop {
-        let line = match rx.recv_timeout(timeout) {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(McpError::Offline(format!(
+                "等对面回话超时（{} ms，其中 {junk} 行不是我们要的那条）",
+                timeout.as_millis()
+            )));
+        }
+        let line = match rx.recv_timeout(left) {
             Ok(Ok(line)) => line,
             Ok(Err(error)) => return Err(McpError::Offline(format!("读 server 失败：{error}"))),
             Err(RecvTimeoutError::Timeout) => {
@@ -595,6 +697,13 @@ fn read_stdio_until(
         }
         let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
             // 不是 JSON 的那一行（启动横幅、日志）跳过——很多 server 往 stdout 打字。
+            // 但要数着：一直跳下去就是"对面不在按协议说话"，那条错误比超时更说得清。
+            junk += 1;
+            if junk > MAX_STDIO_JUNK {
+                return Err(McpError::Protocol(format!(
+                    "对面连续 {junk} 行都不是 JSON：不像 MCP server（看 stderr 里有没有报错）"
+                )));
+            }
             continue;
         };
         if value.get("id").and_then(Value::as_u64) == Some(id) {
@@ -628,25 +737,57 @@ fn read_sse_until(
 }
 
 /// `endpoint` 可能是相对地址（`/messages?sessionId=…`），也可能是绝对地址。
-fn resolve(base: &str, endpoint: &str) -> String {
-    if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
-        return endpoint.to_string();
+/// 把 SSE 帧里的 `endpoint` 拼成真正要 POST 的地址（D560 / 审查 F-08）。
+///
+/// **绝对地址只允许同源**。以前这里对 `http://` / `https://` 开头的 endpoint 原样返回，
+/// 而 `sse_post` 会把 `server.headers`（用户可能配了 `Authorization`）一起带过去——
+/// 于是一个被劫持、或者配置错误的 SSE server 只要在 `endpoint` 帧里写一个自己的域名，
+/// 就能让 App 把鉴权头发到第三方。那是个 SSRF + 凭据外泄的组合。
+///
+/// 判据：scheme + host + port 必须与配置里的 `base` 完全一致，否则拒绝。
+/// 相对路径照旧拼到 origin 上——那是这个协议本来的用法。
+fn resolve(base: &str, endpoint: &str) -> Result<String, McpError> {
+    let endpoint = endpoint.trim();
+    if endpoint.is_empty() {
+        return Err(McpError::Protocol("SSE 的 endpoint 帧是空的".into()));
     }
-    // 只拼 origin：`base` 是 `http://host:port/sse` 这种，取到端口为止。
-    let origin = match base.find("://") {
-        Some(at) => {
-            let rest = &base[at + 3..];
-            match rest.find('/') {
-                Some(slash) => format!("{}{}", &base[..at + 3], &rest[..slash]),
-                None => base.to_string(),
-            }
+    let origin = origin_of(base);
+    if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
+        if origin_of(endpoint) != origin {
+            return Err(McpError::Protocol(format!(
+                "SSE 的 endpoint 指向了另一个来源（{endpoint}），配置的是 {base}：\
+                 拒绝把请求头（可能含 Authorization）发过去"
+            )));
         }
-        None => base.to_string(),
-    };
+        return Ok(endpoint.to_string());
+    }
     if endpoint.starts_with('/') {
-        format!("{origin}{endpoint}")
+        Ok(format!("{origin}{endpoint}"))
     } else {
-        format!("{origin}/{endpoint}")
+        Ok(format!("{origin}/{endpoint}"))
+    }
+}
+
+/// `scheme://host:port`（不含路径）。端口缺省时按 scheme 补 80 / 443——
+/// 不补的话 `http://a.com/x` 与 `http://a.com:80/y` 会被判成不同来源。
+fn origin_of(url: &str) -> String {
+    let Some(at) = url.find("://") else {
+        return url.to_string();
+    };
+    let scheme = &url[..at];
+    let rest = &url[at + 3..];
+    let authority = rest.split('/').next().unwrap_or(rest);
+    // 用户信息（`user:pass@host`）不属于来源，去掉再比。
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    if authority.contains(':') {
+        format!("{scheme}://{authority}")
+    } else {
+        let port = if scheme.eq_ignore_ascii_case("https") {
+            443
+        } else {
+            80
+        };
+        format!("{scheme}://{authority}:{port}")
     }
 }
 
@@ -1222,6 +1363,106 @@ mod tests {
         }
     }
 
+    // ---- D559：stdio 的三条上限与进程树（审查 F-07）----
+
+    /// 一个往 stdout 打指定内容的 stdio server（用 `sh -c` 起，模拟用户的真实配法）。
+    fn stdio_server(script: &str) -> McpServer {
+        let mut server = server(McpTransport::Stdio);
+        server.command = "sh".into();
+        server.args = vec!["-c".into(), script.into()];
+        server.timeout = Duration::from_millis(600);
+        server
+    }
+
+    #[test]
+    fn an_endless_line_is_rejected_instead_of_eaten() {
+        // 一行 4 MiB、没有换行：以前 `read_line` 会一直收，内存跟着涨。
+        //
+        // 直接测 `start_stdio`：握手要求对面回一句像样的 `initialize`，
+        // 而这几种"坏 server"本来就不按协议说话——走 `connect` 会在握手那一步
+        // 就因为别的原因失败，测不到这一条。
+        let server = stdio_server("head -c 4000000 /dev/zero | tr '\\0' 'x'");
+        let link = McpClient::start_stdio(&server).expect("进程该起来");
+        let Link::Stdio { rx, .. } = link else {
+            panic!("该是 stdio");
+        };
+        let error = read_stdio_until(&rx, 1, Duration::from_secs(5)).expect_err("超长单行必须报错");
+        let text = error.to_string();
+        assert!(
+            text.contains("超过") || text.contains("不像 MCP"),
+            "错误要说清是行长问题：{text}"
+        );
+    }
+
+    #[test]
+    fn junk_lines_do_not_extend_the_deadline_forever() {
+        // 一直吐非 JSON 的行：以前每一行都会把超时重新计时，这次请求永不超时。
+        // 现在按**总时限**等——判据是它真的在 5 秒内收住（时限 1 秒）。
+        let server = stdio_server("while true; do echo 'not json'; sleep 0.01; done");
+        let link = McpClient::start_stdio(&server).expect("进程该起来");
+        let Link::Stdio { mut child, rx, .. } = link else {
+            panic!("该是 stdio");
+        };
+        let started = std::time::Instant::now();
+        let error =
+            read_stdio_until(&rx, 1, Duration::from_millis(1000)).expect_err("不该拿到结果");
+        let elapsed = started.elapsed();
+        kill_tree(&mut child);
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "这一次用了 {elapsed:?}，说明时限被逐行重置了"
+        );
+        let text = error.to_string();
+        assert!(
+            text.contains("超时") || text.contains("不像 MCP"),
+            "错误要说清原因：{text}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_kills_the_whole_process_group() {
+        // `sh -c` 下面再起一个孙进程；收尾之后它必须也没了。
+        // 以前只 kill 直接子进程，`sleep` 会活下来继续占着管道。
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let script = format!("sleep 30 & echo $! > {}; wait", pid_file.display());
+        let server = stdio_server(&script);
+        let link = McpClient::start_stdio(&server).expect("进程该起来");
+        let Link::Stdio { mut child, .. } = link else {
+            panic!("该是 stdio");
+        };
+
+        // 等孙进程把 pid 写出来。
+        let mut pid = String::new();
+        for _ in 0..50 {
+            if let Ok(text) = std::fs::read_to_string(&pid_file) {
+                if !text.trim().is_empty() {
+                    pid = text.trim().to_string();
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let pid: i32 = pid.parse().expect("孙进程该写出 pid");
+        assert!(
+            unsafe { libc::kill(pid, 0) == 0 },
+            "孙进程 {pid} 该是先活着的"
+        );
+
+        kill_tree(&mut child);
+        // SIGKILL 之后进程可能还在僵尸态一小会儿，给一点时间再判。
+        std::thread::sleep(Duration::from_millis(300));
+        let alive = unsafe { libc::kill(pid, 0) == 0 };
+        let state = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|text| text.split_whitespace().nth(2).map(str::to_string));
+        assert!(
+            !alive || state.as_deref() == Some("Z"),
+            "孙进程 {pid} 还活着（state={state:?}）——进程组没被杀掉"
+        );
+    }
+
     fn handshake_reply(id: u64) -> String {
         json!({
             "jsonrpc": "2.0",
@@ -1327,16 +1568,49 @@ mod tests {
     #[test]
     fn a_relative_endpoint_is_resolved_against_the_origin() {
         assert_eq!(
-            resolve("http://127.0.0.1:3000/sse", "/messages?sessionId=abc"),
+            resolve("http://127.0.0.1:3000/sse", "/messages?sessionId=abc").unwrap(),
             "http://127.0.0.1:3000/messages?sessionId=abc"
         );
-        // 绝对地址原样用。
-        assert_eq!(
-            resolve("http://a/sse", "https://b/messages"),
-            "https://b/messages"
+        // 相对路径没有前导斜杠时也能拼。
+        assert_eq!(resolve("http://a:1", "m").unwrap(), "http://a:1/m");
+    }
+
+    // ---- D560：endpoint 只许同源（审查 F-08）----
+    //
+    // 以前绝对地址原样返回，而 `sse_post` 会把 `server.headers`（可能含
+    // `Authorization`）一起带过去。一个被劫持或配置错误的 SSE server 只要在
+    // `endpoint` 帧里写自己的域名，就能让 App 把鉴权头发到第三方。
+
+    #[test]
+    fn an_absolute_endpoint_on_another_origin_is_refused() {
+        let error = resolve("http://a/sse", "https://b/messages").expect_err("跨源绝对地址必须拒");
+        assert!(
+            error.to_string().contains("另一个来源"),
+            "错误要说清原因：{error}"
         );
-        // base 没有路径时也能拼。
-        assert_eq!(resolve("http://a:1", "/m"), "http://a:1/m");
+    }
+
+    #[test]
+    fn an_absolute_endpoint_on_the_same_origin_is_allowed() {
+        // 同源（含默认端口）照旧可用：那是协议允许的写法，不少 server 就这么回。
+        assert_eq!(
+            resolve(
+                "http://127.0.0.1:3000/sse",
+                "http://127.0.0.1:3000/messages"
+            )
+            .unwrap(),
+            "http://127.0.0.1:3000/messages"
+        );
+        // 端口缺省按 scheme 补：`https://a.com` 与 `https://a.com:443` 是同一个来源。
+        assert_eq!(
+            resolve("https://a.com/sse", "https://a.com:443/m").unwrap(),
+            "https://a.com:443/m"
+        );
+    }
+
+    #[test]
+    fn an_empty_endpoint_is_a_protocol_error() {
+        assert!(resolve("http://a/sse", "   ").is_err());
     }
 
     /// STDIO：真起一个进程（`sh -c 'cat'` 会把 stdin 原样吐回来，等于一个回声 server）。

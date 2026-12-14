@@ -159,9 +159,9 @@ Android 上的 onnxruntime + warble 那套音素/时长/音高流程。体积账
 | F-04 | archive 脱敏不改哈希 / ref / 物化文件 | **已修**（D556） |
 | F-02 | 迁移前 `.bak` 只 `fs::copy` 主库，漏 WAL | **已修**（D557） |
 | F-06 | 吊销令牌 / 关写权限不即时影响已启动网关 | **已修**（D558） |
-| F-07 | MCP stdio 无上限、超时被逐行重置、子进程树泄漏 | 未修 |
-| F-08 | MCP SSE 接受任意绝对 endpoint 并转发自定义 Header | 未修 |
-| F-09 | 本地 HTML 预览开 JS 且无网络拦截 | 未修 |
+| F-07 | MCP stdio 无上限、超时被逐行重置、子进程树泄漏 | **已修**（D559）；非 Unix 仍只杀直接子进程 |
+| F-08 | MCP SSE 接受任意绝对 endpoint 并转发自定义 Header | **已修**（D560） |
+| F-09 | 本地 HTML 预览开 JS 且无网络拦截 | **已修**（D561） |
 | F-10 | 全局 cleartext（已备案的取舍） | 按取舍保留 |
 | L-01～L-06 | 恒定时间比较、CSPRNG 前缀、路径存在性 oracle、`row_key` 分隔符、`verify_archive_hashes` 无调用点、正则覆盖面 | 未修 |
 

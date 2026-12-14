@@ -1214,3 +1214,29 @@ F-06（吊销令牌不即时生效）、F-07～F-10 与 L 系列。三类那七�
 **下一步**：审查剩 F-07（MCP stdio 无上限 / 超时被逐行重置 / 子进程树）、
 F-08（MCP SSE 任意 endpoint）、F-09（HTML 预览无网络拦截）、F-10 与 L 系列。
 三类那七件里第 1 件已收口，下一条是公式排版（要先定"引 KaTeX 还是自写子集"）。
+
+---
+
+## 2.52 审查第三批：MCP 与预览（D559–D561，2026-12-14）
+
+F-07 / F-08 / F-09 一起做，三条都是"外部内容不按预期来时怎么收场"。
+
+**F-07（stdio）** 四处：单行 1 MiB（`take(LIMIT+1)`，否则"没有换行的无限输出"会先被
+完整收进来再判）、队列 256 行（`sync_channel`，满了阻塞而不是往内存里堆）、
+**总时限**（记 deadline，不再逐行重新计时——以前一个持续吐心跳的 server 能让请求永不超时）、
+**杀进程组**（`pre_exec` 里 `setsid`，收尾 `kill(-pid)`；`sh -c` 下面的孙进程才收得掉）。
+
+**F-08（SSE）**：`endpoint` 帧里的绝对地址原来原样返回，而 `sse_post` 会把
+`server.headers`（可能含 `Authorization`）带过去——一个被劫持的 server 就能把鉴权头
+发到第三方。改成只许同源（scheme+host+port 全等），相对路径照旧。
+
+**F-09（预览）**：WebView 关了跨域读，但没断网——页面里的 `fetch()` / `<img src=https://…>`
+都能出去。两条闸：`blockNetworkLoads` 管资源，`shouldOverrideUrlLoading` 管导航
+（`location=` 那条路径 `blockNetworkLoads` 管不到）。
+
+验证：core **1260**（+6）。六条测试都先撤掉修复验过是红的：
+4 MB 无换行、无限吐非 JSON、`sh -c` 下的 `sleep` 孙进程、跨源 endpoint。
+`fmt --check`、clippy、全量编译都干净。**未实测**：Kotlin 侧（交 CI）、真机。
+
+**下一步**：审查剩 F-10（cleartext，已备案的取舍）与 L-01～L-06 六条小的。
+三类那七件里第 1 件已收口，下一条是公式排版（要先跟用户定"引 KaTeX 还是自写子集"）。
