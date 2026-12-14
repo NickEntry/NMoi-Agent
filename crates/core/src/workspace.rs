@@ -1448,6 +1448,7 @@ mod tests {
         assert!(workspace.remove_entry("nope").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn remove_does_not_follow_symlinks() {
         let (dir, workspace) = fixture();
@@ -1455,10 +1456,7 @@ mod tests {
         let outside = dir.path().parent().unwrap().join("nmoi-outside.txt");
         std::fs::write(&outside, "keep me").unwrap();
         let link = workspace.root().join("link.txt");
-        #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, &link).unwrap();
-        #[cfg(not(unix))]
-        return;
 
         workspace.remove_entry("link.txt").unwrap();
         assert!(!link.exists());

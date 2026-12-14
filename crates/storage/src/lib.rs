@@ -740,6 +740,7 @@ mod tests {
     #[test]
     fn redacting_an_archive_closes_all_three_loops() {
         use nmoi_core::archive::{ArchiveEntry, Origin};
+        use nmoi_core::ids::ArchiveRef;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app.db");
