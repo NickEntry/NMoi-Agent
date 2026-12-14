@@ -250,11 +250,18 @@ fn random_prefix() -> String {
 
 /// 从 `/dev/urandom` 取 `bytes` 字节，十六进制。读不到给 `None`。
 fn from_urandom(bytes: usize) -> Option<String> {
+    use std::fmt::Write as _;
     use std::io::Read;
     let mut file = std::fs::File::open("/dev/urandom").ok()?;
     let mut buf = vec![0u8; bytes];
     file.read_exact(&mut buf).ok()?;
-    Some(buf.iter().map(|byte| format!("{byte:02x}")).collect())
+    // 用 `write!` 而不是 `map(format!).collect()`：clippy 1.75 会把后者判成
+    // "用 format! 拼字符串"，而那条是阻塞档（`-D warnings`）。
+    let mut out = String::with_capacity(bytes * 2);
+    for byte in buf {
+        let _ = write!(out, "{byte:02x}");
+    }
+    Some(out)
 }
 
 /// 旧算法（时间 + pid + 计数器）。只在没有 `/dev/urandom` 时用。
