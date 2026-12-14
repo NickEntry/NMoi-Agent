@@ -58,8 +58,11 @@ internal object ConversationAnnotations {
      */
     suspend fun load(databasePath: String, sessionId: String): AnnotationsSource {
         if (sessionId.isBlank()) return AnnotationsSource.Follow
-        return withStorageHandle(databasePath) { handle -> loadOn(handle, sessionId) }
-            .getOrDefault(AnnotationsSource.Follow)
+        // 里面那一层已经是 `AnnotationsSource` 了，这里只把它包成 `Result` 交出去：
+        // `withStorageHandle` 的 lambda 必须返回 `Result<T>`，直接返回一个值会编译不过。
+        return withStorageHandle(databasePath) { handle ->
+            Result.success(loadOn(handle, sessionId))
+        }.getOrDefault(AnnotationsSource.Follow)
     }
 
     /**
