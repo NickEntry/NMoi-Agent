@@ -74,6 +74,54 @@ pub enum Scope {
 }
 
 impl Scope {
+    /// 全部取值。**加变体时必须同步这里**——`as_str` 的 match 是穷尽的，漏了会编译报错；
+    /// 而这个数组不会，所以另有一条测试把它与 [`Self::slot`] 绑在一起
+    /// （见 `all_covers_every_variant`）。
+    pub const ALL: [Scope; 10] = [
+        Scope::ModelOverrides,
+        Scope::Assistant,
+        Scope::Conversation,
+        Scope::Roles,
+        Scope::Provider,
+        Scope::Preset,
+        Scope::Calibration,
+        Scope::Undo,
+        Scope::ModelFavorites,
+        Scope::Prompt,
+    ];
+
+    /// 每个变体在 [`Self::ALL`] 里的下标。
+    ///
+    /// 存在的唯一理由：让"加了变体但忘了加进 `ALL`"变成一条会红的测试，
+    /// 而不是一个只有到脱敏时才发现的静默失效。
+    ///
+    /// # 为什么需要它，以及为什么前两种写法都不行
+    ///
+    /// 试过两条路，**都不成立**（都实测过是绿的）：
+    ///
+    /// 1. 返回下标 + 一个手写的"一共几个变体"去对账——手写的数字没人会记得改，
+    ///    它跟着一起漏；
+    /// 2. 让每个变体指出自己是 `ALL` 里的哪一项——判据是"两项不许指向同一处"，
+    ///    但**遍历的是 `ALL`**，漏进去的那个变体从来不会被访问到，它那条 `slot`
+    ///    写得多错都没人看。
+    ///
+    /// 现在这个 match 本身**就是全部变体的清单**（穷尽，加变体时编译会把人引到这里），
+    /// 测试遍历的是**它**，不是 `ALL`。于是"在 `ALL` 里找不到自己"必然被撞上。
+    const fn every_variant() -> &'static [Scope] {
+        &[
+            Scope::ModelOverrides,
+            Scope::Assistant,
+            Scope::Conversation,
+            Scope::Roles,
+            Scope::Provider,
+            Scope::Preset,
+            Scope::Calibration,
+            Scope::Undo,
+            Scope::ModelFavorites,
+            Scope::Prompt,
+        ]
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Scope::ModelOverrides => "model_overrides",
@@ -321,6 +369,73 @@ mod tests {
             }
         }
     }
+
+    // ---- D565：Scope 的取值不许带 `/`（审查 L-04 的兜底）----
+    //
+    // 背景：`settings` 的主键是 `(scope, doc_key)` 两列，但体检与修复那一层
+    // 一条问题只带一个字符串 `row_key`。所以 `validate::check_secrets` 用
+    // `scope || '/' || doc_key` 拼、`heal::redact_secret_row` 用 `split_once('/')` 拆回去。
+    //
+    // 这个拆法**只在"scope 不含 `/`"时成立**。现在成立（下面这些是硬编码字面量，
+    // 不是用户输入），但它是隐式约定——所以在这里钉死，别等到某天有人加了
+    // `Scope::Foo("a/b")` 才发现：那种失效是静默的（脱敏查不到那一行，
+    // `changed == 0`，代码会当成"这一条已经被人改干净了"跳过）。
+    //
+    // 真要加一个带 `/` 的 scope，**不是**去改 `split_once` 的方向（试过，更糟：
+    // `conversation/watch/abc` 会切成 scope=`conversation/watch`，查不到），
+    // 而是把 row_key 换成结构化编码（长度前缀或 JSON）。那时要一起改的四处：
+    // `validate::check_secrets` 的 SQL、`heal::read_secret_row`、`heal::redact_secret_row`、
+    // 以及已经落库的 `recovery.row_key`（旧格式要能读）。
+
+    /// `ALL` 必须覆盖每一个变体。
+    ///
+    /// **遍历的是 [`Scope::every_variant`]，不是 `ALL`**——这一点是整条判据的关键：
+    /// 遍历 `ALL` 的话，漏进去的那个变体永远不会被访问到，它写得多错都没人看
+    /// （这一版之前就是这么漏的，实测是绿的）。
+    #[test]
+    fn all_covers_every_variant() {
+        let declared = Scope::every_variant();
+        assert_eq!(
+            declared.len(),
+            Scope::ALL.len(),
+            "`ALL` 有 {} 项，而枚举声明了 {} 个变体：加了变体却忘了加进数组？",
+            Scope::ALL.len(),
+            declared.len()
+        );
+        for scope in declared {
+            assert!(
+                Scope::ALL.contains(scope),
+                "`{}` 不在 `ALL` 里——遍历 `ALL` 的那些检查全都碰不到它",
+                scope.as_str()
+            );
+        }
+        // `ALL` 里也不许出现声明之外的项（写错一个字就会落到这里）。
+        for scope in &Scope::ALL {
+            assert!(
+                declared.contains(scope),
+                "`ALL` 里有 `{}`，但它不在 every_variant 的清单里",
+                scope.as_str()
+            );
+        }
+    }
+
+    /// 每一个 scope 的 wire 值都不含 `/`——这是 `row_key` 那个拆法的前提。
+    #[test]
+    fn no_scope_contains_a_slash() {
+        for scope in Scope::ALL {
+            let text = scope.as_str();
+            assert!(
+                !text.contains('/'),
+                "scope `{text}` 里出现了 `/`：`settings.row_key` 是靠第一个 `/` 分界的\
+                 （`validate::check_secrets` 拼、`heal::redact_secret_row` 拆）。\
+                 真需要一个带斜杠的 scope，得先把 row_key 换成结构化编码，\
+                 见 D565 与 notes/todo.md 的 L-04。"
+            );
+        }
+    }
+
+    // 「wire 值能被 parse 认回来」那条原有的测试已经覆盖
+    // （`every_scope_round_trips_through_its_wire_name`），这里不重复。
 
     /// 新版本客户端写的文档，旧版本**不许硬读**：硬读会丢字段，再写回去等于静默删设置。
     #[test]

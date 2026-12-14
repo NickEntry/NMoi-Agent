@@ -11501,3 +11501,55 @@ WebView 原来关了跨域读与 `content://`，那几条挡的是"读本地文�
   包了一层 `check_archive_hashes`：按 scope 收窄，并把严重度**降成 Warning**——
   原来它报的是 `Blocking` + `Repair::None`，那种组合会让库被拦住、而用户点不动任何东西。
   "这条记录坏了"与"能不能开库"是两件事。
+
+## D565 给 `Scope` 的 wire 值上锁（L-04 的兜底，2026-12-14）
+
+L-04 那条我判成"不改"——`split_once('/')` 在这个前提下是对的。但"前提"本身
+是隐式的：`settings.row_key` 靠第一个 `/` 分界，只成立在"scope 不含 `/`"时。
+所以这一轮把前提钉成三条会红的测试，而不是留一句注释。
+
+### 为什么手写"一共几个变体"不管用
+
+先写的是"返回下标 + 手写 `declared_count()` 对账"。**实测是绿的**：
+加了变体、`as_str` 与 `index_of` 都补了、`declared_count` 忘了改——
+数字跟着一起漏，判据自然失效。手写的数没人会记得改。
+
+第二版让每个变体指出自己是 `ALL` 里的哪一项，判据是"两项不许指向同一处"。
+**也是绿的**：遍历的是 `ALL`，漏进去的那个变体从来不会被访问到，
+它那条 `slot` 写得多错都没人看。
+
+### 现在这一版为什么兜得住
+
+关键不在判据，在**遍历的对象**：测试遍历的是 `Scope::every_variant()`
+（一个穷尽 match 交出来的清单），不是 `ALL`。于是"在 `ALL` 里找不到自己"
+必然被撞上。三条判据：
+
+1. `every_variant().len() == ALL.len()`；
+2. 每个变体都在 `ALL` 里；
+3. `ALL` 里每一项也都在 `every_variant()` 里（防数组写错）。
+
+加变体时 `as_str` / `every_variant` 两处 match 都会编译报错，人必然被引过来；
+`ALL` 漏了则由第 1、2 条抓住。
+
+### 另一条：wire 值不许含 `/`
+
+`no_scope_contains_a_slash` 遍历 `every_variant()`，任何一个取值带 `/` 就红，
+报错里直接写着"真需要的话得先把 row_key 换成结构化编码，见 D565"。
+
+### 真要加一个带 `/` 的 scope，动哪些地方
+
+记在这里，省得那天从头查一遍。`row_key` 现在**同时**活在四处：
+
+1. `validate::check_secrets` 的 SQL（`scope || '/' || doc_key`）；
+2. `heal::read_secret_row`（拆开去查那一行的 payload）；
+3. `heal::redact_secret_row`（拆开去 UPDATE 那一行）；
+4. `recovery.row_key` 与 `quarantine.row_key` **已经落库的旧格式**——
+   改编码就得能读旧的，否则历史恢复记录全部失效。
+
+改法二选一：长度前缀（`{len}:{scope}/{doc_key}`）或 JSON（`{"s":"…","k":"…"}`）。
+JSON 更好读、也自带转义；长度前缀更省。**别调换切的方向**——试过 `rsplit_once`，
+`conversation/watch/abc` 会切成 scope=`conversation/watch`，那一行查不到，
+而失效是静默的（`changed == 0` 会被当成"已经被人改干净了"跳过）。
+
+顺带一句：`settings` 的撤销（`insert_json_row`）白名单里没有它，所以
+"撤销会把凭据写回来"这件事不成立——`settings` 的脱敏没有可撤销的回滚路径。

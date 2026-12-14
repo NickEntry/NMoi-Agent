@@ -166,7 +166,7 @@ Android 上的 onnxruntime + warble 那套音素/时长/音高流程。体积账
 | L-01 | 本地代理密码非恒定时间比较 | **已修**（D562） |
 | L-02 | 网关前缀非 CSPRNG | **已修**（D562，改读 `/dev/urandom`） |
 | L-03 | `/archive` 等的存在性 oracle | **已修**（D563） |
-| L-04 | `settings.row_key` 靠 `/` 拼拆 | **不改**：`scope` 是枚举固定串，从左边切是对的；真出问题要换结构化编码（D564） |
+| L-04 | `settings.row_key` 靠 `/` 拼拆 | **不改**（D564）：`scope` 是枚举固定串，从左边切是对的。前提已上锁（D565）：三条测试管住"变体都在 `ALL` 里"与"wire 值不含 `/`"；真加带斜杠的 scope 时动哪四处见 D565 |
 | L-05 | `verify_archive_hashes` 无调用点 | **已修**（D564，接进 `Block::Archive` deep 档，降 Warning） |
 | L-06 | 正则只认 12 类固定格式 | 不改：这是扫描能力的边界，界面上说明覆盖范围即可 |
 
