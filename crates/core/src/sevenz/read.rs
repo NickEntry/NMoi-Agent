@@ -627,6 +627,37 @@ struct Parsed {
     entries: Vec<EntryInfo>,
 }
 
+/// 核对所有 folder 声明的解压尺寸。**在任何解压之前**调。
+///
+/// 为什么不能等解到一半再发现：`decode_folder` 的第一句就是
+/// `Vec::with_capacity(*size as usize)`，而 `size` 来自头部。
+/// 声明 8 GiB 的包会在那一刻直接 abort（Rust 分配失败不是 panic）。
+fn check_folder_sizes(streams: &Streams) -> Result<(), SevenZError> {
+    let mut total = 0u64;
+    for (index, folder) in streams.folders.iter().enumerate() {
+        let declared: u64 = folder.substream_sizes.iter().copied().sum();
+        if declared != folder.unpack_size {
+            return Err(bad(format!(
+                "第 {index} 个 folder 的头部自相矛盾：unpack_size 写 {} 字节，子流加起来 {declared} 字节",
+                folder.unpack_size
+            )));
+        }
+        if folder.unpack_size > MAX_TOTAL_BYTES {
+            return Err(bad(format!(
+                "第 {index} 个 folder 声明要解出 {} 字节，超过上限 {MAX_TOTAL_BYTES}",
+                folder.unpack_size
+            )));
+        }
+        total = total.saturating_add(folder.unpack_size);
+        if total > MAX_TOTAL_BYTES {
+            return Err(bad(format!(
+                "所有 folder 声明要解出 {total} 字节，超过上限 {MAX_TOTAL_BYTES}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn parse<R: Read + Seek>(input: &mut R) -> Result<Parsed, SevenZError> {
     let mut header = read_header(input)?;
     // 头的套娃有几层由文件决定，但正常只有一层；多留几层是因为有些工具会重复包。
@@ -664,6 +695,17 @@ fn parse<R: Read + Seek>(input: &mut R) -> Result<Parsed, SevenZError> {
             other => return Err(bad(format!("头里有不认识的段 0x{other:02x}"))),
         }
     }
+
+    // 解压之前先核对每个 folder 声明的尺寸（审查第 3 条）。
+    //
+    // 头部里的 `unpack_size` 与子流大小是**不可信输入**：`decode_folder` 会照着它们
+    // `Vec::with_capacity`。恶意包可以声明几 GB 让预分配直接吃掉内存，
+    // 而 Rust 分配失败是 abort——FFI 的 `catch_unwind` 接不住，整个 App 进程没了。
+    //
+    // 两道判据，都必须在**任何解压发生之前**：
+    // 1. 每个 folder 的 `unpack_size` 必须等于它所有子流之和（不等说明头部自相矛盾）；
+    // 2. 所有 folder 的 `unpack_size` 之和不得超过 [`MAX_TOTAL_BYTES`]。
+    check_folder_sizes(&streams)?;
 
     let mut entries = Vec::with_capacity(files.len());
     let mut placement: Vec<Option<(usize, usize)>> = Vec::with_capacity(files.len());
@@ -867,7 +909,10 @@ fn decode_folder<R: Read + Seek>(
     let mut whole = CrcReader::new(&mut decoder);
     let mut out = Vec::with_capacity(folder.substream_sizes.len());
     for size in &folder.substream_sizes {
-        let mut body = Vec::with_capacity(*size as usize);
+        // 预分配封顶 1 MiB：`size` 来自头部，直接 `with_capacity(*size)` 等于
+        // 让归档决定我们分配多少。真正的数据量由 `check_folder_sizes` 在解压前核过，
+        // 这里封顶只是让"头部撒谎"也不至于在分配那一刻 abort。
+        let mut body = Vec::with_capacity((*size).min(1 << 20) as usize);
         {
             let mut sub = (&mut whole).take(*size);
             sub.read_to_end(&mut body)
@@ -1166,6 +1211,89 @@ mod tests {
             Entry::new("empty.txt", Vec::new()),
             Entry::new("中文/报告.md", "# 标题\n正文\n".as_bytes().to_vec()),
         ]
+    }
+
+    fn folder(unpack: u64, substreams: &[u64]) -> Folder {
+        Folder {
+            coder: Coder {
+                method: 0x21,
+                props: Vec::new(),
+            },
+            unpack_size: unpack,
+            crc: None,
+            num_substreams: substreams.len(),
+            substream_sizes: substreams.to_vec(),
+            substream_crcs: vec![None; substreams.len()],
+        }
+    }
+
+    fn streams_with(folders: Vec<Folder>) -> Streams {
+        Streams {
+            folders,
+            ..Streams::default()
+        }
+    }
+
+    /// 头部声明的尺寸自相矛盾时，必须在解压之前就拒（审查第 3 条）。
+    ///
+    /// `decode_folder` 第一句是 `Vec::with_capacity(*size as usize)`，而 `size` 来自头部；
+    /// 声明 8 GiB 的包会在那一刻直接 abort——Rust 分配失败不是 panic，
+    /// FFI 的 `catch_unwind` 接不住，整个进程没了。
+    #[test]
+    fn a_folder_that_lies_about_its_size_is_refused_before_allocating() {
+        // 子流加起来 100 字节，却声明要解出 8 GiB。
+        let streams = streams_with(vec![folder(8 << 30, &[100])]);
+        let error = check_folder_sizes(&streams).expect_err("头部撒谎该被拒");
+        assert!(
+            error.to_string().contains("自相矛盾"),
+            "报错要说清是哪一种错：{error}"
+        );
+    }
+
+    /// 自洽但超过总量上限的包也要拒。
+    #[test]
+    fn a_folder_over_the_total_budget_is_refused() {
+        let big = MAX_TOTAL_BYTES + 1;
+        let streams = streams_with(vec![folder(big, &[big])]);
+        let error = check_folder_sizes(&streams).expect_err("超过总量上限该被拒");
+        assert!(error.to_string().contains("上限"), "{error}");
+    }
+
+    /// 多个 folder 各自没超，但加起来超了。
+    #[test]
+    fn folders_that_add_up_over_the_budget_are_refused() {
+        let half = MAX_TOTAL_BYTES / 2 + 1;
+        let streams = streams_with(vec![folder(half, &[half]), folder(half, &[half])]);
+        let error = check_folder_sizes(&streams).expect_err("合计超限该被拒");
+        assert!(error.to_string().contains("所有 folder"), "{error}");
+    }
+
+    /// 正常包必须放行——防呆不能把正常路径也拦掉。
+    #[test]
+    fn a_normal_folder_passes_the_check() {
+        let streams = streams_with(vec![folder(300, &[100, 200])]);
+        assert!(check_folder_sizes(&streams).is_ok());
+
+        // 边界：正好等于上限。
+        let exact = MAX_TOTAL_BYTES;
+        let streams = streams_with(vec![folder(exact, &[exact])]);
+        assert!(check_folder_sizes(&streams).is_ok(), "正好等于上限应当放行");
+    }
+
+    /// 空 folder（没有子流、unpack 为 0）不该被误判。
+    #[test]
+    fn an_empty_folder_passes_the_check() {
+        let streams = streams_with(vec![folder(0, &[])]);
+        assert!(check_folder_sizes(&streams).is_ok());
+    }
+
+    /// 端到端：正常包仍然读得回来（这一条防的是"加了校验之后正常包也读不出来"）。
+    #[test]
+    fn a_real_archive_still_round_trips_after_the_check() {
+        let entries = sample();
+        let bytes = write(&entries).unwrap();
+        let got = read_bytes(&bytes).unwrap();
+        assert_eq!(got.len(), entries.len());
     }
 
     #[test]

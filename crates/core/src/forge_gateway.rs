@@ -284,10 +284,21 @@ fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     };
 
     // ④ 读请求体（`git-upload-pack` / `git-receive-pack` 是 POST）。
+    //
+    // `Expect: 100-continue` 要在**读 body 之前**回一句（审查第 4 条）。
+    // 不回的话客户端会先等一段再自己发（curl 默认 1 秒），部分客户端直接失败。
+    // 只在这一层判过前缀、凭据、路由之后才回 100：那之前拒掉是对的，
+    // 让客户端为一条注定 403 的请求把整个 pack 传上来没有意义。
     let body = if request.method.eq_ignore_ascii_case("POST") {
-        match read_body(&mut stream, request.length) {
+        if request.expect_continue {
+            stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+            stream.flush()?;
+        }
+        match read_body(&mut stream, request.body) {
             Ok(body) => body,
-            Err(message) => return write_text(&mut stream, 413, "Payload Too Large", &message),
+            Err(failure) => {
+                return write_text(&mut stream, failure.status, failure.label, &failure.message)
+            }
         }
     } else {
         Vec::new()
@@ -385,13 +396,32 @@ fn read_head(stream: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
+/// 请求体的长度语义。
+///
+/// 三种，不能混：定长、分块、没有。以前只有 `Content-Length` 一种，
+/// 于是 chunked 的请求被当成"没有 body"，网关立刻把空的 `git-receive-pack`
+/// 转给上游——表现是 push 被拒或 clone 卡住，而不是一个明确的 400（审查第 4 条）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyKind {
+    /// `Content-Length: n`。
+    Fixed(usize),
+    /// `Transfer-Encoding: chunked`。
+    Chunked,
+    /// 没有 body（GET 一类）。
+    None,
+}
+
 /// 解析出来的请求行与头。
 struct ParsedHead {
     method: String,
     target: String,
     headers: Vec<(String, String)>,
-    /// `Content-Length`，没有就是 0。
-    length: usize,
+    body: BodyKind,
+    /// 客户端发了 `Expect: 100-continue`，在等我们回一个 `100 Continue`。
+    ///
+    /// libcurl / git 对大请求会发这个。网关不回，客户端会先等一段（curl 默认 1 秒）
+    /// 再自己发 body，部分客户端直接失败——表现是 push 莫名很慢或者干脆不动。
+    expect_continue: bool,
 }
 
 fn parse_head(raw: &[u8]) -> Option<ParsedHead> {
@@ -401,7 +431,9 @@ fn parse_head(raw: &[u8]) -> Option<ParsedHead> {
     let method = first.next()?.to_string();
     let target = first.next()?.to_string();
     let mut headers = Vec::new();
-    let mut length = 0usize;
+    let mut length: Option<usize> = None;
+    let mut chunked = false;
+    let mut expect_continue = false;
     for line in lines {
         if line.is_empty() {
             break;
@@ -410,15 +442,38 @@ fn parse_head(raw: &[u8]) -> Option<ParsedHead> {
         let name = name.trim().to_string();
         let value = value.trim().to_string();
         if name.eq_ignore_ascii_case("content-length") {
-            length = value.parse().ok()?;
+            length = Some(value.parse().ok()?);
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            // 只认 chunked。别的编码（gzip 之类）原样转发会有歧义，直接拒。
+            if !value.eq_ignore_ascii_case("chunked") {
+                return None;
+            }
+            chunked = true;
+        } else if name.eq_ignore_ascii_case("expect") && value.eq_ignore_ascii_case("100-continue")
+        {
+            expect_continue = true;
         }
         headers.push((name, value));
     }
+    // 两个都给是**请求走私**的经典形状（RFC 7230 §3.3.3 明确要求拒绝）：
+    // 不同中间件信不同的那一个，于是同一段字节被解释成两条请求。
+    if chunked && length.is_some() {
+        return None;
+    }
+    let body = if chunked {
+        BodyKind::Chunked
+    } else {
+        match length {
+            Some(0) | None => BodyKind::None,
+            Some(size) => BodyKind::Fixed(size),
+        }
+    };
     Some(ParsedHead {
         method,
         target,
         headers,
-        length,
+        body,
+        expect_continue,
     })
 }
 
@@ -442,15 +497,122 @@ fn read_all(
     }
 }
 
-fn read_body(stream: &mut TcpStream, length: usize) -> Result<Vec<u8>, String> {
-    if length > MAX_BODY {
-        return Err(format!("请求体太大（{length} 字节，上限 {MAX_BODY}）"));
+/// 读请求体时出错的样子：状态码 + 短语 + 说明。
+///
+/// 以前只返回 `String`，于是所有错都写成 413。分块格式坏了不是"太大"，
+/// 报 413 会把人引到体积上去查（审查第 4 条）。
+struct BodyFailure {
+    status: u16,
+    label: &'static str,
+    message: String,
+}
+
+fn read_body(stream: &mut TcpStream, kind: BodyKind) -> Result<Vec<u8>, BodyFailure> {
+    match kind {
+        BodyKind::None => Ok(Vec::new()),
+        BodyKind::Fixed(length) => {
+            if length > MAX_BODY {
+                return Err(BodyFailure {
+                    status: 413,
+                    label: "Payload Too Large",
+                    message: format!("请求体太大（{length} 字节，上限 {MAX_BODY}）"),
+                });
+            }
+            let mut body = vec![0u8; length];
+            stream.read_exact(&mut body).map_err(|error| BodyFailure {
+                status: 400,
+                label: "Bad Request",
+                message: format!("请求体读不完（头里写 {length} 字节）：{error}"),
+            })?;
+            Ok(body)
+        }
+        BodyKind::Chunked => read_chunked(stream),
     }
-    let mut body = vec![0u8; length];
-    stream
-        .read_exact(&mut body)
-        .map_err(|error| format!("请求体读不完：{error}"))?;
-    Ok(body)
+}
+
+/// 按块读（RFC 7230 §4.1）。累计超过 [`MAX_BODY`] 就停。
+///
+/// 三条边界都要挡住：块大小不是十六进制、块没以 CRLF 结尾、末尾没有 0 块。
+/// 只按"读到一个 0 块为止"而不校验的话，一段畸形数据可以让我们一直读下去。
+fn read_chunked(stream: &mut TcpStream) -> Result<Vec<u8>, BodyFailure> {
+    let bad = |message: String| BodyFailure {
+        status: 400,
+        label: "Bad Request",
+        message,
+    };
+    let too_big = || BodyFailure {
+        status: 413,
+        label: "Payload Too Large",
+        message: format!("分块请求体超过上限 {MAX_BODY} 字节"),
+    };
+
+    let mut body = Vec::new();
+    loop {
+        let line =
+            read_line(stream, 1024).map_err(|error| bad(format!("读块大小失败：{error}")))?;
+        // 块扩展（`;name=value`）不认，丢掉即可。
+        let size_text = line.split(';').next().unwrap_or("").trim();
+        if size_text.is_empty() {
+            return Err(bad("块大小是空的".into()));
+        }
+        let size = usize::from_str_radix(size_text, 16)
+            .map_err(|_| bad(format!("块大小不是十六进制：{size_text}")))?;
+        if size == 0 {
+            // 末尾的 trailer 段：读到空行为止。
+            loop {
+                let trailer = read_line(stream, 1024)
+                    .map_err(|error| bad(format!("读 trailer 失败：{error}")))?;
+                if trailer.is_empty() {
+                    break;
+                }
+            }
+            return Ok(body);
+        }
+        if body.len() + size > MAX_BODY {
+            return Err(too_big());
+        }
+        let start = body.len();
+        body.resize(start + size, 0);
+        stream
+            .read_exact(&mut body[start..])
+            .map_err(|error| bad(format!("块数据读不完（{size} 字节）：{error}")))?;
+        // 每块后面必须跟一个 CRLF，少了说明字节流已经错位。
+        let mut crlf = [0u8; 2];
+        stream
+            .read_exact(&mut crlf)
+            .map_err(|error| bad(format!("块结尾读不到：{error}")))?;
+        if &crlf != b"\r\n" {
+            return Err(bad("块没有以 CRLF 结尾".into()));
+        }
+    }
+}
+
+/// 读到 `\r\n` 为止（不含）。`limit` 是这一行最多允许多少字节。
+fn read_line(stream: &mut TcpStream, limit: usize) -> std::io::Result<String> {
+    let mut line = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        let read = stream.read(&mut byte)?;
+        if read == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "对端先关了",
+            ));
+        }
+        if byte[0] == b'\n' {
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return Ok(String::from_utf8_lossy(&line).into_owned());
+        }
+        line.push(byte[0]);
+        if line.len() > limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "这一行太长",
+            ));
+        }
+    }
 }
 
 fn write_response(
@@ -599,6 +761,199 @@ mod tests {
             .unwrap_or(0);
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
         (status, body)
+    }
+
+    // ---- D572：请求体的三种长度语义（审查第 4 条）----
+    //
+    // 以前只认 `Content-Length`：chunked 的请求被当成"没有 body"，网关立刻把
+    // 空的 `git-receive-pack` 转给上游——表现是 push 被拒或 clone 卡住，
+    // 而不是一个明确的 400。而真实的 `git push` 大 pack 会走 chunked。
+
+    fn post(port: u16, path: &str, body: &[u8]) -> Vec<u8> {
+        let mut request = format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n").into_bytes();
+        request.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
+        request.extend_from_slice(body);
+        hit_bytes(port, &request)
+    }
+
+    /// 发原始字节，回原始字节（`hit` 会把 body 当字符串，二进制 pack 不能那么读）。
+    fn hit_bytes(port: u16, request: &[u8]) -> Vec<u8> {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("连得上");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("设超时");
+        stream.write_all(request).expect("写得进");
+        let mut raw = Vec::new();
+        let _ = stream.read_to_end(&mut raw);
+        raw
+    }
+
+    fn status_of(raw: &[u8]) -> u16 {
+        String::from_utf8_lossy(raw)
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn a_chunked_post_reaches_the_upstream_with_the_whole_body() {
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), true);
+        let port = gateway.port();
+
+        // 两块的 chunked 请求。
+        let mut request = b"POST /abc123/github.com/o/r.git/git-receive-pack HTTP/1.1\r\n\
+Host: 127.0.0.1\r\n\
+Transfer-Encoding: chunked\r\n\r\n\
+5\r\nhello\r\n\
+6\r\n world\r\n\
+0\r\n\r\n"
+            .to_vec();
+        let _ = &mut request;
+        let raw = hit_bytes(port, &request);
+        assert_eq!(status_of(&raw), 200, "{}", String::from_utf8_lossy(&raw));
+
+        let seen = recorder
+            .last
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .expect("上游该收到一条请求");
+        assert_eq!(
+            seen.body,
+            b"hello world".to_vec(),
+            "chunked 的 body 要拼成完整的一段"
+        );
+    }
+
+    #[test]
+    fn a_chunked_body_over_the_cap_is_refused() {
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), true);
+        let port = gateway.port();
+
+        // 声明一块就超过上限：不真的传那么多，声明本身就该被拒。
+        let request = format!(
+            "POST /abc123/github.com/o/r.git/git-receive-pack HTTP/1.1\r\n\
+Host: 127.0.0.1\r\n\
+Transfer-Encoding: chunked\r\n\r\n\
+{:x}\r\n",
+            MAX_BODY + 1
+        );
+        let raw = hit_bytes(port, request.as_bytes());
+        assert_eq!(status_of(&raw), 413, "{}", String::from_utf8_lossy(&raw));
+        assert_eq!(
+            recorder.calls.load(Ordering::SeqCst),
+            0,
+            "被拒的请求不该转发到上游"
+        );
+    }
+
+    #[test]
+    fn a_malformed_chunk_is_a_bad_request_not_a_size_problem() {
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), true);
+        let port = gateway.port();
+
+        // 块大小不是十六进制。报 413 会把人引到体积上去查，所以必须是 400。
+        let request = b"POST /abc123/github.com/o/r.git/git-receive-pack HTTP/1.1\r\n\
+Host: 127.0.0.1\r\n\
+Transfer-Encoding: chunked\r\n\r\n\
+zz\r\n";
+        let raw = hit_bytes(port, request);
+        assert_eq!(status_of(&raw), 400, "{}", String::from_utf8_lossy(&raw));
+    }
+
+    #[test]
+    fn a_chunk_without_its_crlf_is_refused() {
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), true);
+        let port = gateway.port();
+
+        // 块数据后面少了 CRLF：字节流已经错位，不能继续当成下一条块的开始。
+        let request = b"POST /abc123/github.com/o/r.git/git-receive-pack HTTP/1.1\r\n\
+Host: 127.0.0.1\r\n\
+Transfer-Encoding: chunked\r\n\r\n\
+5\r\nhelloXX";
+        let raw = hit_bytes(port, request);
+        assert_eq!(status_of(&raw), 400, "{}", String::from_utf8_lossy(&raw));
+    }
+
+    /// 同时给 `Content-Length` 与 `Transfer-Encoding` 是请求走私的经典形状，
+    /// RFC 7230 §3.3.3 要求拒绝。
+    #[test]
+    fn both_length_and_chunked_is_refused() {
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), true);
+        let port = gateway.port();
+
+        let request = b"POST /abc123/github.com/o/r.git/git-receive-pack HTTP/1.1\r\n\
+Host: 127.0.0.1\r\n\
+Content-Length: 5\r\n\
+Transfer-Encoding: chunked\r\n\r\n\
+5\r\nhello\r\n0\r\n\r\n";
+        let raw = hit_bytes(port, request);
+        assert_eq!(status_of(&raw), 400, "{}", String::from_utf8_lossy(&raw));
+        assert_eq!(recorder.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_fixed_length_post_still_works() {
+        // 防呆：加了 chunked 之后，定长那条路不能被改坏。
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), true);
+        let port = gateway.port();
+
+        let raw = post(
+            port,
+            "/abc123/github.com/o/r.git/git-receive-pack",
+            b"fixed body",
+        );
+        assert_eq!(status_of(&raw), 200, "{}", String::from_utf8_lossy(&raw));
+        let seen = recorder
+            .last
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .expect("上游该收到一条请求");
+        assert_eq!(seen.body, b"fixed body".to_vec());
+    }
+
+    #[test]
+    fn expect_continue_gets_a_100_before_the_body() {
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), true);
+        let port = gateway.port();
+
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("连得上");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("设超时");
+        // 只发头，不发 body——真正的客户端会等这一句 100。
+        stream
+            .write_all(
+                b"POST /abc123/github.com/o/r.git/git-receive-pack HTTP/1.1\r\n\
+Host: 127.0.0.1\r\n\
+Content-Length: 5\r\n\
+Expect: 100-continue\r\n\r\n",
+            )
+            .expect("写得进");
+
+        let mut buf = [0u8; 25];
+        let read = stream.read(&mut buf).expect("读得到");
+        let head = String::from_utf8_lossy(&buf[..read]).to_string();
+        assert!(
+            head.starts_with("HTTP/1.1 100"),
+            "客户端在等 100 Continue，实际拿到：{head}"
+        );
+
+        // 拿到 100 之后再发 body，请求应当正常走完。
+        stream.write_all(b"hello").expect("写得进");
+        let mut rest = Vec::new();
+        let _ = stream.read_to_end(&mut rest);
+        let text = String::from_utf8_lossy(&rest).to_string();
+        assert!(text.contains(" 200 "), "发完 body 该走完：{text}");
     }
 
     // ---- D558：换凭据就地生效（审查 F-06）----
