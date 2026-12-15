@@ -59,7 +59,9 @@ internal object StorageTree {
      */
     fun measure(root: File): TreeMeasure {
         if (!root.exists()) return TreeMeasure(0L, 0)
-        if (!root.isDirectory) {
+        // 判"是不是目录"用不跟随链接的那一份：链接的 `isDirectory` 会跟随，
+        // 于是指向根外的链接会被当成目录走进去（审查第 1.3 条）。
+        if (!isRealDirectory(root)) {
             return TreeMeasure(runCatching { root.length() }.getOrDefault(0L), 1)
         }
         var bytes = 0L
@@ -73,8 +75,8 @@ internal object StorageTree {
             if (!seen.add(key)) continue
             for (child in dir.listFiles().orEmpty()) {
                 when {
-                    child.isDirectory -> pending.addLast(child)
-                    child.isFile -> {
+                    isRealDirectory(child) -> pending.addLast(child)
+                    isRegularFileNoFollow(child) -> {
                         bytes += runCatching { child.length() }.getOrDefault(0L)
                         files += 1
                     }
@@ -94,13 +96,13 @@ internal object StorageTree {
      */
     fun children(dir: File, kind: StorageKind, depth: Int): List<TreeRow> =
         dir.listFiles().orEmpty()
-            .filter { it.isDirectory || it.isFile }
+            .filter { isRealDirectory(it) || isRegularFileNoFollow(it) }
             .map { child -> row(child, kind, depth) }
             .sortedWith(compareBy<TreeRow> { !it.isDir }.thenBy { it.name.lowercase() })
 
     /** 一行（目录递归量大小，文件量自身）。 */
     fun row(file: File, kind: StorageKind, depth: Int): TreeRow {
-        val isDir = file.isDirectory
+        val isDir = isRealDirectory(file)
         val size = if (isDir) measure(file) else TreeMeasure(
             runCatching { file.length() }.getOrDefault(0L),
             1,

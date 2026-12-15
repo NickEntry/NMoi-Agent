@@ -47,7 +47,7 @@ internal object StorageRepository {
         val seen = mutableSetOf<String>()
 
         for ((root, prefix) in roots) {
-            if (!root.isDirectory) continue
+            if (!isRealDirectory(root)) continue
             walk(root, prefix, entries, skipped, seen)
         }
         Scan(entries = entries, skipped = skipped)
@@ -69,9 +69,13 @@ internal object StorageRepository {
         }
         for (file in dir.listFiles().orEmpty()) {
             val relative = if (prefix.isEmpty()) file.name else "$prefix${file.name}"
+            // 判断走不跟随链接的版本：`file.isDirectory` 会跟随，于是
+            // `workspace/link -> /data/...` 会被当成目录走进去，把根外的文件算进
+            // 存储页，而那一行的"删除"也会删到根外去（审查第 1.3 条）。
+            // 链接本身仍然列进 `skipped`，界面上要说出来——铁律②不允许"看不见的东西"。
             when {
-                file.isDirectory -> walk(file, "$relative/", out, skipped, seen)
-                file.isFile -> {
+                isRealDirectory(file) -> walk(file, "$relative/", out, skipped, seen)
+                isRegularFileNoFollow(file) -> {
                     val bytes = runCatching { file.length() }.getOrDefault(0L)
                     out += UsageEntry(
                         kind = StorageUsage.kindOf(relative),
@@ -129,6 +133,29 @@ internal object StorageRepository {
         return File(context.filesDir, clean)
     }
 
+    /**
+     * 这一条相对路径删得吗。
+     *
+     * 扫描（[walk]）会经过符号链接目录，于是 `relative` 可能是一条"经由链接"的路径；
+     * 直接 `delete()` 就删到链接指向的地方去了（审查第 1.3 条）。
+     *
+     * 判据：每一级祖先都真实存在、都是目录、都不是链接（[ancestorsStayInside]），
+     * 最后一项是**不跟随链接**的普通文件。
+     */
+    private fun isSafeToDelete(context: Context, relative: String): Boolean {
+        val clean = relative.trimStart('/')
+        if (clean.isEmpty()) return false
+        if (clean.contains("..")) return false
+        val base = if (clean.startsWith("cache/")) {
+            context.cacheDir
+        } else {
+            context.filesDir
+        }
+        val stripped = if (clean.startsWith("cache/")) clean.removePrefix("cache/") else clean
+        if (!ancestorsStayInside(base, stripped)) return false
+        return isRegularFileNoFollow(File(base, stripped))
+    }
+
     /** 一次分页取多少会话：C 那一层的硬上限就是 200。 */
     private const val SESSION_PAGE = 200L
 
@@ -173,8 +200,8 @@ internal object StorageRepository {
         while (pending.isNotEmpty()) {
             val file = pending.removeLast()
             when {
-                file.isDirectory -> file.listFiles().orEmpty().forEach { pending.addLast(it) }
-                file.isFile -> bytes += runCatching { file.length() }.getOrDefault(0L)
+                isRealDirectory(file) -> file.listFiles().orEmpty().forEach { pending.addLast(it) }
+                isRegularFileNoFollow(file) -> bytes += runCatching { file.length() }.getOrDefault(0L)
             }
         }
         bytes
@@ -193,9 +220,11 @@ internal object StorageRepository {
         runCatching {
             var freed = 0L
             for (child in context.cacheDir.listFiles().orEmpty()) {
-                val size = if (child.isDirectory) StorageTree.measure(child).bytes
+                // 判目录与真删用同一套判据：链接当普通条目删（删的是链接本身）。
+                val isDir = isRealDirectory(child)
+                val size = if (isDir) StorageTree.measure(child).bytes
                 else runCatching { child.length() }.getOrDefault(0L)
-                if (child.isDirectory) deleteTreeNoFollow(child) else child.delete()
+                if (isDir) deleteTreeNoFollow(child) else child.delete()
                 freed += size
             }
             freed
@@ -231,7 +260,12 @@ internal object StorageRepository {
                 val file = absolute(context, relative) ?: continue
                 // 库文件不在这里拦：`kindOf` 已经把 `nmoi.db` 归到「聊天记录」，
                 // 而那一项在界面上不给删除按钮。这里再加一道会掩盖界面上的错。
-                if (file.isFile && file.delete()) removed += 1
+                //
+                // 但**路径本身**要拦：`relative` 来自上面的扫描，而扫描会经过
+                // 符号链接目录，`delete()` 就删到链接指向的地方去了（审查第 1.3 条）。
+                // 判据是"每一级祖先都真实存在、都是目录、都不是链接"，且最后一项是普通文件。
+                if (!isSafeToDelete(context, relative)) continue
+                if (file.delete()) removed += 1
             }
             removed
         }
@@ -254,7 +288,7 @@ internal object StorageRepository {
             val id = byPath[file.absolutePath]
             if (id != null) {
                 if (AttachmentStore.delete(databasePath, id).getOrDefault(false)) removed += 1
-            } else if (file.isFile && file.delete()) {
+            } else if (isSafeToDelete(context, relative) && file.delete()) {
                 removed += 1
             }
         }

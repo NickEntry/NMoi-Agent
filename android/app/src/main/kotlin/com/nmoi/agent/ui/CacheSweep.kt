@@ -47,7 +47,12 @@ internal object CacheSweep {
         var removed = 0
         for (entry in entries) {
             if (!matches(entry.name)) continue
-            if (runCatching { entry.deleteRecursively() }.getOrDefault(false)) removed += 1
+            // 不跟随链接：缓存目录里若被放进一个指向别处的链接，跟着删就是删别人的东西。
+            val gone = runCatching {
+                deleteTreeNoFollow(entry)
+                !entry.exists()
+            }.getOrDefault(false)
+            if (gone) removed += 1
         }
         return removed
     }

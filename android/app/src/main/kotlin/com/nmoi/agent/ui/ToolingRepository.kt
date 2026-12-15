@@ -82,7 +82,12 @@ internal object ToolingRepository {
     fun removeSessionDir(context: Context, sessionId: String) {
         val dir = File(File(context.filesDir, "sessions"), sessionId)
         if (!dir.exists()) return
-        val removed = runCatching { dir.deleteRecursively() }.getOrDefault(false)
+        // 不跟随链接：`sessions/<id>/tmp` 是容器可写的，模型可以在里面建一个
+        // 指向别处的链接；`deleteRecursively` 会跟过去把链接目标删掉（审查第 1.3 条）。
+        val removed = runCatching {
+            deleteTreeNoFollow(dir)
+            !dir.exists()
+        }.getOrDefault(false)
         if (removed) {
             NLog.i("Tools", "已删掉会话目录：sessions/$sessionId")
         } else {

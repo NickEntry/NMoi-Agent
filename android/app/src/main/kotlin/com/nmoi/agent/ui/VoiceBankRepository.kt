@@ -60,14 +60,15 @@ internal object VoiceBankRepository {
         val meta = runCatching { JSONObject(manifest.readText()) }.getOrNull()
         val kind = when {
             File(dir, "dsconfig.yaml").isFile -> "diffsinger"
-            File(dir, "oto.ini").isFile || dir.walkTopDown().any { it.name.equals("oto.ini", true) } -> "utau"
+            isRegularFileNoFollow(File(dir, "oto.ini")) ||
+                walkFilesNoFollow(dir).any { it.name.equals("oto.ini", true) } -> "utau"
             else -> return null
         }
         return Installed(
             id = meta?.optString("id").orEmpty().ifBlank { dir.name },
             name = meta?.optString("name").orEmpty().ifBlank { dir.name },
             languages = meta?.optString("languages").orEmpty(),
-            bytes = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() },
+            bytes = walkFilesNoFollow(dir).sumOf { it.length() },
             kind = kind,
             source = meta?.optString("source").orEmpty(),
             installedAt = meta?.optLong("installed_at", 0L) ?: 0L,
@@ -113,7 +114,7 @@ internal object VoiceBankRepository {
             val part = File(root, "$id.part")
             val staging = File(root, "$id.tmp")
             part.delete()
-            staging.deleteRecursively()
+            deleteTreeNoFollow(staging)
 
             try {
                 // 下载也要有上限（D567 / 审查 R-05）：以前流式写盘无任何限制，
@@ -137,7 +138,7 @@ internal object VoiceBankRepository {
                 flatten(staging)
                 val kind = when {
                     File(staging, "dsconfig.yaml").isFile -> "diffsinger"
-                    staging.walkTopDown().any { it.name.equals("oto.ini", true) } -> "utau"
+                    walkFilesNoFollow(staging).any { it.name.equals("oto.ini", true) } -> "utau"
                     else -> error("这个 zip 里没有 dsconfig.yaml 也没有 oto.ini——不是声库")
                 }
                 File(staging, "bank.json").writeText(
@@ -156,7 +157,7 @@ internal object VoiceBankRepository {
                 read(target) ?: error("装完读不出来：目录结构不对")
             } catch (error: Throwable) {
                 part.delete()
-                staging.deleteRecursively()
+                deleteTreeNoFollow(staging)
                 throw error
             }
         }
@@ -165,7 +166,8 @@ internal object VoiceBankRepository {
     fun uninstall(context: Context, id: String): Result<Unit> = runCatching {
         val dir = File(root(context), id)
         if (!dir.exists()) return@runCatching
-        val gone = dir.deleteRecursively()
+        deleteTreeNoFollow(dir)
+        val gone = !dir.exists()
         if (!gone) error("删不掉：${dir.absolutePath}")
         if (selected(context) == id) select(context, "")
         NLog.i("Voice", "删了声库 $id")
@@ -192,7 +194,7 @@ internal object VoiceBankRepository {
                     file.copyRecursively(File(dir, file.name), overwrite = true)
                 }
             }
-            inner.deleteRecursively()
+            deleteTreeNoFollow(inner)
         }
     }
 

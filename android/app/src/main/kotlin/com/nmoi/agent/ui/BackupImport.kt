@@ -235,22 +235,40 @@ internal object BackupImport {
      * "卡上说有、实际没清"或者反过来。
      */
     /**
-     * 往 [root] 底下这个 [target] 写，安全吗（D567 / 审查 R-04）。
+     * 往 [root] 底下这个 [target] 写，安全吗（D567 / 审查 R-04、第 1.2 条）。
      *
-     * 两条判据：
+     * 三条判据，**缺一条都能被绕过去**：
      *
      * 1. `target` 自己不能是符号链接（`copyTo(overwrite = true)` 会跟随它，
      *    内容就写到链接指向的地方去了）；
-     * 2. `target` 的父目录真实路径必须在 `root` 里（父目录是链接时同理）。
+     * 2. `target` 的每一级祖先都真实存在、都是目录、且都不是符号链接
+     *    （[ancestorsStayInside]）；
+     * 3. `target` 的父目录真实路径必须在 `root` 里。
      *
-     * 父目录**不存在**时放行：那是"新建一个目录"，`mkdirs` 会建出真目录，
-     * 没有可跟随的东西。反过来一律拒绝会让"导入一份新备份"整个做不了。
+     * 第 2 条是这一版新加的，也是原来的缺口：以前"父目录不存在就放行"，
+     * 而 `filesDir/workspace/link -> /data/.../outside` 时条目
+     * `workspace/link/sub/file` 的父目录 `sub` 并不存在——放行之后
+     * `mkdirs` 会顺着 `link` 在根外建目录，`copyTo` 再把内容写出去。
+     *
+     * 缺的段**不拒绝**：那是"新建一个目录"，由调用方 `mkdirs` 建出真目录。
+     * 关键是"已经存在的那几段"必须干净——可跟随的东西只可能在那几段上。
      */
-    private fun safeToWrite(root: File, target: File): Boolean {
-        if (java.nio.file.Files.isSymbolicLink(target.toPath())) return false
-        val rootReal = runCatching { root.canonicalPath }.getOrNull() ?: return false
+    private fun safeToWrite(root: File, relative: String): Boolean {
+        // 用调用方手里那条**字面**相对路径判祖先，不从 `File` 反推：
+        // 反推时一旦用了 `canonicalPath`，链接会被解开，"经由链接的路径"
+        // 看起来就成了一条正常路径——正是要拦的那一种。
+        if (relative.contains("..")) return false
+        val parts = relative.split('/').filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return false
+        if (!ancestorsStayInside(root, relative)) return false
+
+        val target = File(root, relative)
+        if (isSymlink(target)) return false
         val parent = target.parentFile ?: return false
         if (!parent.exists()) return true
+        // 父目录已存在时再核一次真实路径：`ancestorsStayInside` 看的是"每一段本身"，
+        // 这一条看的是"整条解析之后落在哪"——两道一起才盖住中间某段被换成链接。
+        val rootReal = runCatching { root.canonicalPath }.getOrNull() ?: return false
         val parentReal = runCatching { parent.canonicalPath }.getOrNull() ?: return false
         return parentReal == rootReal || parentReal.startsWith(rootReal + File.separator)
     }
@@ -375,7 +393,7 @@ internal object BackupImport {
                 val result = mergeDatabase(base, sourceDb, target)
                 if (result.problems.isNotEmpty()) {
                     // **一个字节都不换**：删掉那份结果，把哪一条不过报出来。
-                    runCatching { out.deleteRecursively() }
+                    runCatching { deleteTreeNoFollow(out) }
                     error("合并结果没通过校验，没有改动本机任何东西：\n" +
                         result.problems.joinToString("\n") { "· $it" })
                 }
@@ -480,7 +498,7 @@ internal object BackupImport {
                 //
                 // 判据：目标（如果已存在）不能是符号链接；父目录的真实路径必须在
                 // `filesDir` 里。两条都不满足就跳过并记进 `unknown`，不静默写。
-                if (!safeToWrite(filesDir, target)) {
+                if (!safeToWrite(filesDir, rel)) {
                     if (unknown.size < 20) unknown.add("$rel（路径里有符号链接，跳过）")
                     skipped += 1
                     return@forEach
@@ -504,7 +522,7 @@ internal object BackupImport {
             )
         } finally {
             // 里面是聊天记录与密钥的明文副本，删迟一步就留在了缓存里。
-            runCatching { staging.deleteRecursively() }
+            runCatching { deleteTreeNoFollow(staging) }
         }
     }
 

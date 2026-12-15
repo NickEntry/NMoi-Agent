@@ -772,7 +772,7 @@ internal object KelivoImport {
 
     /** 删掉这次导入的中间产物（包里是聊天记录的明文）。 */
     fun cleanup(prepared: Prepared) {
-        runCatching { prepared.staging.deleteRecursively() }
+        runCatching { deleteTreeNoFollow(prepared.staging) }
         runCatching { prepared.zip.delete() }
     }
 

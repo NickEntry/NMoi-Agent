@@ -259,15 +259,16 @@ internal object BackupContent {
         val out = mutableListOf<String>()
         for (kind in Kind.entries) {
             if (!selection.has(kind)) continue
-            filesOf(context, kind).filter { it.isFile }.forEach { out.add(rel(root, it)) }
+            // 判"是不是文件"与"能不能往下走"都不跟随链接：
+            // 工作区里一个指向 `filesDir/vault` 的链接会让备份把密钥一起装进去，
+            // 一个 `a -> .` 会让遍历无限递归（审查第 1 条）。
+            filesOf(context, kind).filter { isRegularFileNoFollow(it) }.forEach { out.add(rel(root, it)) }
             for (dir in dirsOf(context, kind)) {
-                if (!dir.isDirectory) continue
+                if (!isRealDirectory(dir)) continue
                 if (kind == Kind.Workspace && workspaceId(dir, context) in selection.workspaceExclude) {
                     continue
                 }
-                dir.walkTopDown()
-                    .filter { it.isFile }
-                    .forEach { out.add(rel(root, it)) }
+                walkFilesNoFollow(dir).forEach { out.add(rel(root, it)) }
             }
         }
         // 会话临时文件与附件共用 `sessions` 目录：前者只取 `tmp/`，后者排除 `tmp/`。

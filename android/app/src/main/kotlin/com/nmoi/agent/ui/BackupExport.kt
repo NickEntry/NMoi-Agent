@@ -77,7 +77,8 @@ internal object BackupExport {
                 // 数据库已经由上面那一趟处理过了，别再收一次（会把一致性快照覆盖掉）。
                 if (rel == "nmoi.db") continue
                 val source = File(context.filesDir, rel)
-                if (!source.isFile) continue
+                // 不跟随链接：`copyTo` 会读链接目标的内容，那正是"导出时把外部文件装进包"的路子。
+                if (!isRegularFileNoFollow(source)) continue
                 val target = File(stage, rel)
                 target.parentFile?.mkdirs()
                 source.copyTo(target, overwrite = true)
@@ -101,8 +102,9 @@ internal object BackupExport {
                 .put(
                     "entries",
                     JSONArray().also { array ->
-                        stage.walkTopDown()
-                            .filter { it.isFile }
+                        // staging 是我们自己刚建的，理论上不会有链接；但"理论上"不是判据——
+                        // 预置一个链接就能让打包把根外的东西装进去（审查第 1 条）。
+                        walkFilesNoFollow(stage)
                             .sortedBy { it.absolutePath }
                             .forEach { file ->
                                 val name = file.absolutePath
@@ -130,7 +132,7 @@ internal object BackupExport {
             )
         } finally {
             // 里面是聊天记录与密钥：删迟一步就是一份明文副本留在缓存里。
-            runCatching { stage.deleteRecursively() }
+            runCatching { deleteTreeNoFollow(stage) }
         }
     }
 

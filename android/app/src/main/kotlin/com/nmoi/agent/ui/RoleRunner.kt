@@ -129,7 +129,7 @@ internal object RoleRunner {
             NLog.i("Vision", "${file.name} 的画面分析：${images.size} 帧 → ${text.length} 字")
             "〔${file.name} 的画面分析（${images.size} 帧，每 10 秒一张）〕\n${text.trim()}"
         } finally {
-            runCatching { work.deleteRecursively() }
+            runCatching { deleteTreeNoFollow(work) }
         }
     }
 

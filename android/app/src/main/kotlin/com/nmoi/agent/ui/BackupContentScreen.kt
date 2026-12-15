@@ -324,7 +324,9 @@ private fun WorkspaceExcludeScreen(
 
 /** 目录大小的粗估：只数文件数，不算字节。 */
 private fun sizeHint(dir: java.io.File): String {
-    val count = runCatching { dir.walkTopDown().count { it.isFile } }.getOrDefault(0)
+    // 不跟随链接：界面上报的"多少个文件"必须与真正会被装进备份的那一批一致，
+    // 否则用户看到 12 个、包里却是 300 个（审查第 1 条）。
+    val count = runCatching { walkFilesNoFollow(dir).size }.getOrDefault(0)
     return "$count 个文件"
 }
 
