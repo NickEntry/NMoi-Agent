@@ -11694,3 +11694,55 @@ shellguard 的询问规则里）。`copyTo(overwrite = true)` 会跟随最终链
 Android 上要靠 desugar（minSdk 26）。测试里那两处用 `toList()` 可以——单测跑在 JVM 上。
 
 **未实测**：Kotlin 侧全部交 CI。
+
+## D568 R-06 / R-08：URL 控制字符与句柄锁粒度（2026-12-15）
+
+### R-06：URL 里不能有控制字符（比审查报的更严重）
+
+实测（修之前）：
+
+```text
+http://a.com/x\r\nX-Test: 1   => path = "/x\r\nX-Test: 1"   ← 请求头注入
+http://a.com?x=1              => host = "a.com?x=1"          ← 查询串成了主机名
+http://a.com/a b              => path = "/a b"               ← 空格在请求行里是分隔符
+```
+
+第一条能注入额外的请求头（`build_head` 把 `path` 原样拼进请求行）。第二条更隐蔽：
+请求发到一个不存在的主机上，而错误信息只会说"连不上"。
+
+三处改动：
+
+1. `Url::parse` **先拒**控制字符、空白与反斜杠——在切分之前，
+   因为切分之后它们已经混进 path/host 里了；
+2. 查询串按 `?` 单独切出来再拼回 path；片段（`#…`）**丢掉**——按 RFC 它是客户端的东西；
+3. `build_head` 再验一次 path 与 host。`Url` 的字段是 pub，这一层不该假设每个
+   `Url` 都来自 `parse`（测试与将来别的构造点都可能直接拼一个）。
+
+### R-08：句柄锁分成两层
+
+原来表是 `Mutex<BTreeMap<u64, Entry>>`，而且**闭包在持锁期间执行**。两个代价：
+
+- **全局串行**：一次全库体检（`scan_blocks` + `repair_issues`）把别的会话的打开/读写
+  全挡住——而它们只是要读一个设置项；
+- **不可重入**：闭包里再调 `with_*` 会自己等自己，只靠注释约束。
+
+现在：
+
+```text
+table: Mutex<BTreeMap<u64, Arc<Handle>>>   ← 只护"查表 / 增删"，毫秒级
+Handle: Mutex<Entry>                        ← 只护"用这一条"
+```
+
+于是不同句柄并发、同一句柄串行（`Storage` 要 `&mut`，这条不能松）。
+
+**锁顺序固定：表锁 → 句柄锁。** 反过来会在两个线程同时"查表又查句柄"时死锁。
+`remove_storage` 里那一处要先 `drop(entry)` 再 `guard.remove(&id)`，就是为了守住这个顺序。
+
+测试两条，方向相反：
+
+- `two_handles_can_be_used_at_the_same_time`：两条不同句柄必须能**同时**在里面
+  （判据是"第二个进去时第一个还在"，不用耗时——耗时会被 CI 负载带偏）；
+- `the_same_handle_is_still_serialised`：同一条句柄必须**串行**。
+
+只证明"能并发"而不证明"该串行的还串行"，等于用一个新的数据竞争换掉一个性能问题。
+第一条实测过：把实现改回"持表锁执行闭包"，它立刻红。

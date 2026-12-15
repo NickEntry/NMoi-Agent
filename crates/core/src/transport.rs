@@ -299,6 +299,23 @@ impl Url {
     /// 这三样在 LLM 端点上都不出现，装成支持它们反而会掩盖拼错的 URL。
     pub fn parse(raw: &str) -> Result<Self, TransportError> {
         let raw = raw.trim();
+        // **先拒控制字符**（D568 / 审查 R-06）。
+        //
+        // 这一步必须在切分之前：`path` 会被原样拼进请求行（`build_head`），
+        // 而 `host` 会被拼进 `Host:` 头。带 `\r\n` 的 URL 于是能注入额外的请求头——
+        // 实测 `http://a.com/x\r\nX-Test: 1` 的 path 就是 `"/x\r\nX-Test: 1"`。
+        //
+        // 空白也一并拒：`http://a.com/a b` 里的空格在请求行里是分隔符，
+        // 会把一个路径拆成"路径 + 协议版本"两段。
+        if let Some(bad) = raw
+            .chars()
+            .find(|ch| ch.is_control() || ch.is_whitespace() || *ch == '\\')
+        {
+            return Err(TransportError::InvalidUrl(format!(
+                "URL 里有不能出现的字符（{}，可能是注入）: {raw:?}",
+                bad.escape_debug()
+            )));
+        }
         let (scheme, rest) = raw
             .split_once("://")
             .ok_or_else(|| TransportError::InvalidUrl(format!("缺少协议头: {raw}")))?;
@@ -307,6 +324,18 @@ impl Url {
             return Err(TransportError::InvalidUrl(format!("协议名为空: {raw}")));
         }
 
+        // 查询串与片段不属于 authority（D568）：以前只按 `/` 切，
+        // 于是 `http://a.com?x=1` 会把 `a.com?x=1` 整个当成主机名——
+        // 请求发到一个不存在的主机上，而错误信息只会说"连不上"。
+        let (rest, fragment) = match rest.split_once('#') {
+            Some((before, after)) => (before, Some(after)),
+            None => (rest, None),
+        };
+        let (rest, query) = match rest.split_once('?') {
+            Some((before, after)) => (before, Some(after)),
+            None => (rest, None),
+        };
+
         let (authority, path) = match rest.find('/') {
             Some(index) => (&rest[..index], rest[index..].to_string()),
             None => (rest, "/".to_string()),
@@ -314,6 +343,14 @@ impl Url {
         if authority.is_empty() {
             return Err(TransportError::InvalidUrl(format!("缺少主机名: {raw}")));
         }
+        // 查询串拼回去：它是 URL 的一部分，只是**不属于 authority**。
+        let mut path = path;
+        if let Some(query) = query {
+            path.push('?');
+            path.push_str(query);
+        }
+        // 片段（`#…`）**不发给服务端**：按 RFC 它是客户端的东西。
+        let _ = fragment;
 
         // IPv6 字面量：[::1]:8080
         let (host, port_text) = if let Some(rest) = authority.strip_prefix('[') {
@@ -425,6 +462,22 @@ fn build_head(
     // 走 HTTP 代理且目标是明文 http 时，请求行要写绝对 URI。
     absolute_form: bool,
 ) -> Result<String, TransportError> {
+    // **最后一道闸**（D568 / 审查 R-06）：`path` 与 authority 都来自 URL，
+    // 而 `check_header` 只管调用方传进来的 `request.headers`。
+    //
+    // `Url::parse` 现在会拒控制字符，但那只是"入口那一处"；这一层不该假设
+    // 每个 `Url` 都是从 `parse` 来的（`Url` 的字段是 pub，测试与将来别的构造点
+    // 都可能直接拼一个）。拼请求行之前再验一次，代价是两次 `contains`。
+    for (what, text) in [
+        ("path", target.path.as_str()),
+        ("host", target.host.as_str()),
+    ] {
+        if text.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+            return Err(TransportError::Protocol(format!(
+                "{what} 里有不能进请求行的字符（可能是注入）: {text:?}"
+            )));
+        }
+    }
     let mut head = String::with_capacity(256);
     head.push_str(request.method.as_str());
     head.push(' ');
@@ -929,6 +982,71 @@ impl Transport for HttpsTransport {
 mod tests {
     use super::*;
     use std::net::SocketAddr;
+
+    // ---- D568：URL 里的控制字符与查询串（审查 R-06）----
+    //
+    // 实测过（修之前）：`http://a.com/x\r\nX-Test: 1` 的 path 就是
+    // `"/x\r\nX-Test: 1"`，而 `build_head` 把它原样拼进请求行——请求头注入。
+    // `http://a.com?x=1` 更隐蔽：`a.com?x=1` 整个被当成主机名。
+
+    #[test]
+    fn a_url_with_crlf_is_refused() {
+        for raw in [
+            "http://a.com/x\r\nX-Test: 1",
+            "http://a.com/x\r\n\r\nGET /evil HTTP/1.1",
+            "http://a.com\r\nHost: evil/x",
+            "http://a.com/x\u{0}y",
+        ] {
+            assert!(Url::parse(raw).is_err(), "这一条该被拒（注入）：{raw:?}");
+        }
+    }
+
+    #[test]
+    fn a_url_with_a_space_is_refused() {
+        // 空格在请求行里是分隔符：`GET /a b HTTP/1.1` 会被解析成
+        // "路径 /a" + "协议版本 b"。
+        assert!(Url::parse("http://a.com/a b").is_err());
+    }
+
+    #[test]
+    fn a_query_string_does_not_become_part_of_the_host() {
+        let url = Url::parse("http://a.com?x=1").expect("该能解析");
+        assert_eq!(url.host, "a.com", "查询串不该进主机名");
+        assert_eq!(url.path, "/?x=1", "查询串该留在 path 里");
+        assert_eq!(url.port, 80);
+    }
+
+    #[test]
+    fn a_fragment_is_dropped_not_sent() {
+        // 片段是客户端的东西，不该进请求行。
+        let url = Url::parse("http://a.com/x#frag").expect("该能解析");
+        assert_eq!(url.path, "/x");
+    }
+
+    #[test]
+    fn a_query_string_survives_alongside_a_path() {
+        let url = Url::parse("http://a.com/v1/chat?stream=1&x=2").expect("该能解析");
+        assert_eq!(url.host, "a.com");
+        assert_eq!(url.path, "/v1/chat?stream=1&x=2");
+    }
+
+    #[test]
+    fn build_head_refuses_a_hand_made_url_with_crlf() {
+        // `Url` 的字段是 pub，所以 `build_head` 不能假设每个 `Url` 都来自 `parse`。
+        let url = Url {
+            scheme: "http".into(),
+            host: "a.com".into(),
+            port: 80,
+            path: "/x\r\nX-Test: 1".into(),
+        };
+        let request = HttpRequest::new(Method::Get, "http://a.com/");
+        let error = build_head(&request, &url, "test", false).expect_err("该被拒");
+        assert!(
+            error.to_string().contains("注入") || error.to_string().contains("请求行"),
+            "错误要说清原因：{error}"
+        );
+    }
+
     use std::thread;
 
     /// 起一个只服务一次连接的小服务器：把 `raw` 原样写出去，然后关掉。
