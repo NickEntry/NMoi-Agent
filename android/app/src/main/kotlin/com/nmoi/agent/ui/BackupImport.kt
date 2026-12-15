@@ -603,7 +603,7 @@ internal object BackupImport {
                 touched.add(kind)
             }
 
-            Report(
+            return Report(
                 kinds = touched,
                 files = written,
                 skipped = skipped,
