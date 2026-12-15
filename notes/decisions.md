@@ -11973,3 +11973,75 @@ ci 49532101210                  → 绿，APK 22,944,194 / 930c38e6
 
 **未实测**：真机上"备份导出时工作区里放一个指向 `vault` 的链接"——应当跳过并记进
 `unknown`，包大小不变。这一条要真机才能看，进 `verification-sheet.md`。
+
+---
+
+## D572 7z 解压前核对 folder 尺寸 + 网关支持 chunked 与 100-continue（2026-12-15）
+
+第三份审查第 3、4 条。
+
+### 第 3 条：头部声明的尺寸不可信
+
+`decode_folder` 第一句是 `Vec::with_capacity(*size as usize)`，而 `size` 来自归档头部。
+恶意包声明几 GB 就在那一刻**直接 abort**——Rust 分配失败不是 panic，
+FFI 的 `catch_unwind` 接不住，整个 App 进程没了。`THREADS = 8` 并行还会把峰值再乘 8。
+
+改了两处：
+
+1. **`check_folder_sizes`**（新增，在 `parse` 里、任何解压之前调）：
+   - 每个 folder 的 `unpack_size` 必须等于它所有子流之和（不等说明头部自相矛盾）；
+   - 单个 folder 不得超过 `MAX_TOTAL_BYTES`；
+   - 所有 folder 合计不得超过 `MAX_TOTAL_BYTES`。
+2. **`with_capacity` 封顶 1 MiB**：`size` 来自头部，直接照着分配等于让归档决定我们分配多少。
+   真正的数据量已经由上一道核过，这里封顶只是让"头部撒谎"也不至于在分配那一刻崩。
+
+`MAX_TOTAL_BYTES` 本来就有（16 GiB），但它原来只在**按条目累加时**检查——
+那时已经解到一半了。现在提前到解压之前。
+
+**没做的**：整块进内存改成流式写盘。审查建议了，但那是结构性改动（`Slot` 那套
+`Mutex<Option<Result<Vec<Vec<u8>>, _>>>` 要整个换掉），而上面两道已经挡住了 OOM。
+先留着，等真的遇到大包再说。
+
+### 第 4 条：网关只认 `Content-Length`
+
+`parse_head` 原来只解 `content-length`，chunked 的请求 `length` 为 0，
+于是网关立刻把**空的** `git-receive-pack` 转给上游——表现是 push 被拒或 clone 卡住，
+而不是一个明确的 400。而真实的 `git push` 大 pack 会走 chunked。
+
+改了四处：
+
+1. **`BodyKind`**（新增）：`Fixed(usize)` / `Chunked` / `None`。三种不能混。
+2. **`parse_head` 同时解析 `Transfer-Encoding` 与 `Expect`**；
+   `Content-Length` 与 `Transfer-Encoding` 并存**直接拒**（RFC 7230 §3.3.3：
+   不同中间件信不同的那一个，同一段字节被解释成两条请求，这是请求走私的经典形状）。
+3. **`read_chunked`**：按块读，累计超 `MAX_BODY` 停。三条边界都挡：
+   块大小不是十六进制、块没以 CRLF 结尾、末尾没有 0 块。
+4. **`Expect: 100-continue` 回一句 `100 Continue`**，位置在**读完头之后、读 body 之前**，
+   且只在判过前缀、凭据、路由之后——让客户端为一条注定 403 的请求把整个 pack 传上来没有意义。
+
+`BodyFailure { status, label, message }` 替换了原来只返回 `String` 的写法：
+分块格式坏了不是"太大"，报 413 会把人引到体积上去查。
+
+### 验证
+
+```
+cargo test -p nmoi-core --lib --offline   → 1304 条（原 1291，+13）
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings → 干净
+verify 49536359979 / ci 49536359896       → 全绿
+```
+
+新增 13 条，逐条**撤掉修复验过是红的**：
+
+- 7z 侧 6 条：`a_folder_that_lies_about_its_size_is_refused_before_allocating`、
+  `a_folder_over_the_total_budget_is_refused`、`folders_that_add_up_over_the_budget_are_refused`、
+  `a_normal_folder_passes_the_check`（含"正好等于上限"边界）、`an_empty_folder_passes_the_check`、
+  `a_real_archive_still_round_trips_after_the_check`。
+  把 `check_folder_sizes` 改成空操作 → 前三条红，后三条仍绿（正是要的分工）。
+- 网关侧 7 条：`a_chunked_post_reaches_the_upstream_with_the_whole_body`、
+  `a_chunked_body_over_the_cap_is_refused`、`a_malformed_chunk_is_a_bad_request_not_a_size_problem`、
+  `a_chunk_without_its_crlf_is_refused`、`both_length_and_chunked_is_refused`、
+  `a_fixed_length_post_still_works`、`expect_continue_gets_a_100_before_the_body`。
+  撤掉 chunked 识别与 100-continue → 前五条红，`a_fixed_length_post_still_works` 仍绿。
+
+**未实测**：真机容器里 `git push` 一个大 pack 走网关。V265 那条一直是"未实测"，
+现在这条路径**终于可以测了**（以前 chunked 根本走不通）。进 `verification-sheet.md`。

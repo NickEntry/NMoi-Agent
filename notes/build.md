@@ -77,6 +77,9 @@ sha256    930c38e68726a35e39d56404ccf53902（前 32）
 commit    D571 文件树判据统一不跟随符号链接（第三份审查第 1 条）
 CI run   49532101210（ci）；android-check 49532101066 全绿；
           verify 49531306208 全绿（windows-latest 跑了 1257 条）
+          之后 D572 只改 .rs：verify 49536359979 / ci 49536359896 全绿，
+          **APK 未重拉**（Rust 侧改动，Java/Kotlin 没动，但 .so 变了；
+          下次要真机验 chunked 时再拉）
 schema   v23（+1：messages(conv_id, unit_id) 索引，D539）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
