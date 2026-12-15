@@ -61,6 +61,9 @@ pub struct Workspace {
     /// 按路径"先 canonicalize 判断、再 open"中间有一个窗口，窗口里把某一段换成链接，
     /// 第二次打开就跑到根外去了（审查报告第 2 条）。持有 fd 之后，
     /// 每一段都是相对上一段打开的，路径里根本没有"重新解析"的机会。
+    ///
+    /// 非 Unix 上不需要：那一边没有 `openat`，`secure` 是另一份按路径的实现，
+    /// 留着这个字段只会是一条"从未读过"的警告。
     #[cfg(unix)]
     root_fd: std::sync::Arc<fs::File>,
 }
@@ -1163,7 +1166,6 @@ mod secure {
 #[cfg(not(unix))]
 mod secure {
     use std::fs::{self, File};
-    use std::path::Path;
 
     use super::{Workspace, WorkspaceError};
 
@@ -2008,30 +2010,41 @@ mod tests {
         );
     }
 
-    /// 判大小与读之间文件变大，也不能读超。这里走的是"读后硬限"那一半：
-    /// `fstat` 给的是小文件，实际内容更大——用 `take(cap + 1)` 截住。
+    /// 上限是两侧都要试的：正好等于上限能读，多一个字节就拒。
+    ///
+    /// 只试中间那一档的话，"`>` 写成 `>=`"和"`>=` 写成 `>`"两种错都说得通。
+    /// 这一条用 `take(cap + 1)` 那一层兜：文件在 `fstat` 之后继续变大也不会读超，
+    /// 读满 `cap + 1` 就说明它已经超过上限了。
     #[test]
-    fn a_file_that_grows_after_stat_is_still_capped() {
+    fn the_memory_cap_is_enforced_on_both_sides() {
         let dir = tempfile::tempdir().unwrap();
         let workspace = Workspace::open(dir.path().join("ws")).unwrap();
-        workspace.write_file("ok.txt", "小文件\n").unwrap();
+        let path = workspace.root().join("edge.txt");
 
-        // 正常读得出来。
-        let fine = workspace
-            .read_file("ok.txt", &ReadOptions::default())
-            .unwrap();
-        assert_eq!(fine.total_lines, 1);
-
-        // 同一个文件在 `open` 之后被追加到超过上限：`take` 会停在 cap + 1，
-        // 那一次读返回 `FileTooLarge`，而不是把内存吃满。
-        let path = workspace.root().join("ok.txt");
-        let file = fs::OpenOptions::new().append(true).open(path).unwrap();
-        file.set_len(HARD_FILE_CAP + 10).unwrap();
-        drop(file);
-        let result = workspace.read_file("ok.txt", &ReadOptions::default());
+        // 界内：正好等于上限。内容必须是真的文本——`set_len` 造出来的是零字节，
+        // 那会先被二进制判定拦下来，测的就不是上限了。
+        {
+            use std::io::Write;
+            let mut inside = fs::File::create(&path).unwrap();
+            let chunk = vec![b'a'; 1024 * 1024];
+            for _ in 0..64 {
+                inside.write_all(&chunk).unwrap();
+            }
+        }
+        let ok = workspace.read_file("edge.txt", &ReadOptions::default());
         assert!(
-            matches!(result, Err(WorkspaceError::FileTooLarge { .. })),
-            "超过上限该拒，实际：{result:?}"
+            ok.is_ok(),
+            "正好等于上限应当读得出来（会被分页截断），实际：{ok:?}"
+        );
+
+        // 界外：多一个字节。
+        let outside = fs::File::create(&path).unwrap();
+        outside.set_len(HARD_FILE_CAP + 1).unwrap();
+        drop(outside);
+        let refused = workspace.read_file("edge.txt", &ReadOptions::default());
+        assert!(
+            matches!(refused, Err(WorkspaceError::FileTooLarge { .. })),
+            "多一个字节就该拒，实际：{refused:?}"
         );
     }
 
