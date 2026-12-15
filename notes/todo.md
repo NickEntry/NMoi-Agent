@@ -208,7 +208,7 @@ L-05 已收口（D564）：接进 `Block::Archive` 的 deep 档，只在「库�
 | 5 | Vault：GCM 无 AAD、文件名静默折叠、固定 `.tmp` 名 | **已修**（D574，含旧格式回落与原地升级） |
 | 6 | FFI capabilities 仍写 `https: false`、`nmoi.h` 仍写一把全局锁 | 待做 |
 | 7 | `NLog.context` / `NLog.request` 无调用点，但设置页有承诺 | 待做（用户已定：**接通**，不改文案） |
-| 8 | 备份明文 / 导入默认不限制 | 用户 2026-12-15 定：**备份做可选加密**（文件名一起加密）；**导入不限制**，下载可设限制 |
+| 8 | 备份明文 / 导入默认不限制 | **已修**（D575 可选加密，整包含文件名）；导入**按用户决定保持不限制** |
 | 9 | `VoiceSlot` / `PlanProvider` 的明文 `api_key` 带 `Debug` | 待做 |
 | 10 | 平台层已备案的取舍（cleartext、FileProvider、`MANAGE_EXTERNAL_STORAGE`、shellguard 是启发式） | 按取舍保留 |
 
