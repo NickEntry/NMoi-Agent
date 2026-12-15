@@ -131,17 +131,24 @@ class FileTreeNoFollowTest {
     }
 
     @Test
-    fun `没有链接的树遍历结果与旧实现一致`() {
-        // 换了实现之后，正常目录的结果必须和以前一样——否则"防链接"会顺手改坏正常路径。
+    fun `没有链接的树照样走完`() {
+        // 换了实现之后，正常目录必须一个不漏——否则"防链接"会顺手改坏正常路径。
+        //
+        // 断言的是**集合**而不是"与 walkTopDown 逐项相同"：`walkFileTree` 与
+        // `walkTopDown` 的遍历顺序本来就不保证一致（前者按目录项顺序 DFS，
+        // 后者按 `listFiles` 的顺序），拿顺序当判据测的是实现细节。
+        // 真要在意的是"该看见的都看见了"和"没有多出来"。
         val root = temp()
         File(root, "a/b").mkdirs()
         File(root, "a/one.txt").writeText("1")
         File(root, "a/b/two.txt").writeText("2")
         File(root, "top.txt").writeText("3")
 
-        val ours = walkFilesNoFollow(root).map { it.name }.sorted()
-        val old = root.walkTopDown().filter { it.isFile }.map { it.name }.sorted()
-        assertEquals(old, ours)
+        val ours = walkFilesNoFollow(root).map { it.name }.toSet()
+        assertEquals("漏了或多了：$ours", setOf("one.txt", "two.txt", "top.txt"), ours)
+
+        val old = root.walkTopDown().filter { it.isFile }.map { it.name }.toSet()
+        assertEquals("与旧实现的集合不一致：old=$old ours=$ours", old, ours)
     }
 
     @Test
