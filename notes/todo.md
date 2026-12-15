@@ -205,7 +205,7 @@ L-05 已收口（D564）：接进 `Block::Archive` 的 deep 档，只在「库�
 | 1 | 符号链接：导出遍历、存储页删除、会话清理、`safeToWrite` 祖先绕过 | 待做（Kotlin，交 CI） |
 | 3 | 7z 解包按头部 `unpack_size` 预分配、无总解压上限 | 待做 |
 | 4 | Forge 网关只认 `Content-Length`（chunked / `Expect: 100-continue`） | 待做 |
-| 5 | Vault：GCM 无 AAD、文件名静默折叠、固定 `.tmp` 名 | 待做（改完只能真机验） |
+| 5 | Vault：GCM 无 AAD、文件名静默折叠、固定 `.tmp` 名 | **已修**（D574，含旧格式回落与原地升级） |
 | 6 | FFI capabilities 仍写 `https: false`、`nmoi.h` 仍写一把全局锁 | 待做 |
 | 7 | `NLog.context` / `NLog.request` 无调用点，但设置页有承诺 | 待做（用户已定：**接通**，不改文案） |
 | 8 | 备份明文 / 导入默认不限制 | 用户 2026-12-15 定：**备份做可选加密**（文件名一起加密）；**导入不限制**，下载可设限制 |
