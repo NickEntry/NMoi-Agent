@@ -876,6 +876,15 @@ internal fun ChatScreen(
         var waited = 0
         while (true) {
             val info = withContext(Dispatchers.IO) { NmoiFfi.turnBusy(sid).getOrNull() } ?: break
+            // 上下文 / 请求两条日志（D573 / 审查第 7 条）：core 攒一批，这里取走写进文件。
+            //
+            // 为什么在这一拍取：这是**唯一**一个"一轮正在跑、界面上有人在看"的循环。
+            // 换到别处（比如收尾时取一次）的话，跑到一半崩掉就什么都没留下——
+            // 而"跑到一半崩掉"正是最需要那两条日志的时候。
+            //
+            // 取走即清空，所以这一拍失败（`getOrNull()` 为 null）不影响下一拍：
+            // 那一批还在 native 那边，下次再取。
+            LogDrain.pull()
             val reply = live ?: break
             val snapshot = BusySnapshot(
                 running = info.optBoolean("running", false),

@@ -30,14 +30,18 @@ internal enum class LogKind(
         label = "上下文日志",
         what = "组装过程：注入了哪些块、各来源 token、压缩轮次与分界线位置",
         fileName = "context.log",
-        pendingProducer = "等 P4 压缩线接上",
+        // D573 接通了：core 的 `eventlog::context` 每一轮记一条
+        // "消息几条、工具几个、图片几张、stream、max_tokens"。
+        pendingProducer = null,
     ),
     Request(
         id = "request",
         label = "请求日志",
         what = "HTTP：URL、状态码、耗时、重试；header 脱敏，body 只在详细模式下写",
         fileName = "request.log",
-        pendingProducer = "等 P7 HTTP 层接上",
+        // D573 接通了：core 的 `eventlog::request` 记方法 + 主机路径 + 状态码 +
+        // 耗时 + 第几次重试。**不记 header、不记 body**——脱敏最省事的做法就是不记。
+        pendingProducer = null,
     ),
     Debug(
         id = "debug",

@@ -58,7 +58,13 @@ pub struct KelivoPlan {
     pub blockers: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+/// 一条从 Kelivo 备份里读出来的供应商。
+///
+/// `Debug` 是**手写**的（审查第 9 条）：`api_key` 是明文，自动 derive 出来之后
+/// 一句 `tracing::debug!(?provider)` 就把它写进日志。这里让它打成 `***`。
+/// `Serialize` 保留——整个计划要作为 JSON 送给 Kotlin 侧去填 `Vault`，
+/// 那是**唯一**该看到明文的地方，也是它存在的理由。
+#[derive(Clone, Default, Serialize)]
 pub struct PlanProvider {
     /// 它的 `id`（`OpenAI - Cerebras` 这种）。只用于在报告里点名，不写进我们的库。
     pub source_id: String,
@@ -71,6 +77,21 @@ pub struct PlanProvider {
     /// 它列出来的模型 id。模态与能力由我们自己的快照补，不从它抄。
     pub models: Vec<PlanModel>,
     pub enabled: bool,
+}
+
+impl std::fmt::Debug for PlanProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // 不写 key 本身，连长度都不写（长度也是一种信息）。
+        f.debug_struct("PlanProvider")
+            .field("source_id", &self.source_id)
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("base_url", &self.base_url)
+            .field("has_api_key", &!self.api_key.is_empty())
+            .field("models", &self.models)
+            .field("enabled", &self.enabled)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

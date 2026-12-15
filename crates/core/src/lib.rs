@@ -20,6 +20,7 @@ pub mod divider;
 pub mod edit;
 pub mod editmsg;
 pub mod engine;
+pub mod eventlog;
 pub mod events;
 pub mod facts;
 pub mod forge;

@@ -644,8 +644,27 @@ impl<T: Transport> ChatClient<T> {
         let attempts = self.retry.max_attempts.max(1);
         let mut last_error = None;
         for attempt in 1..=attempts {
-            match self.transport.execute(http.clone()) {
+            // 请求通道（D573 / 审查第 7 条）：设置页承诺了
+            // "HTTP：URL、状态码、耗时、重试；header 脱敏"。
+            //
+            // **只记主机 + 路径、状态码、耗时、第几次**。不记 header、不记 body：
+            // header 里有 `Authorization`，body 里有用户的原话。这一层不做脱敏，
+            // 是因为最省事的脱敏就是不记——按模式猜哪里是凭据，猜漏一次就落盘了。
+            let started = std::time::Instant::now();
+            let outcome = self.transport.execute(http.clone());
+            let elapsed = started.elapsed();
+            match outcome {
                 Ok(response) if response.is_success() => {
+                    crate::eventlog::request(
+                        "Http",
+                        &format!(
+                            "{} {} → {} · {}ms · 第 {attempt} 次",
+                            http.method.as_str(),
+                            redact_url_for_log(&url),
+                            response.status,
+                            elapsed.as_millis()
+                        ),
+                    );
                     return Ok(response);
                 }
                 Ok(response) => {
@@ -655,6 +674,17 @@ impl<T: Transport> ChatClient<T> {
                         ChatError::Http(body) => body.retry_after,
                         _ => None,
                     };
+                    crate::eventlog::request(
+                        "Http",
+                        &format!(
+                            "{} {} → {} · {}ms · 第 {attempt} 次{}",
+                            http.method.as_str(),
+                            redact_url_for_log(&url),
+                            response.status,
+                            elapsed.as_millis(),
+                            if retryable { "，将重试" } else { "，不重试" }
+                        ),
+                    );
                     last_error = Some(error);
                     if !retryable || attempt == attempts {
                         break;
@@ -663,6 +693,17 @@ impl<T: Transport> ChatClient<T> {
                 }
                 Err(error) => {
                     let retryable = error.is_retryable();
+                    crate::eventlog::request(
+                        "Http",
+                        &format!(
+                            "{} {} → 连不上（{}）· {}ms · 第 {attempt} 次{}",
+                            http.method.as_str(),
+                            redact_url_for_log(&url),
+                            error,
+                            elapsed.as_millis(),
+                            if retryable { "，将重试" } else { "，不重试" }
+                        ),
+                    );
                     last_error = Some(ChatError::Transport(error));
                     if !retryable || attempt == attempts {
                         break;
@@ -674,6 +715,25 @@ impl<T: Transport> ChatClient<T> {
 
         Err(last_error
             .unwrap_or_else(|| ChatError::Unsupported("重试策略没有允许任何一次尝试".into())))
+    }
+}
+
+/// 日志里能写出去的 URL：**丢掉查询串与用户信息**。
+///
+/// 查询串里可能有 `?key=` 这类东西，用户信息（`https://user:pass@host`）更直接。
+/// 这一层只留"发到哪台机器的哪个路径"——那是排查需要的那一半。
+fn redact_url_for_log(url: &str) -> String {
+    let without_query = url.split(['?', '#']).next().unwrap_or(url);
+    // 去掉 `scheme://user:pass@` 里的 user:pass。
+    match without_query.split_once("://") {
+        Some((scheme, rest)) => {
+            let host_and_path = match rest.split_once('@') {
+                Some((_, after)) => after,
+                None => rest,
+            };
+            format!("{scheme}://{host_and_path}")
+        }
+        None => without_query.to_string(),
     }
 }
 

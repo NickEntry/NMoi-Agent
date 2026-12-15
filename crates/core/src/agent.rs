@@ -335,7 +335,11 @@ pub fn run_turn<T: Transport>(
     // 这一轮清单里那些图的字节（D269）：`request` 每轮从 `base` 重建，所以每轮都要重挂，
     // 但**同一张图只读一遍盘**。键是附件 id。
     let mut context_images: Vec<(String, crate::message::ImagePart)> = Vec::new();
+    // 这是第几轮往返（工具往返算新一轮）。日志与报错都要它：只说"失败了"
+    // 而不说是第几轮，排查时得自己数。
+    let mut round = 0usize;
     loop {
+        round += 1;
         // 取消的检查点之一：发请求之前。已经飞在路上的往返不会被打断（D58）。
         if cancel.is_cancelled() {
             return Ok(stopped(report));
@@ -364,6 +368,39 @@ pub fn run_turn<T: Transport>(
         if let Some(tokens) = config.max_tokens {
             request.max_tokens = Some(tokens);
         }
+
+        // 上下文通道（D573 / 审查第 7 条）：把"这一轮请求里到底装了什么"记下来。
+        //
+        // 设置页对用户承诺的是"注入了哪些块、各来源 token、压缩轮次与分界线位置"。
+        // 记在这里是因为这是**请求已经组好、还没发出去**的那一刻——
+        // 早一点记，`tools` 与图片还没挂上；晚一点记，超窗撤回已经改过它了。
+        //
+        // 只记**数量与大小**，不记正文：正文里可能有用户的原话，日志会落盘。
+        crate::eventlog::context(
+            "Assemble",
+            &format!(
+                "第 {} 轮：消息 {} 条（system {}），工具 {} 个，图片 {} 张，stream={}，max_tokens={:?}",
+                round,
+                request.messages.len(),
+                request
+                    .messages
+                    .iter()
+                    .filter(|message| matches!(message.role, crate::message::Role::System))
+                    .count(),
+                request.tools.len(),
+                request
+                    .messages
+                    .iter()
+                    .map(|message| message
+                        .parts
+                        .iter()
+                        .filter(|part| matches!(part, crate::message::Part::Image(_)))
+                        .count())
+                    .sum::<usize>(),
+                request.stream,
+                request.max_tokens,
+            ),
+        );
 
         // 流式（0.15n）：边收边把增量交出去，最终拼成与 `complete()` 同形的结果。
         // 断流不算失败——残文留着，下面按 `truncated` 收尾（D194）。

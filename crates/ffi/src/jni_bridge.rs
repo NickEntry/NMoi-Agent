@@ -1679,6 +1679,18 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_turnBusyJson<'local>(
     to_jstring(&mut env, text)
 }
 
+/// `NativeBridge.logDrainJson()`：取走攒下来的上下文 / 请求日志（D573 / 审查第 7 条）。
+///
+/// 没有入参。回 `{"ok":true,"rows":[...]}`，**取走即清空**。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_logDrainJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+) -> jstring {
+    let text = guarded(|| take_json(crate::turn::nmoi_log_drain_json()));
+    to_jstring(&mut env, text)
+}
+
 /// `NativeBridge.toolCancelJson(config)`：关掉一条正在跑的工具调用（0.15ak / D246）。
 ///
 /// `config` = `{"session":"...","call_id":"..."}`。回 `{"cancelled":bool,"found":bool}`，

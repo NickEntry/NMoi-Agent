@@ -26,7 +26,7 @@
 //! 取消**只对正在跑的轮次生效**：没在跑就是空操作。不做"预存一个取消请求等着下一轮"——
 //! UI 上误触一次会静默吃掉后面某一轮，而用户看到的是"我发了消息它没反应"。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -149,6 +149,56 @@ fn partial_append(session: &str, text: &str, reasoning: &str) {
             *buffer = buffer[cut..].to_string();
         }
     }
+}
+
+
+// ---- 上下文 / 请求两条日志通道（D573 / 审查第 7 条）------------------------
+//
+// 为什么用缓冲 + 轮询，而不是 JNI 反向回调：与 partial 那套同一个理由。
+// 反向回调要从 Rust 侧 Attach 到 JVM、拿到类与方法 id，还要在"回调里再崩一次"
+// 时有说法；而轮询只多一次读表，出错面小得多。
+//
+// 缓冲是**进程级**的，不按会话分：日志本来就该落在同一个文件里，
+// 按会话分反而要在 Kotlin 侧再拼回去。
+
+/// 攒起来的一条日志：通道 + 标签 + 正文 + 时间。
+#[derive(Debug, Clone)]
+struct LogRow {
+    channel: &'static str,
+    tag: String,
+    message: String,
+    at_ms: i64,
+}
+
+/// 缓冲上限。日志是给人看的，攒太多没有意义；取走就清空。
+const LOG_BUFFER_MAX: usize = 512;
+
+fn log_rows() -> &'static Mutex<VecDeque<LogRow>> {
+    static ROWS: OnceLock<Mutex<VecDeque<LogRow>>> = OnceLock::new();
+    ROWS.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+fn log_rows_lock() -> MutexGuard<'static, VecDeque<LogRow>> {
+    log_rows()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// core 的日志钩子：把一条塞进缓冲。
+///
+/// 满了就丢**最旧**的那条：日志的价值在"最近发生了什么"，
+/// 而丢掉最新的会让"刚才那次为什么失败"直接看不见。
+fn push_log(channel: nmoi_core::eventlog::Channel, tag: &str, message: &str) {
+    let mut rows = log_rows_lock();
+    if rows.len() >= LOG_BUFFER_MAX {
+        rows.pop_front();
+    }
+    rows.push_back(LogRow {
+        channel: channel.as_str(),
+        tag: tag.to_string(),
+        message: message.to_string(),
+        at_ms: nmoi_core::engine::now_ms(),
+    });
 }
 
 /// 尾部快照：`(text_for_ui, text_len, reasoning_for_ui, reasoning_len)`。
@@ -1908,10 +1958,18 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
                     .with_overflow(other.overflow()),
             })
         };
-        let turn = match (sink, round_hook) {
-            (Some(sink), Some(round)) => nmoi_core::progress::scope_with_round(sink, round, call)?,
-            _ => call()?,
-        };
+        // 上下文 / 请求两条日志通道（D573 / 审查第 7 条）：**总是**装钩子。
+        //
+        // 与 progress 不同，这里不按 `stream` 开关分支——日志是给排查用的，
+        // 非流式那一轮同样需要知道"发了什么、回了什么状态码"。
+        // 用户关掉某个通道时，Kotlin 侧读到之后自己丢弃（`NLog` 已经那样做了），
+        // 这一层不做判断：在这里判的话，开关一改就要重新装钩子。
+        let log_sink: nmoi_core::eventlog::Sink =
+            std::rc::Rc::new(|channel, tag, message| push_log(channel, tag, message));
+        let turn = nmoi_core::eventlog::scope(log_sink, || match (sink, round_hook) {
+            (Some(sink), Some(round)) => nmoi_core::progress::scope_with_round(sink, round, call),
+            _ => call(),
+        })?;
 
         // L2 校准：这一轮的真实用量反推出来的因子，落库给下一轮用（D95）。
         // 写不进去也不该让已经跑完的这一轮失败——用户的话已经落库了。
@@ -1975,6 +2033,37 @@ pub extern "C" fn nmoi_turn_cancel_json(session: *const c_char) -> *mut c_char {
             }
             None => Ok(json!({ "cancelled": false, "running": false })),
         }
+    })
+}
+
+/// 取走攒下来的上下文 / 请求日志（D573 / 审查第 7 条）。
+///
+/// 出参：`{"ok":true,"rows":[{"channel":"context","tag":"Assemble","message":"…","at_ms":0}]}`。
+///
+/// **取走即清空**：这一层不留历史，Kotlin 侧读完写进 `NLog` 的文件，
+/// 文件那边自己有滚动上限。留着历史只会让下一次取走把同一条再写一遍。
+///
+/// 通道由 Kotlin 侧按 `channel` 分派到 `NLog.context` / `NLog.request`；
+/// 用户关掉某个通道时，那一侧自己丢弃——这一层不做判断（见 `nmoi_turn_run_json`
+/// 里装钩子那段注释）。
+#[no_mangle]
+pub extern "C" fn nmoi_log_drain_json() -> *mut c_char {
+    run_json(|| {
+        let rows: Vec<Value> = {
+            let mut buffer = log_rows_lock();
+            buffer
+                .drain(..)
+                .map(|row| {
+                    json!({
+                        "channel": row.channel,
+                        "tag": row.tag,
+                        "message": row.message,
+                        "at_ms": row.at_ms,
+                    })
+                })
+                .collect()
+        };
+        Ok(json!({ "rows": rows }))
     })
 }
 
@@ -2741,6 +2830,64 @@ pub extern "C" fn nmoi_vars_validate_json(list: *const c_char) -> *mut c_char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- D573：日志缓冲的取走语义（审查第 7 条）----------------------------
+
+    /// 取走即清空：同一批不会被写两遍。
+    #[test]
+    fn draining_the_log_buffer_empties_it() {
+        push_log(nmoi_core::eventlog::Channel::Context, "Assemble", "第一批");
+        let first = nmoi_log_drain_json();
+        let text = unsafe { std::ffi::CStr::from_ptr(first) }.to_string_lossy().to_string();
+        unsafe { drop(std::ffi::CString::from_raw(first)) };
+        assert!(text.contains("第一批"), "{text}");
+
+        // 再取一次：那一批已经没了。
+        let second = nmoi_log_drain_json();
+        let again = unsafe { std::ffi::CStr::from_ptr(second) }.to_string_lossy().to_string();
+        unsafe { drop(std::ffi::CString::from_raw(second)) };
+        assert!(!again.contains("第一批"), "取走之后不该还在：{again}");
+        assert!(again.contains("\"rows\":[]"), "{again}");
+    }
+
+    /// 满了丢最旧的：丢掉最新的会让"刚才那次为什么失败"直接看不见。
+    #[test]
+    fn the_buffer_drops_the_oldest_row_when_full() {
+        // 先清干净（别的测试可能留了东西）。
+        let _ = nmoi_log_drain_json();
+        for index in 0..(LOG_BUFFER_MAX + 3) {
+            push_log(
+                nmoi_core::eventlog::Channel::Request,
+                "Http",
+                &format!("第 {index} 条"),
+            );
+        }
+        let rows = log_rows_lock();
+        assert_eq!(rows.len(), LOG_BUFFER_MAX, "缓冲不该超过上限");
+        assert!(
+            rows.front().map(|row| row.message.contains("第 3 条")).unwrap_or(false),
+            "最旧的三条该被丢掉，实际第一条是：{:?}",
+            rows.front().map(|row| &row.message)
+        );
+        assert!(
+            rows.back().map(|row| row.message.contains(&format!("第 {} 条", LOG_BUFFER_MAX + 2))).unwrap_or(false),
+            "最新的那条必须还在"
+        );
+    }
+
+    /// 两条通道各自带着自己的名字出去——Kotlin 侧按它分派到不同的文件。
+    #[test]
+    fn both_channels_come_out_with_their_own_names() {
+        let _ = nmoi_log_drain_json();
+        push_log(nmoi_core::eventlog::Channel::Context, "Assemble", "组装");
+        push_log(nmoi_core::eventlog::Channel::Request, "Http", "请求");
+
+        let raw = nmoi_log_drain_json();
+        let text = unsafe { std::ffi::CStr::from_ptr(raw) }.to_string_lossy().to_string();
+        unsafe { drop(std::ffi::CString::from_raw(raw)) };
+        assert!(text.contains("\"channel\":\"context\""), "{text}");
+        assert!(text.contains("\"channel\":\"request\""), "{text}");
+    }
     use std::ffi::{c_char, CStr, CString};
     use std::ptr;
 

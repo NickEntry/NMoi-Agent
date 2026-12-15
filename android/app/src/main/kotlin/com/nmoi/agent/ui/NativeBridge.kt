@@ -404,6 +404,9 @@ internal object NativeBridge {
     /** 这个会话现在有没有一轮在跑（0.15c）。「正在生成…」靠它复核，不信页面里的缓存。 */
     external fun turnBusyJson(session: String): String
 
+    /** 取走上下文 / 请求日志（D573）。**取走即清空**。 */
+    external fun logDrainJson(): String
+
     /**
      * 关掉一条正在跑的工具调用（0.15ak）：`{"session","call_id"}` → `{"cancelled","found"}`。
      * `found:false` = 已经结束了，不是错误。

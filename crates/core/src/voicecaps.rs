@@ -16,7 +16,10 @@ use crate::policy::Capability;
 use crate::tools::{Lane, Tool, ToolContext, ToolOutcome};
 
 /// 一条语音服务在**这一轮**的样子，字段与界面上那一行一一对应。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// `Debug` 是**手写**的（审查第 9 条）：`api_key` 是明文，自动 derive 之后
+/// 一句 `tracing::debug!(?slot)` 就把它写进日志。手写版本打成 `has_key: true`。
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct VoiceSlot {
     pub name: String,
     pub provider: String,
@@ -32,6 +35,25 @@ pub struct VoiceSlot {
     pub base_url: String,
     /// 只往 `Speak` 那一步传，`to_json` 里没有它——模型不需要看密钥，看得见就会有别的用法。
     pub api_key: Option<String>,
+}
+
+impl std::fmt::Debug for VoiceSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // 不写 key 本身，连长度都不写。
+        f.debug_struct("VoiceSlot")
+            .field("name", &self.name)
+            .field("provider", &self.provider)
+            .field("model", &self.model)
+            .field("voice", &self.voice)
+            .field("language", &self.language)
+            .field("supports", &self.supports)
+            .field("known_voices", &self.known_voices)
+            .field("known_languages", &self.known_languages)
+            .field("has_key", &self.has_key)
+            .field("has_api_key", &self.api_key.is_some())
+            .field("base_url", &self.base_url)
+            .finish()
+    }
 }
 
 impl VoiceSlot {

@@ -164,8 +164,11 @@ pub unsafe extern "C" fn nmoi_string_free(text: *mut c_char) {
 
 /// 这一层到底给了什么——绑定层 init 时打一行日志，出问题时第一眼看这里。
 ///
-/// `features.turn` 是 `false`：真网络往返（`nmoi_turn_run`）还没接，见 PLAN §5 第 5 条。
-/// 把"没有的"也写出来，比让调用方去猜 `nmoi_turn_run` 为什么链接不到好。
+/// **这一份是绑定层唯一该读的能力入口**，所以它必须与实现一致：
+/// 写成 `https: false` 而实现里明明有 `HttpsTransport`，绑定层就会自己再套一层 TLS，
+/// 或者干脆不敢发 https 请求。审查第 6 条报的就是这种漂移。
+///
+/// 把"没有的"也写出来（`events`），比让调用方去猜为什么链接不到符号好。
 #[no_mangle]
 pub extern "C" fn nmoi_capabilities_json() -> *mut c_char {
     json::run_json(|| {
@@ -177,11 +180,13 @@ pub extern "C" fn nmoi_capabilities_json() -> *mut c_char {
             "version": nmoi_core::VERSION,
             "schema_version": nmoi_storage::migrate::SCHEMA_VERSION,
             "transport": {
-                // D38：不升 MSRV、TLS 交平台侧。这里说实话，让 Android/Windows 侧
-                // 自己去接系统 TLS，而不是以为核心能发 https。
-                "https": false,
+                // D161 之后 core 自带 TLS（rustls + webpki-roots），`HttpsTransport`
+                // 就在 `nmoi_core::transport` 里，FFI 的 `proxy.rs` 正在用它。
+                // D38 那条"TLS 交平台侧"的说法已经作废，这里跟着改。
+                "https": true,
+                "https_via": "rustls",
                 "plain_http": true,
-                "note": "https 由平台侧提供 TLS 后在调用方拼装；核心只跑明文 HTTP/1.1",
+                "note": "https 走 core 内置的 rustls；不需要调用方再套一层 TLS",
             },
             "features": {
                 "storage": true,
@@ -278,16 +283,41 @@ mod tests {
         assert!(text.starts_with(r#"{"ok":true,"#), "实际是 {text}");
     }
 
-    /// `capabilities` 是绑定层 init 时唯一该读的东西，所以"没有的"也要写出来：
-    /// 事件回调还没接、https 还不支持。这两条不能等到调用方链接不到符号才发现。
+    /// `capabilities` 是绑定层 init 时唯一该读的东西，所以"没有的"也要写出来。
+    ///
+    /// 这一条同时管住**漂移**（审查第 6 条）：`https` 以前写着 `false`，
+    /// 而 core 早就有 `HttpsTransport`、FFI 的 `proxy.rs` 正在用它。
+    /// 绑定层按旧契约自己再套一层 TLS，症状是"连不上但看不出为什么"。
     #[test]
     fn capabilities_lists_what_is_missing_too() {
         let value = take(nmoi_capabilities_json());
         assert_eq!(value["ok"], serde_json::json!(true));
         assert_eq!(value["features"]["turn"], serde_json::json!(true));
         assert_eq!(value["features"]["cancel"], serde_json::json!(true));
+        // 事件回调确实还没接，这一条保持 false。
         assert_eq!(value["features"]["events"], serde_json::json!(false));
-        assert_eq!(value["transport"]["https"], serde_json::json!(false));
+        // https 由 core 自己走 rustls。
+        assert_eq!(value["transport"]["https"], serde_json::json!(true));
+        assert_eq!(value["transport"]["https_via"], serde_json::json!("rustls"));
+        assert_eq!(value["transport"]["plain_http"], serde_json::json!(true));
+    }
+
+    /// 能力声明必须与实现一致：说 `https: true` 就得真有 `HttpsTransport`。
+    ///
+    /// 这一条不测"字段值对不对"，测的是"字段值有没有对应的东西"——
+    /// 只钉字符串的话，实现删了而字段没改，测试照样绿。
+    #[test]
+    fn capabilities_https_claim_matches_the_implementation() {
+        let value = take(nmoi_capabilities_json());
+        if value["transport"]["https"] == serde_json::json!(true) {
+            // 能构造出来就说明这一层真的有 TLS 传输。
+            let plain = nmoi_core::transport::PlainHttpTransport::default();
+            let _tls = nmoi_core::transport::HttpsTransport { plain };
+        }
+        // 反向：说 `plain_http: true` 就得有明文传输。
+        if value["transport"]["plain_http"] == serde_json::json!(true) {
+            let _plain = nmoi_core::transport::PlainHttpTransport::default();
+        }
     }
 
     #[test]

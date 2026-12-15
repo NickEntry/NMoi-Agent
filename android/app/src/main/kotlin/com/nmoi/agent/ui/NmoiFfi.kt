@@ -331,6 +331,14 @@ internal object NmoiFfi {
         call("turn_busy") { NativeBridge.turnBusyJson(session) }
 
     /**
+     * 取走 core 攒下的上下文 / 请求日志（D573 / 审查第 7 条）。
+     *
+     * 返回的是**已经清空过**的那一批：这一层不留历史，调用方负责写进 NLog。
+     */
+    suspend fun logDrain(): Result<JSONObject> =
+        call("log_drain") { NativeBridge.logDrainJson() }
+
+    /**
      * 这一轮的上下文图片清单（D248）。
      *
      * 只有 `View-Media` 能往里加；界面只能看和移出——界面能加的话，模型就不知道
