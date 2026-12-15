@@ -188,12 +188,45 @@ L-05 已收口（D564）：接进 `Block::Archive` 的 deep 档，只在「库�
 | R-07 | 网关前缀比较非常数时间、不要求后接 `/` | **已修**（D566） |
 | R-09 | `edit_file` 没走写保护 | **已修**（D566） |
 | R-10 | 7z 不拒 Windows 盘符前缀 | **已修**（D566） |
-| R-04 | 备份恢复写回跟随 `filesDir` 内已有符号链接 | **已修**（D567） |
+| R-04 | 备份恢复写回跟随 `filesDir` 内已有符号链接 | **部分修**（D567 只改了 `BackupImport` 的导入遍历与反查；导出侧、存储页、会话清理仍是旧遍历，见下） |
 | R-05 | 部分导入/下载路径无体积上限 | **已修**（D567，手动设置，默认不限制） |
 | R-06 | 传输层 URL 不校验控制字符（请求行/头注入） | **已修**（D568） |
 | R-08 | FFI 全局句柄锁在锁内执行长操作、不可重入 | **已修**（D568，锁分成两层） |
 
 **第二份审查的 10 条全部收口。**
+
+### 第三份审查（2026-12-15，静态，无 `.git`）
+
+报告在 `/chat/attachments/nmoi-agent-review.md`，10 条。**逐条核过行号，都对得上。**
+
+| # | 主题 | 状态 |
+|---|---|---|
+| 2 | 工作区读写 TOCTOU / FIFO 阻塞 / `force_full` 无上限 | **已修**（D570，fd 链） |
+| 1 | 符号链接：导出遍历、存储页删除、会话清理、`safeToWrite` 祖先绕过 | 待做（Kotlin，交 CI） |
+| 3 | 7z 解包按头部 `unpack_size` 预分配、无总解压上限 | 待做 |
+| 4 | Forge 网关只认 `Content-Length`（chunked / `Expect: 100-continue`） | 待做 |
+| 5 | Vault：GCM 无 AAD、文件名静默折叠、固定 `.tmp` 名 | 待做（改完只能真机验） |
+| 6 | FFI capabilities 仍写 `https: false`、`nmoi.h` 仍写一把全局锁 | 待做 |
+| 7 | `NLog.context` / `NLog.request` 无调用点，但设置页有承诺 | 待做（用户已定：**接通**，不改文案） |
+| 8 | 备份明文 / 导入默认不限制 | 用户 2026-12-15 定：**备份做可选加密**（文件名一起加密）；**导入不限制**，下载可设限制 |
+| 9 | `VoiceSlot` / `PlanProvider` 的明文 `api_key` 带 `Debug` | 待做 |
+| 10 | 平台层已备案的取舍（cleartext、FileProvider、`MANAGE_EXTERNAL_STORAGE`、shellguard 是启发式） | 按取舍保留 |
+
+**R-04 的更正**（这一条必须留）：`decisions.md` D567 写的是"备份恢复写回跟随 `filesDir` 内已有符号链接 → 已修"，
+实际只改了 `BackupImport.kt:637-641` 的导入遍历与反查。**同一主题的其余调用点一个都没动**：
+
+- `BackupContent.kt:268`（导出收集）、`BackupExport.kt:104`（打包清单）、
+  `BackupContentScreen.kt:327`（统计大小）仍是 `walkTopDown()`；
+- `BackupExport.kt:74-82` 的 `source.copyTo(target, overwrite = true)` 跟随链接读内容；
+- `ToolingRepository.kt:85`、`VoiceBankRepository.kt:116,159,168,195`、`CacheSweep.kt:50`、
+  `RoleRunner.kt:132`、`BackupImport.kt:378,507`、`KelivoImport.kt:775` 仍是 `deleteRecursively()`；
+- `BackupImport.kt:252` 的 `safeToWrite` 在"父目录不存在"时直接 `return true`，
+  祖先链里有链接时 `mkdirs` 会在根外建目录。
+
+`FileTree.kt` 里已经有正确的 `deleteTreeNoFollow`，目前只被 `EnvirRepository`、
+`WorkspaceRepository`、`StorageRepository.kt:198`、`StorageTreeScreen.kt:308` 用上。
+**教训**：修一条审查项时按"主题"枚举调用点，不是按报告点名的行改——
+D555 修 `write_file` 漏了 `edit_file`（R-09），D567 修 `BackupImport` 漏了导出侧，是同一类错。
 
 审查这一栏到此清空。剩下的 F-10 是已备案的取舍（全局 cleartext 为本地 HTTP 端点放行），
 按取舍保留；真要收紧就把它变成按端点配置的知情开关，那是产品决定，不是修 bug。

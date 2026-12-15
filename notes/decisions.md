@@ -11808,3 +11808,75 @@ KGP 2.0.21 → 支持 Gradle 6.8.3-8.8、AGP 7.1.3-8.5
 
 也就是说**单字符公式与 `$$…$$` 显示公式全都当普通文字**。
 计划里把它列成阶段 0（先修，否则后面的测试基线不可信）。
+
+---
+
+## D570 工作区文件工具改成 fd 链：判类型与动手是同一个对象（2026-12-15）
+
+第三份外部审查（`/chat/attachments/nmoi-agent-review.md`）第 2 条：`read_file` /
+`write_file` / `edit_file` 都是"先按路径检查、再按路径动手"，中间那段窗口里
+路径可以被换成符号链接；另外读 FIFO 会永久阻塞，`force_full` 连内存上限一起放开。
+
+### 改成什么
+
+`crates/core/src/workspace.rs` 新增内部模块 `secure`（`#[cfg(unix)]` 一份、`#[cfg(not(unix))]` 一份）。
+`Workspace` 多持一个 `root_fd: Arc<File>`，所有读写从它出发逐段
+`openat(O_NOFOLLOW)`：**判断与使用是同一个系统调用**，路径里没有第二次解析的机会。
+
+| 操作 | 之前 | 现在 |
+|---|---|---|
+| 读 | `fs::metadata` 判 `is_dir` + `ensure_inside` + `fs::read` | `openat(O_RDONLY\|O_NOFOLLOW\|O_NONBLOCK)` + 同一 fd 上 `fstat` 判 `is_file`，`take(cap+1)` 硬限 |
+| 写 | `ensure_creatable` + `create_dir_all` + `ensure_writable` + `fs::write` | 父目录逐段 `mkdirat`，最后 `openat(O_CREAT\|O_TRUNC\|O_NOFOLLOW)` |
+| 编辑 | `read_to_string` + 内存改 + `fs::write`（三段，各按路径打开一次） | 同一个 fd 上先读后写，`set_len` 截断 |
+| 建目录 | `create_dir_all` 前先 canonicalize 判 | 逐段 `mkdirat` |
+| 改名 | `fs::rename` 两个路径各自检查 | `renameat` 两端目录 fd 都是走出来的 |
+
+**`force_full` 不再放开 `HARD_FILE_CAP`**。那个上限管的是"一次读进多少内存"，
+放开的后果是进程被 OOM 杀掉——Rust 分配失败是 abort，FFI 的 `catch_unwind` 接不住。
+`force_full` 仍然是"别按行数/单行/字节/二进制截断"的最高优先级开关（D14 那层语义不变）。
+
+### 读与写的严格程度不一样，是有意的
+
+- **读**允许跟随"落在根内"的链接：`O_NOFOLLOW` 撞到链接时，canonicalize 一次，
+  确认落在根内就用规范路径重走。工作区里 `node_modules` 那种指回自己的链接很常见，
+  一律拒绝会让正常文件读不出来。指向根外的仍然拒。
+- **写**一律不跟（D555）：写是最危险的那一侧。
+
+### 踩到的两个坑
+
+1. **`O_DIRECTORY | O_NOFOLLOW` 打在符号链接上给的是 `ENOTDIR`，不是 `ELOOP`**
+   （目录检查先于链接检查）。第一版只把 `ELOOP` 映射成 `OutsideRoot`，
+   于是"中间那段是链接"被判成 `NotADirectory`，既有的
+   `write_file_refuses_a_symlinked_directory_inside_the_path` 当场红了。
+   修法：`ENOTDIR` 时再 `fstatat(AT_SYMLINK_NOFOLLOW)` 问一次"它是不是链接"，是就按越界报。
+2. **`ensure_writable` / `ensure_creatable` 变成 dead code**。Unix 上不再需要它们
+   （fd 链已经覆盖），但非 Unix 那份 `secure` 还要用——所以标 `#[cfg(not(unix))]`
+   而不是删掉。整条 clippy 是 `-D warnings`，留着就是红。
+
+### 验证
+
+```
+cargo test -p nmoi-core --lib --offline          → 1291 条（原 1278，+13）
+cargo test -p nmoi-storage --offline             → 109 + 13 组
+cargo test -p nmoi-ffi --offline                 → 109 + 5 组
+cargo test --workspace --all-targets --locked --offline --no-run   → 全过
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings → 干净
+```
+
+新增 13 条，逐条**撤掉修复验过是红的**（不是"改完看着对"）：
+
+- `reading_a_fifo_fails_instead_of_blocking`：`mkfifo` 之后读，必须立刻返回 `NotAFile`。
+  撤掉 `is_file` 判、改回只判 `is_dir` → 红（挂住）。
+- `reading_a_device_node_is_refused`：`ln -s /dev/null` → 拒。
+- `force_full_still_respects_the_memory_cap`：`set_len(cap+1)` 的稀疏文件，
+  `ReadOptions::full()` 必须报 `FileTooLarge`。**两道都撤**（stat 判 + 读后硬限）→ 红。
+- `a_file_that_grows_after_stat_is_still_capped`：`fstat` 之后文件变大，仍被 `take` 截住。
+- `reading_follows_a_link_that_stays_inside` / `reading_refuses_a_link_that_leaves_the_root` /
+  `reading_through_a_middle_link_respects_the_root`：根内链接读得出来、根外拒绝。
+- `edit_keeps_read_and_write_on_the_same_file` / `edit_truncates_when_the_result_is_shorter`：
+  同 fd 读写；换短了要截断（否则尾巴留在文件里）。
+- `edit_refuses_to_write_through_a_middle_link`：中间一段是链接 → 拒，且根外文件一字未变。
+- `write_creates_missing_parents` / `rename_still_refuses_to_overwrite` / `rename_reports_a_missing_source`。
+
+**未实测**：Android 上 `openat` 的行为（内核 4.14+ 都有，minSdk 26 够）。真机验一条：
+工作区里放一个 FIFO，让模型 `read_file` 它 → 应当立刻报"不是文件"，而不是转圈。

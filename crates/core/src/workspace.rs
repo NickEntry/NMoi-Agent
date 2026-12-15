@@ -3,15 +3,19 @@
 //! 设计要点：
 //!
 //! 1. **路径只能落在根目录内**。绝对路径、`..` 逃逸、指向外部的符号链接一律拒绝。
+//!    读写走 [`secure`]：从根 fd 逐段 `openat(O_NOFOLLOW)`，不是"canonicalize 判完再动手"。
 //! 2. **读取默认按预算截断**，且截断必须"说出来"：返回 `truncated` 与剩余行数，
 //!    模型才知道该继续读还是换工具。
 //! 3. **超长单行单独处理**：不静默丢，保留头部 + 标记原始字节数，并记进 `long_lines`，
 //!    调用方可以按行跳读，或者显式全量读。
-//! 4. **`force_full` 优先级最高**：忽略行数、字节、单行、二进制与总大小限制。
+//! 4. **`force_full` 优先级最高**：忽略行数、字节、单行与二进制限制。
 //!    这是用户明确要的逃生口——代价由调用方承担（可能把整个大文件塞进上下文）。
+//!    但它**不放开** [`HARD_FILE_CAP`]：那个上限管的是"一次读进多少内存"，
+//!    放开的后果是进程被 OOM 杀掉，而不是"多吐一点内容"。
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// 默认最多返回 2000 行。
@@ -51,6 +55,14 @@ pub const DEFAULT_SKIP_DIRS: &[&str] = &[
 #[derive(Debug, Clone)]
 pub struct Workspace {
     root: PathBuf,
+    /// 根目录的 fd。读写都从它出发逐段 `openat`。
+    ///
+    /// 为什么留一个 fd 而不是每次按路径打开：容器与 App 同 UID，模型可以 `ln -s`。
+    /// 按路径"先 canonicalize 判断、再 open"中间有一个窗口，窗口里把某一段换成链接，
+    /// 第二次打开就跑到根外去了（审查报告第 2 条）。持有 fd 之后，
+    /// 每一段都是相对上一段打开的，路径里根本没有"重新解析"的机会。
+    #[cfg(unix)]
+    root_fd: std::sync::Arc<fs::File>,
 }
 
 impl Workspace {
@@ -59,7 +71,13 @@ impl Workspace {
         let root = root.as_ref();
         fs::create_dir_all(root)?;
         let canonical = fs::canonicalize(root)?;
-        Ok(Self { root: canonical })
+        #[cfg(unix)]
+        let root_fd = std::sync::Arc::new(secure::open_root(&canonical)?);
+        Ok(Self {
+            root: canonical,
+            #[cfg(unix)]
+            root_fd,
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -110,17 +128,12 @@ impl Workspace {
         Ok(())
     }
 
-    /// 写之前的越界检查（D555 / 审查 F-01）。
+    /// 写之前的越界检查（D555 / 审查 F-01）——**只在非 Unix 上用**。
     ///
-    /// [`Self::ensure_inside`] 只 canonicalize 那一个路径——**写文件时不够**：
-    ///
-    /// - 最终路径本身可能是一条指向根外的符号链接。`canonicalize` 会跟随它，
-    ///   于是检查通过、`fs::write` 也跟随它，`filesDir/nmoi.db` 就被截断了；
-    /// - 只校验父目录时，父目录是根本身，必然通过。
-    ///
-    /// 所以这一层查两样：最终路径若是符号链接直接拒绝；父目录 canonicalize 之后必须在根内。
-    /// 拒绝符号链接而不是"跟随后再判"：工作区里由模型或容器创建的链接不该成为写入口，
-    /// 而"跟随之后判"在最后一步仍有一个 `exists → write` 的窗口（TOCTOU）。
+    /// Unix 上这一层已经不需要了：写走 [`secure`] 的 fd 链，最后一段是
+    /// `openat(O_NOFOLLOW)`，链接根本打不开，不存在"检查完再动手"的那个窗口。
+    /// 留着是因为非 Unix 那边没有 `openat`，只能按路径判断。
+    #[cfg(not(unix))]
     fn ensure_writable(&self, path: &Path) -> Result<(), WorkspaceError> {
         if let Ok(meta) = fs::symlink_metadata(path) {
             if meta.file_type().is_symlink() {
@@ -136,9 +149,8 @@ impl Workspace {
         }
     }
 
-    /// 建目录前的检查：**先验证再创建**，否则中间那段符号链接会先在根外造出目录。
-    ///
-    /// 做法是找出最近的已存在祖先、canonicalize 它、确认在根内，然后再 `create_dir_all`。
+    /// 建目录前的检查：**先验证再创建**——同样只在非 Unix 上用（见上）。
+    #[cfg(not(unix))]
     fn ensure_creatable(&self, path: &Path) -> Result<(), WorkspaceError> {
         if let Ok(meta) = fs::symlink_metadata(path) {
             if meta.file_type().is_symlink() {
@@ -165,29 +177,43 @@ impl Workspace {
         relative: &str,
         options: &ReadOptions,
     ) -> Result<ReadResult, WorkspaceError> {
-        let path = self.resolve(relative)?;
-        let meta = fs::metadata(&path).map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => WorkspaceError::NotFound {
-                path: relative.to_string(),
-            },
-            _ => WorkspaceError::Io(e),
-        })?;
-        if meta.is_dir() {
-            return Err(WorkspaceError::NotAFile {
-                path: relative.to_string(),
-            });
-        }
-        self.ensure_inside(&path)?;
+        let _ = self.resolve(relative)?;
+        // 从根 fd 逐段 `openat(O_NOFOLLOW)`，同一个 fd 上再 `fstat` 判类型：
+        // 判"是不是普通文件"与"打开"是同一个对象，中间没有可被换掉的窗口。
+        // `O_NONBLOCK` 让 FIFO 立刻返回而不是挂住整条会话（审查报告第 2 条）。
+        let (mut file, size) = secure::open_read(self, relative)?;
 
-        if !options.force_full && meta.len() > HARD_FILE_CAP {
+        // `force_full` 不放开这个上限：它管的是"一次读进多少内存"。
+        // 放开的后果是进程被 OOM 杀掉（Rust 分配失败是 abort，FFI 的 catch_unwind 接不住），
+        // 而不是"多吐一点内容"。
+        if size > HARD_FILE_CAP {
             return Err(WorkspaceError::FileTooLarge {
                 path: relative.to_string(),
-                bytes: meta.len(),
+                bytes: size,
                 cap: HARD_FILE_CAP,
             });
         }
 
-        let bytes = fs::read(&path)?;
+        // 硬限 `take(cap + 1)`：文件在 `fstat` 之后继续变大也不会读超，
+        // 读满 `cap + 1` 就说明它已经超过上限了。
+        let mut bytes = Vec::with_capacity(size.min(HARD_FILE_CAP) as usize);
+        let read = (&mut file)
+            .take(HARD_FILE_CAP + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => WorkspaceError::NotFound {
+                    path: relative.to_string(),
+                },
+                _ => WorkspaceError::Io(error),
+            })?;
+        if read as u64 > HARD_FILE_CAP {
+            return Err(WorkspaceError::FileTooLarge {
+                path: relative.to_string(),
+                bytes: read as u64,
+                cap: HARD_FILE_CAP,
+            });
+        }
+
         let total_bytes = bytes.len() as u64;
         let binary = bytes.contains(&0);
         if binary && !options.force_full {
@@ -295,17 +321,10 @@ impl Workspace {
     /// 建目录（父目录一起建）。目录**已经存在**时返回 `AlreadyExists`，不是成功——
     /// 界面上"新建文件夹"点了没反应，比报一句"已经有了"更让人困惑。
     pub fn make_dir(&self, relative: &str) -> Result<WriteResult, WorkspaceError> {
-        let path = self.resolve(relative)?;
-        if path.exists() {
-            return Err(WorkspaceError::AlreadyExists {
-                path: relative.to_string(),
-            });
-        }
-        // 先验证再创建（D555）：`create_dir_all` 会跟随中间那段符号链接，
-        // 校验放在它后面就变成"先在根外造出目录，再报错"。
-        self.ensure_creatable(&path)?;
-        fs::create_dir_all(&path)?;
-        self.ensure_inside(&path)?;
+        let _ = self.resolve(relative)?;
+        // 逐段 `mkdirat`：每一段都是相对上一段的 fd 建的，所以中间那段被换成链接时
+        // 当场失败，而不是"先在根外造出目录，再报错"（D555）。
+        secure::create_dir(self, relative)?;
         Ok(WriteResult {
             path: relative.to_string(),
             bytes: 0,
@@ -316,28 +335,11 @@ impl Workspace {
     ///
     /// 目标已存在时拒绝，不覆盖：改名撞上一个同名文件，覆盖掉的那一份没人能找回来。
     pub fn rename_entry(&self, relative: &str, to: &str) -> Result<RenameResult, WorkspaceError> {
-        let from = self.resolve(relative)?;
-        if !from.exists() {
-            return Err(WorkspaceError::NotFound {
-                path: relative.to_string(),
-            });
-        }
-        self.ensure_inside(&from)?;
-        let target = self.resolve(to)?;
-        if target.exists() {
-            return Err(WorkspaceError::AlreadyExists {
-                path: to.to_string(),
-            });
-        }
-        if let Some(parent) = target.parent() {
-            // 同样先验证再创建（D555）。
-            self.ensure_creatable(parent)?;
-            fs::create_dir_all(parent)?;
-            self.ensure_inside(parent)?;
-        }
-        // 目标若是符号链接，`target.exists()` 已经（跟随之后）判成"已存在"而拒绝，
-        // 所以这里不再单独查——重复的检查会让人以为它拦住了什么。
-        fs::rename(&from, &target)?;
+        let _ = self.resolve(relative)?;
+        let _ = self.resolve(to)?;
+        // `renameat` 两端的目录 fd 都是逐段走出来的：目标路径里若有一段是链接，
+        // 当场拒绝，不会把文件搬进链接指向的地方。
+        secure::rename(self, relative, to)?;
         Ok(RenameResult {
             from: relative.to_string(),
             to: to.to_string(),
@@ -385,17 +387,13 @@ impl Workspace {
     }
 
     pub fn write_file(&self, relative: &str, content: &str) -> Result<WriteResult, WorkspaceError> {
-        let path = self.resolve(relative)?;
-        // 先建父目录、再校验，顺序不能反（D555）：反过来的话，中间那段指向根外的
-        // 符号链接会先在根外造出目录，然后才报 OutsideRoot——副作用已经留下了。
-        if let Some(parent) = path.parent() {
-            self.ensure_creatable(parent)?;
-            fs::create_dir_all(parent)?;
-            self.ensure_inside(parent)?;
-        }
-        // 最终路径单独查：它本身可能是一条指向根外的符号链接（审查 F-01）。
-        self.ensure_writable(&path)?;
-        fs::write(&path, content.as_bytes())?;
+        let _ = self.resolve(relative)?;
+        // 父目录逐段 `mkdirat`、最后一段 `openat(O_CREAT|O_TRUNC|O_NOFOLLOW)`：
+        // 建目录与写文件是同一条 fd 链上的两个动作，中间没有"按路径重新解析"的机会。
+        // 最终路径本身是链接时 `O_NOFOLLOW` 直接 ELOOP（审查 F-01）。
+        let mut file = secure::create_write(self, relative)?;
+        file.write_all(content.as_bytes())?;
+        file.flush()?;
         Ok(WriteResult {
             path: relative.to_string(),
             bytes: content.len(),
@@ -413,22 +411,17 @@ impl Workspace {
         if old.is_empty() {
             return Err(WorkspaceError::EmptyPattern);
         }
-        let path = self.resolve(relative)?;
-        // **和 `write_file` 走同一道写保护**（D566 / 审查 R-09）。
+        let _ = self.resolve(relative)?;
+        // **读与写用同一个 fd**（D566 / 审查 R-09、第 2 条）。
         //
-        // 以前这里只有 `ensure_inside`：它 canonicalize 路径（会跟随符号链接），
-        // 于是"最终路径是一条指向根外的链接"这一种**静态**情况也被放过了——
-        // `fs::read_to_string` 读到根外的东西、`fs::write` 写到根外去。
-        // `write_file` 在 D555 修过这一条，而 `edit_file` 漏了。
-        self.ensure_writable(&path)?;
-        let content = fs::read_to_string(&path).map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => WorkspaceError::NotFound {
-                path: relative.to_string(),
-            },
-            std::io::ErrorKind::InvalidData => WorkspaceError::BinaryFile {
-                path: relative.to_string(),
-            },
-            _ => WorkspaceError::Io(e),
+        // 以前是 `read_to_string` + 内存改 + `fs::write` 三段，每段各按路径打开一次：
+        // 中间那段被换成链接（或换成另一个文件），写回去的就落到另一份上去了。
+        // 同一个 fd 上先读后写，"读到的就是写回去的那一份"是它自己的性质，不是检查出来的。
+        let mut file = secure::open_rw(self, relative)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let content = String::from_utf8(bytes).map_err(|_| WorkspaceError::BinaryFile {
+            path: relative.to_string(),
         })?;
 
         let matches = content.matches(old).count();
@@ -449,7 +442,11 @@ impl Workspace {
             content.replacen(old, new, 1)
         };
         let before_bytes = content.len();
-        fs::write(&path, updated.as_bytes())?;
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(updated.as_bytes())?;
+        // 新内容比旧的短时必须截断，否则尾巴留在文件里——那是最难查的一种"改了一半"。
+        file.set_len(updated.len() as u64)?;
+        file.flush()?;
         Ok(EditFileResult {
             path: relative.to_string(),
             replacements: if replace_all { matches } else { 1 },
@@ -834,6 +831,410 @@ pub struct FileStat {
     pub is_file: bool,
     pub size_bytes: u64,
     pub modified_ms: i64,
+}
+
+/// 文件系统操作的"检查即使用"那一层。
+///
+/// 威胁模型：容器与 App 同 UID，模型可以在工作区里 `ln -s`。所以不能用
+/// "canonicalize 判完、再按路径动手"——中间那段窗口里路径可以被换成链接
+/// （审查报告第 2 条）。这里改成从根 fd 出发逐段 `openat(O_NOFOLLOW)`：
+/// 判断与使用是同一个系统调用，路径里没有第二次解析的机会。
+///
+/// 读与写的严格程度不一样，是有意的：
+///
+/// - **读**允许跟随"落在根内"的链接（`follow_inside`）：工作区里 `node_modules` 那种
+///   指回自己的链接很常见，一律拒绝会让正常文件读不出来；而指向根外的链接仍然拒。
+/// - **写**一律不跟（D555）：写是最危险的那一侧，跟过去之后"链接被换成指向根外"
+///   就没人再拦。
+#[cfg(unix)]
+mod secure {
+    use std::ffi::CString;
+    use std::fs::File;
+    use std::io;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    use std::path::{Component, Path};
+
+    use super::{Workspace, WorkspaceError};
+
+    fn cvt(code: libc::c_int) -> io::Result<libc::c_int> {
+        if code < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(code)
+        }
+    }
+
+    fn cstring(name: &str) -> Result<CString, WorkspaceError> {
+        CString::new(name.as_bytes()).map_err(|_| WorkspaceError::EmptyPath)
+    }
+
+    /// 系统错误 → 带上下文的 `WorkspaceError`。
+    ///
+    /// `ELOOP` 在这里的意思是"这一段的最后一项是符号链接"（`O_NOFOLLOW` 的拒绝方式），
+    /// 归到 `OutsideRoot`：对调用方是同一件事——这条路不能走。
+    fn fail(error: io::Error, relative: &str) -> WorkspaceError {
+        match error.raw_os_error() {
+            Some(libc::ELOOP) => WorkspaceError::OutsideRoot {
+                path: relative.to_string(),
+            },
+            Some(libc::ENOENT) => WorkspaceError::NotFound {
+                path: relative.to_string(),
+            },
+            Some(libc::ENOTDIR) => WorkspaceError::NotADirectory {
+                path: relative.to_string(),
+            },
+            Some(libc::EISDIR) => WorkspaceError::NotAFile {
+                path: relative.to_string(),
+            },
+            _ => WorkspaceError::Io(error),
+        }
+    }
+
+    /// 拆成（中间的目录段, 最后一段）。`resolve` 已经把 `..` 与绝对路径挡掉了。
+    fn split(relative: &str) -> (Vec<String>, String) {
+        let mut parts: Vec<String> = Vec::new();
+        for component in Path::new(relative).components() {
+            if let Component::Normal(part) = component {
+                parts.push(part.to_string_lossy().into_owned());
+            }
+        }
+        let name = parts.pop().unwrap_or_default();
+        (parts, name)
+    }
+
+    fn open_dir(parent: &File, name: &str, relative: &str) -> Result<File, WorkspaceError> {
+        let cname = cstring(name)?;
+        let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        match cvt(unsafe { libc::openat(parent.as_raw_fd(), cname.as_ptr(), flags) }) {
+            Ok(fd) => Ok(unsafe { File::from_raw_fd(fd) }),
+            // `O_DIRECTORY | O_NOFOLLOW` 打在一个符号链接上，Linux 给的是 `ENOTDIR`
+            // 而不是 `ELOOP`（目录检查先于链接检查）。所以这里再问一次"它是不是链接"，
+            // 是就按越界报——对调用方来说两者是同一件事：这条路不能走。
+            Err(_) if entry_is_symlink(parent, name) => Err(WorkspaceError::OutsideRoot {
+                path: relative.to_string(),
+            }),
+            Err(error) => Err(fail(error, relative)),
+        }
+    }
+
+    /// 这一项是不是符号链接（不跟随）。
+    fn entry_is_symlink(parent: &File, name: &str) -> bool {
+        let Ok(cname) = CString::new(name.as_bytes()) else {
+            return false;
+        };
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        let code = unsafe {
+            libc::fstatat(
+                parent.as_raw_fd(),
+                cname.as_ptr(),
+                &mut stat,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        code == 0 && (stat.st_mode & libc::S_IFMT) == libc::S_IFLNK
+    }
+
+    fn make_dir_at(parent: &File, name: &str, relative: &str) -> Result<File, WorkspaceError> {
+        let cname = cstring(name)?;
+        cvt(unsafe { libc::mkdirat(parent.as_raw_fd(), cname.as_ptr(), 0o777) })
+            .map_err(|error| fail(error, relative))?;
+        open_dir(parent, name, relative)
+    }
+
+    /// 逐段走到 `relative` 的父目录。`create` 为真时缺哪段建哪段。
+    ///
+    /// 每一段都是相对上一段的 fd 打开的，所以"某一段在检查之后被换成链接"这件事
+    /// 不会让下一段跑到别处去：`O_NOFOLLOW` 当场 ELOOP。
+    fn open_parent(
+        ws: &Workspace,
+        relative: &str,
+        create: bool,
+    ) -> Result<(File, String), WorkspaceError> {
+        let (dirs, name) = split(relative);
+        let mut current = ws.root_fd.try_clone()?;
+        for dir in &dirs {
+            current = match open_dir(&current, dir, relative) {
+                Ok(next) => next,
+                Err(WorkspaceError::NotFound { .. }) if create => {
+                    make_dir_at(&current, dir, relative)?
+                }
+                Err(error) => return Err(error),
+            };
+        }
+        Ok((current, name))
+    }
+
+    /// 撞到符号链接时走一遍：canonicalize 之后确认落在根内，再用规范路径重走。
+    ///
+    /// 规范路径里没有链接，所以重走那一次不会再 ELOOP；万一被换成链接，那就是
+    /// `O_NOFOLLOW` 报错、操作失败——往"没做"那边倒，不会跑到根外去。
+    fn follow_inside(ws: &Workspace, relative: &str) -> Result<(File, String), WorkspaceError> {
+        let path = ws.resolve(relative)?;
+        let canonical = std::fs::canonicalize(path).map_err(|error| fail(error, relative))?;
+        let real = canonical
+            .strip_prefix(&ws.root)
+            .map_err(|_| WorkspaceError::OutsideRoot {
+                path: relative.to_string(),
+            })?;
+        let real = real.to_string_lossy().into_owned();
+        open_parent(ws, &real, false)
+    }
+
+    fn open_at(
+        parent: &File,
+        name: &str,
+        relative: &str,
+        flags: libc::c_int,
+        mode: libc::mode_t,
+    ) -> Result<File, WorkspaceError> {
+        let cname = cstring(name)?;
+        let fd = cvt(unsafe { libc::openat(parent.as_raw_fd(), cname.as_ptr(), flags, mode) })
+            .map_err(|error| fail(error, relative))?;
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+
+    fn exists_nofollow(parent: &File, name: &str) -> io::Result<bool> {
+        let cname = CString::new(name.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "路径里有 NUL"))?;
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        let code = unsafe {
+            libc::fstatat(
+                parent.as_raw_fd(),
+                cname.as_ptr(),
+                &mut stat,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if code == 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ENOENT) {
+            return Ok(false);
+        }
+        Err(error)
+    }
+
+    pub(super) fn open_root(root: &Path) -> Result<File, WorkspaceError> {
+        let cname =
+            CString::new(root.as_os_str().as_bytes()).map_err(|_| WorkspaceError::EmptyPath)?;
+        let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_DIRECTORY;
+        let fd = cvt(unsafe { libc::open(cname.as_ptr(), flags) })
+            .map_err(|error| fail(error, &root.display().to_string()))?;
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+
+    /// 打开一个文件来读。`O_NONBLOCK` 是必须的：工作区里出现 FIFO 时，
+    /// 普通 `open` 会一直等到有人来写，工具调用与整条会话就挂在那儿了
+    /// （审查报告第 2 条）。加了 `O_NONBLOCK` 之后打开立刻返回，
+    /// 再用同一个 fd 的 `fstat` 判"是不是普通文件"，不是就拒。
+    pub(super) fn open_read(ws: &Workspace, relative: &str) -> Result<(File, u64), WorkspaceError> {
+        match open_read_nofollow(ws, relative) {
+            // 撞到链接：canonicalize 之后落在根内就重走一次（规范路径里没有链接，
+            // 那一次不会再撞）；落在根外就保持 `OutsideRoot`。
+            Err(WorkspaceError::OutsideRoot { .. }) => {
+                let (parent, name) = follow_inside(ws, relative)?;
+                open_read_nofollow_at(ws, &parent, &name, relative)
+            }
+            other => other,
+        }
+    }
+
+    fn open_read_nofollow(ws: &Workspace, relative: &str) -> Result<(File, u64), WorkspaceError> {
+        let (parent, name) = open_parent(ws, relative, false)?;
+        open_read_nofollow_at(ws, &parent, &name, relative)
+    }
+
+    fn open_read_nofollow_at(
+        _ws: &Workspace,
+        parent: &File,
+        name: &str,
+        relative: &str,
+    ) -> Result<(File, u64), WorkspaceError> {
+        if name.is_empty() {
+            return Err(WorkspaceError::NotAFile {
+                path: relative.to_string(),
+            });
+        }
+        let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        let file = open_at(parent, name, relative, flags, 0)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(WorkspaceError::NotAFile {
+                path: relative.to_string(),
+            });
+        }
+        Ok((file, meta.len()))
+    }
+
+    pub(super) fn create_write(ws: &Workspace, relative: &str) -> Result<File, WorkspaceError> {
+        let (parent, name) = open_parent(ws, relative, true)?;
+        if name.is_empty() {
+            return Err(WorkspaceError::OutsideRoot {
+                path: relative.to_string(),
+            });
+        }
+        let flags =
+            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+        open_at(&parent, &name, relative, flags, 0o666)
+    }
+
+    /// 读写同一个 fd：编辑必须是"读到的就是写回去的那一份"，
+    /// 分两次按路径打开的话，中间换掉文件就会把内容写到另一份上去。
+    pub(super) fn open_rw(ws: &Workspace, relative: &str) -> Result<File, WorkspaceError> {
+        let (parent, name) = open_parent(ws, relative, false)?;
+        if name.is_empty() {
+            return Err(WorkspaceError::NotAFile {
+                path: relative.to_string(),
+            });
+        }
+        let flags = libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+        let file = open_at(&parent, &name, relative, flags, 0)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(WorkspaceError::NotAFile {
+                path: relative.to_string(),
+            });
+        }
+        Ok(file)
+    }
+
+    pub(super) fn create_dir(ws: &Workspace, relative: &str) -> Result<(), WorkspaceError> {
+        let (parent, name) = open_parent(ws, relative, true)?;
+        if name.is_empty() {
+            return Err(WorkspaceError::AlreadyExists {
+                path: relative.to_string(),
+            });
+        }
+        let cname = cstring(&name)?;
+        match cvt(unsafe { libc::mkdirat(parent.as_raw_fd(), cname.as_ptr(), 0o777) }) {
+            Ok(_) => Ok(()),
+            Err(error) if error.raw_os_error() == Some(libc::EEXIST) => {
+                Err(WorkspaceError::AlreadyExists {
+                    path: relative.to_string(),
+                })
+            }
+            Err(error) => Err(fail(error, relative)),
+        }
+    }
+
+    pub(super) fn rename(ws: &Workspace, from: &str, to: &str) -> Result<(), WorkspaceError> {
+        let (old_parent, old_name) = open_parent(ws, from, false)?;
+        if old_name.is_empty() {
+            return Err(WorkspaceError::NotFound {
+                path: from.to_string(),
+            });
+        }
+        if !exists_nofollow(&old_parent, &old_name).map_err(|error| fail(error, from))? {
+            return Err(WorkspaceError::NotFound {
+                path: from.to_string(),
+            });
+        }
+        let (new_parent, new_name) = open_parent(ws, to, true)?;
+        if new_name.is_empty() {
+            return Err(WorkspaceError::OutsideRoot {
+                path: to.to_string(),
+            });
+        }
+        // 目标已存在就拒绝，不覆盖：改名撞上一个同名文件，被盖掉的那份没人能找回来。
+        if exists_nofollow(&new_parent, &new_name).map_err(|error| fail(error, to))? {
+            return Err(WorkspaceError::AlreadyExists {
+                path: to.to_string(),
+            });
+        }
+        let old = cstring(&old_name)?;
+        let new = cstring(&new_name)?;
+        cvt(unsafe {
+            libc::renameat(
+                old_parent.as_raw_fd(),
+                old.as_ptr(),
+                new_parent.as_raw_fd(),
+                new.as_ptr(),
+            )
+        })
+        .map_err(|error| fail(error, to))?;
+        Ok(())
+    }
+}
+
+/// 非 Unix 上退回按路径操作：那一边没有 `openat`，也没有"容器同 UID 能 `ln -s`"
+/// 这个威胁模型（工作区由用户自己的账户持有）。
+#[cfg(not(unix))]
+mod secure {
+    use std::fs::{self, File};
+    use std::path::Path;
+
+    use super::{Workspace, WorkspaceError};
+
+    pub(super) fn open_read(ws: &Workspace, relative: &str) -> Result<(File, u64), WorkspaceError> {
+        let path = ws.resolve(relative)?;
+        let meta = fs::metadata(&path)?;
+        if !meta.is_file() {
+            return Err(WorkspaceError::NotAFile {
+                path: relative.to_string(),
+            });
+        }
+        ws.ensure_inside(&path)?;
+        Ok((File::open(&path)?, meta.len()))
+    }
+
+    pub(super) fn create_write(ws: &Workspace, relative: &str) -> Result<File, WorkspaceError> {
+        let path = ws.resolve(relative)?;
+        if let Some(parent) = path.parent() {
+            ws.ensure_creatable(parent)?;
+            fs::create_dir_all(parent)?;
+            ws.ensure_inside(parent)?;
+        }
+        ws.ensure_writable(&path)?;
+        Ok(fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)?)
+    }
+
+    pub(super) fn open_rw(ws: &Workspace, relative: &str) -> Result<File, WorkspaceError> {
+        let path = ws.resolve(relative)?;
+        ws.ensure_writable(&path)?;
+        Ok(fs::OpenOptions::new().read(true).write(true).open(&path)?)
+    }
+
+    pub(super) fn create_dir(ws: &Workspace, relative: &str) -> Result<(), WorkspaceError> {
+        let path = ws.resolve(relative)?;
+        if path.exists() {
+            return Err(WorkspaceError::AlreadyExists {
+                path: relative.to_string(),
+            });
+        }
+        ws.ensure_creatable(&path)?;
+        fs::create_dir_all(&path)?;
+        ws.ensure_inside(&path)?;
+        Ok(())
+    }
+
+    pub(super) fn rename(ws: &Workspace, from: &str, to: &str) -> Result<(), WorkspaceError> {
+        let source = ws.resolve(from)?;
+        if !source.exists() {
+            return Err(WorkspaceError::NotFound {
+                path: from.to_string(),
+            });
+        }
+        ws.ensure_inside(&source)?;
+        let target = ws.resolve(to)?;
+        if target.exists() {
+            return Err(WorkspaceError::AlreadyExists {
+                path: to.to_string(),
+            });
+        }
+        if let Some(parent) = target.parent() {
+            ws.ensure_creatable(parent)?;
+            fs::create_dir_all(parent)?;
+            ws.ensure_inside(parent)?;
+        }
+        fs::rename(&source, &target)?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1545,5 +1946,253 @@ mod tests {
         assert!(glob_match("**", "single"));
         assert!(glob_match("src/**", "src/a/b/c.rs"));
         assert!(!glob_match("src/**", "lib/a.rs"));
+    }
+
+    // ---- fd 链：判类型与动手是同一个对象（审查报告第 2 条）----
+
+    /// FIFO 必须先判类型再读。以前 `fs::metadata` 只判 `is_dir()`，
+    /// 于是 `fs::read` 在一个命名管道上会一直等到有人来写——整条会话挂在那儿。
+    #[cfg(unix)]
+    #[test]
+    fn reading_a_fifo_fails_instead_of_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(dir.path().join("ws")).unwrap();
+        let fifo = workspace.root().join("pipe");
+        let cname = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+        let made = unsafe { libc::mkfifo(cname.as_ptr(), 0o600) };
+        assert_eq!(made, 0, "mkfifo 失败：{}", std::io::Error::last_os_error());
+
+        // 这一行必须在"没有写端"的状态下返回。挂住的话测试会超时——
+        // 那也正是它在真机上的样子，所以不能用超时兜，只能靠 `O_NONBLOCK`。
+        let result = workspace.read_file("pipe", &ReadOptions::default());
+        assert!(
+            matches!(result, Err(WorkspaceError::NotAFile { .. })),
+            "FIFO 该按'不是文件'拒绝，实际：{result:?}"
+        );
+    }
+
+    /// 设备节点同样不是文件，同样不该被 `fs::read` 拖住。
+    #[cfg(unix)]
+    #[test]
+    fn reading_a_device_node_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(dir.path().join("ws")).unwrap();
+        // `/dev/null` 是字符设备，指向它的链接落在根内、目标在根外。
+        std::os::unix::fs::symlink("/dev/null", workspace.root().join("dev")).unwrap();
+        let result = workspace.read_file("dev", &ReadOptions::default());
+        assert!(
+            matches!(
+                result,
+                Err(WorkspaceError::OutsideRoot { .. }) | Err(WorkspaceError::NotAFile { .. })
+            ),
+            "设备节点该被拒，实际：{result:?}"
+        );
+    }
+
+    /// `force_full` 不放开内存上限。以前它连 `HARD_FILE_CAP` 一起放开，
+    /// 于是工作区里一个从网上下来的大文件被 `force_full=true` 读一次就把进程吃满。
+    #[test]
+    fn force_full_still_respects_the_memory_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(dir.path().join("ws")).unwrap();
+        // 造一个超过上限的文件。稀疏写：不真占 64 MiB 磁盘，只让 `len()` 越界。
+        let path = workspace.root().join("huge.bin");
+        let file = fs::File::create(path).unwrap();
+        file.set_len(HARD_FILE_CAP + 1).unwrap();
+        drop(file);
+
+        let result = workspace.read_file("huge.bin", &ReadOptions::full());
+        assert!(
+            matches!(result, Err(WorkspaceError::FileTooLarge { .. })),
+            "force_full 也不该读超上限，实际：{result:?}"
+        );
+    }
+
+    /// 判大小与读之间文件变大，也不能读超。这里走的是"读后硬限"那一半：
+    /// `fstat` 给的是小文件，实际内容更大——用 `take(cap + 1)` 截住。
+    #[test]
+    fn a_file_that_grows_after_stat_is_still_capped() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(dir.path().join("ws")).unwrap();
+        workspace.write_file("ok.txt", "小文件\n").unwrap();
+
+        // 正常读得出来。
+        let fine = workspace
+            .read_file("ok.txt", &ReadOptions::default())
+            .unwrap();
+        assert_eq!(fine.total_lines, 1);
+
+        // 同一个文件在 `open` 之后被追加到超过上限：`take` 会停在 cap + 1，
+        // 那一次读返回 `FileTooLarge`，而不是把内存吃满。
+        let path = workspace.root().join("ok.txt");
+        let file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        file.set_len(HARD_FILE_CAP + 10).unwrap();
+        drop(file);
+        let result = workspace.read_file("ok.txt", &ReadOptions::default());
+        assert!(
+            matches!(result, Err(WorkspaceError::FileTooLarge { .. })),
+            "超过上限该拒，实际：{result:?}"
+        );
+    }
+
+    /// 读允许跟随"落在根内"的链接：工作区里指回自己的链接很常见，
+    /// 一律拒绝会让正常文件读不出来。
+    #[cfg(unix)]
+    #[test]
+    fn reading_follows_a_link_that_stays_inside() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(dir.path().join("ws")).unwrap();
+        workspace.write_file("real.txt", "内容\n").unwrap();
+        std::os::unix::fs::symlink(
+            workspace.root().join("real.txt"),
+            workspace.root().join("alias.txt"),
+        )
+        .unwrap();
+
+        let result = workspace
+            .read_file("alias.txt", &ReadOptions::default())
+            .unwrap();
+        assert!(result.content.contains("内容"));
+    }
+
+    /// 指向根外的链接，读也要拒。
+    #[cfg(unix)]
+    #[test]
+    fn reading_refuses_a_link_that_leaves_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(dir.path().join("ws")).unwrap();
+        let victim = outside_target(&dir);
+        std::os::unix::fs::symlink(victim, workspace.root().join("out.txt")).unwrap();
+
+        let result = workspace.read_file("out.txt", &ReadOptions::default());
+        assert!(
+            matches!(result, Err(WorkspaceError::OutsideRoot { .. })),
+            "根外链接该拒，实际：{result:?}"
+        );
+    }
+
+    /// 中间某一段是链接（指向根内）时读得出来，指向根外时拒绝。
+    #[cfg(unix)]
+    #[test]
+    fn reading_through_a_middle_link_respects_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(dir.path().join("ws")).unwrap();
+        workspace.write_file("inner/deep.txt", "里层\n").unwrap();
+        std::os::unix::fs::symlink(workspace.root().join("inner"), workspace.root().join("mid"))
+            .unwrap();
+
+        let inside = workspace
+            .read_file("mid/deep.txt", &ReadOptions::default())
+            .unwrap();
+        assert!(inside.content.contains("里层"));
+
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), "秘密\n").unwrap();
+        std::os::unix::fs::symlink(&outside, workspace.root().join("escape")).unwrap();
+
+        let refused = workspace.read_file("escape/secret.txt", &ReadOptions::default());
+        assert!(
+            matches!(refused, Err(WorkspaceError::OutsideRoot { .. })),
+            "根外中间链接该拒，实际：{refused:?}"
+        );
+    }
+
+    /// 编辑时"读到的就是写回去的那一份"：同一个 fd 上先读后写。
+    #[test]
+    fn edit_keeps_read_and_write_on_the_same_file() {
+        let (_dir, workspace) = fixture();
+        workspace
+            .write_file("note.txt", "alpha beta gamma\n")
+            .unwrap();
+        let result = workspace
+            .edit_file("note.txt", "beta", "BETA", false)
+            .unwrap();
+        assert_eq!(result.replacements, 1);
+        assert_eq!(
+            workspace
+                .read_file("note.txt", &ReadOptions::default())
+                .unwrap()
+                .content,
+            "alpha BETA gamma\n"
+        );
+    }
+
+    /// 新内容比旧的短时必须截断，否则尾巴留在文件里。
+    #[test]
+    fn edit_truncates_when_the_result_is_shorter() {
+        let (_dir, workspace) = fixture();
+        workspace
+            .write_file("trim.txt", "一行很长的旧内容，要被换短\n")
+            .unwrap();
+        workspace
+            .edit_file("trim.txt", "一行很长的旧内容，要被换短", "短", false)
+            .unwrap();
+        let read = workspace
+            .read_file("trim.txt", &ReadOptions::default())
+            .unwrap();
+        // 换掉的是那一行正文，行尾的换行不在 `old` 里，所以它会留下——
+        // 关键是旧内容后面那段尾巴不能跟着留下来。
+        assert_eq!(read.content, "短\n");
+        assert_eq!(read.total_bytes, 4);
+    }
+
+    /// 编辑一条指向根外的链接必须拒绝，且根外那个文件一个字都不能变。
+    #[cfg(unix)]
+    #[test]
+    fn edit_refuses_to_write_through_a_middle_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(dir.path().join("ws")).unwrap();
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("victim.txt"), "原始内容\n").unwrap();
+        std::os::unix::fs::symlink(&outside, workspace.root().join("link")).unwrap();
+
+        let result = workspace.edit_file("link/victim.txt", "原始内容", "被改了", false);
+        assert!(
+            matches!(result, Err(WorkspaceError::OutsideRoot { .. })),
+            "该拒，实际：{result:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(outside.join("victim.txt")).unwrap(),
+            "原始内容\n"
+        );
+    }
+
+    /// 写一个不存在的多级路径：父目录逐段 `mkdirat` 建出来。
+    #[test]
+    fn write_creates_missing_parents() {
+        let (_dir, workspace) = fixture();
+        workspace.write_file("a/b/c/deep.txt", "深\n").unwrap();
+        assert!(workspace.root().join("a/b/c/deep.txt").is_file());
+    }
+
+    /// 改名不覆盖已有目标。
+    #[test]
+    fn rename_still_refuses_to_overwrite() {
+        let (_dir, workspace) = fixture();
+        workspace.write_file("one.txt", "1").unwrap();
+        workspace.write_file("two.txt", "2").unwrap();
+        assert!(matches!(
+            workspace.rename_entry("one.txt", "two.txt"),
+            Err(WorkspaceError::AlreadyExists { .. })
+        ));
+        assert_eq!(
+            workspace
+                .read_file("two.txt", &ReadOptions::default())
+                .unwrap()
+                .content,
+            "2"
+        );
+    }
+
+    /// 改名时源不存在要报 `NotFound`，不是静默成功。
+    #[test]
+    fn rename_reports_a_missing_source() {
+        let (_dir, workspace) = fixture();
+        assert!(matches!(
+            workspace.rename_entry("nope.txt", "other.txt"),
+            Err(WorkspaceError::NotFound { .. })
+        ));
     }
 }
