@@ -143,15 +143,21 @@ class TarGzTest {
         TarGz.extract(archive, dest)
 
         // 把 dest 里每一条链接的真实落点都算出来：一个都不许落在 dest 外。
+        //
+        // **不能用 `walkTopDown`**：它默认跟随目录符号链接，而这个包里 `a -> .`
+        // 正好让遍历走进自己，无限递归（CI 上就这么卡了 15 分钟）。
+        // 用 `Files.walk` 且不开 `FOLLOW_LINKS`。
         val root = dest.canonicalPath
-        dest.walkTopDown().forEach { file ->
-            if (Files.isSymbolicLink(file.toPath())) {
-                val real = runCatching { file.canonicalPath }.getOrNull() ?: return@forEach
-                assertTrue(
-                    "链接 ${file.relativeTo(dest)} 的真实落点 $real 跑出了 dest",
-                    real == root || real.startsWith(root + File.separator),
-                )
-            }
+        val links = Files.walk(dest.toPath()).use { stream ->
+            stream.filter { Files.isSymbolicLink(it) }.toList()
+        }
+        assertTrue("这个包该产生链接，否则这条测试什么都没测", links.isNotEmpty())
+        for (link in links) {
+            val real = runCatching { link.toFile().canonicalPath }.getOrNull() ?: continue
+            assertTrue(
+                "链接 $link 的真实落点 $real 跑出了 dest",
+                real == root || real.startsWith(root + File.separator),
+            )
         }
         assertEquals("应用数据", outside.readText())
     }
@@ -177,11 +183,13 @@ class TarGzTest {
         )
         TarGz.extract(archive, dest)
 
+        // 同上：不跟随符号链接地遍历。
         val root = dest.canonicalPath
-        dest.walkTopDown().forEach { file ->
-            val real = runCatching { file.canonicalPath }.getOrNull() ?: return@forEach
+        val all = Files.walk(dest.toPath()).use { stream -> stream.toList() }
+        for (path in all) {
+            val real = runCatching { path.toFile().canonicalPath }.getOrNull() ?: continue
             assertTrue(
-                "${file.relativeTo(dest)} 的真实落点 $real 跑出了 dest",
+                "$path 的真实落点 $real 跑出了 dest",
                 real == root || real.startsWith(root + File.separator),
             )
         }
