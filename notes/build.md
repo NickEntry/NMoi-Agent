@@ -72,16 +72,16 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      22,943,254
-sha256    ddfc7bd369105deb7a8039eed22234fe（前 32）
-commit    D570 工作区读写改 fd 链（第三份审查第 2 条）
-CI run   49529595257（ci）；verify 49529595242 全绿（windows-latest 跑了 1257 条）
-          android-check 不触发：D570 只改 .rs
+字节      22,944,194
+sha256    930c38e68726a35e39d56404ccf53902（前 32）
+commit    D571 文件树判据统一不跟随符号链接（第三份审查第 1 条）
+CI run   49532101210（ci）；android-check 49532101066 全绿；
+          verify 49531306208 全绿（windows-latest 跑了 1257 条）
 schema   v23（+1：messages(conv_id, unit_id) 索引，D539）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
           assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
-          `cmp` 与下载件一致（22,943,254 / ddfc7bd3）
+          `cmp` 与下载件一致（22,944,194 / 930c38e6）
 快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525），
           这一版 4,359,238 字节（条数见包里那份的 fetched_at，这一轮没数）
 词表      assets/tokenizers/builtin-1017.json 在包里，解压后 **6,367,257 字节**
@@ -97,6 +97,7 @@ JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **109**（D558 
           两个 receiver 用 `aapt2 dump xmltree` 核过：ScheduleReceiver exported=false、
           ScheduleBootReceiver exported=true（只收 BOOT_COMPLETED）
 
+上一份（D570）  22,943,254 / ddfc7bd369105deb7a8039eed22234fe / run 49529595257
 上一份（D570前）22,935,666 / d64c922ff363ab2163adbaea6b17066d / run 49507602191
 上一份（D552）  22,849,158 / 55f291cf5ce6ac03303b50cbfe11d4f6 / run 49012069155
 上一份（D551）  22,830,338 / 9e80ea150a8f46ac68325caa6203259b / run 48997425440

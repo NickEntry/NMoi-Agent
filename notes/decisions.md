@@ -11880,3 +11880,96 @@ cargo clippy --workspace --all-targets --locked --offline -- -D warnings → 干
 
 **未实测**：Android 上 `openat` 的行为（内核 4.14+ 都有，minSdk 26 够）。真机验一条：
 工作区里放一个 FIFO，让模型 `read_file` 它 → 应当立刻报"不是文件"，而不是转圈。
+
+---
+
+## D571 文件树判据统一：判它是什么，与动手，用同一套（2026-12-15）
+
+第三份审查第 1 条（1.1 / 1.2 / 1.3）。这一条的根子是 **D567 只改了报告点名的那一处**：
+`BackupImport` 的导入遍历与反查改了，导出侧、存储页、会话清理、`safeToWrite` 的祖先判断一个都没动。
+所以"已修"那条记录是错的——`todo.md` 里已经加了更正。
+
+### 改了哪些点
+
+`FileTree.kt` 补齐四个判据函数，然后把**所有**调用点换过去：
+
+| 函数 | 作用 | 为什么不能用原来的 |
+|---|---|---|
+| `walkFilesNoFollow` | 交出树里的普通文件 | `walkTopDown` 跟随链接：`a -> .` 会无限递归，指向 `vault` 的链接会把密钥装进备份 |
+| `isRegularFileNoFollow` | 判普通文件 | `File.isFile` 跟随链接 |
+| `isRealDirectory` | 判目录 | `File.isDirectory` 跟随链接 |
+| `ancestorsStayInside` | 每一级祖先都真实存在、都是目录、都不是链接 | 原来"父目录不存在就放行"，祖先链里有链接时 `mkdirs` 会在根外建目录 |
+| `deleteTreeNoFollow` | 删整棵树 | 原有，这次才真正铺开 |
+
+替换掉的调用点（`main` 侧现在 `grep walkTopDown\|deleteRecursively` 为零）：
+
+- `BackupContent.kt:268`（导出收集）、`BackupContentScreen.kt:327`（统计）、
+  `BackupExport.kt:104`（打包清单）、`BackupExport.kt:81`（`copyTo` 前的判断）；
+- `ToolingRepository.kt:85`、`RoleRunner.kt:132`、`VoiceBankRepository.kt:63,70,116,140,159,168,195`、
+  `CacheSweep.kt:50`、`BackupImport.kt:378,507`、`KelivoImport.kt:775`；
+- `StorageRepository.walk` 与 `delete` / `deleteWithLibrary`、`StorageTree.measure` / `children` / `row`。
+
+`StorageRepository.delete` 新加 `isSafeToDelete`：路径每一段都在 `filesDir`/`cacheDir` 内、
+最后一项是不跟随链接的普通文件。扫描会经过链接目录，`relative` 可能是一条"经由链接"的路径，
+直接 `delete()` 就删到链接指向的地方去了。
+
+### `safeToWrite` 的缺口（审查 1.2）
+
+旧实现：`if (!parent.exists()) return true`。喂 `workspace/link -> outside` 与条目
+`workspace/link/sub/file.txt`，**父目录 `sub` 不存在 → 放行 → `mkdirs` 顺着 `link` 在根外建目录
+→ `copyTo` 把内容写出去**。这一段是实测复现的，不是推演：
+
+```text
+旧实现放行了吗：true
+根外被建出 sub 目录：true
+根外 sub/file.txt 内容：写进来了
+```
+
+新实现收相对路径（不从 `File` 反推——反推时用 `canonicalPath` 会把链接解开，
+"经由链接的路径"看起来就成了正常路径），三道判据：`..` 拒、`ancestorsStayInside`、
+父目录已存在时再核一次真实路径。
+
+### 一个必须先红过的 bug
+
+`isRegularFileNoFollow` / `isRealDirectory` 第一版是这么写的：
+
+```kotlin
+Files.readAttributes(file.toPath(), BasicFileAttributes::class.java).isRegularFile
+```
+
+**`readAttributes` 不传 `LinkOption.NOFOLLOW_LINKS` 时默认跟随链接**，于是这两个函数
+与 `File.isFile` / `File.isDirectory` 完全等价，什么都没拦住。
+这不是推演出来的——用 Java 等价复现跑那一组用例时，"链接不判为普通文件"当场红了。
+补上参数之后 18 条全过。
+
+### 本机怎么验的（没有 kotlinc）
+
+Kotlin 编译交 CI（D554）。但 `FileTree.kt` 里那几个函数是**纯 java.nio 逻辑**，
+行为在 JVM 与 Kotlin 里一样。所以留了一份 Java 等价复现：`scripts/filetree_probe/`。
+
+```bash
+cd scripts/filetree_probe
+javac -d /tmp/ftprobe FileTreeProbe.java SafeToWriteProbe.java && \
+  java -cp /tmp/ftprobe FileTreeProbe && java -cp /tmp/ftprobe SafeToWriteProbe
+rm -rf /tmp/ftprobe
+```
+
+`18 passed, 0 failed` + `13 passed, 0 failed`。这一份不是替代品：CI 上仍跑
+`FileTreeNoFollowTest.kt`，两边判据一致；不一致时以 CI/真机为准，并回来改这一份。
+
+### 验证
+
+```
+FileTreeProbe（Java 等价）      → 18 passed
+SafeToWriteProbe（Java 等价）   → 13 passed
+android-check 49532101066       → 绿（含 FileTreeNoFollowTest 10 条）
+verify 49531306208              → 绿
+ci 49532101210                  → 绿，APK 22,944,194 / 930c38e6
+```
+
+**踩到的一次 CI 红**：`没有链接的树遍历结果与旧实现一致` 那条用例，
+`walkFileTree` 与 `walkTopDown` 的**遍历顺序**本来就不保证一致，拿顺序当判据测的是实现细节。
+改成集合断言（该看见的都看见、没多出来），并带上 `old=` / `ours=` 的消息。
+
+**未实测**：真机上"备份导出时工作区里放一个指向 `vault` 的链接"——应当跳过并记进
+`unknown`，包大小不变。这一条要真机才能看，进 `verification-sheet.md`。
