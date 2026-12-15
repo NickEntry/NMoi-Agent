@@ -12045,3 +12045,99 @@ verify 49536359979 / ci 49536359896       → 全绿
 
 **未实测**：真机容器里 `git push` 一个大 pack 走网关。V265 那条一直是"未实测"，
 现在这条路径**终于可以测了**（以前 chunked 根本走不通）。进 `verification-sheet.md`。
+
+---
+
+## D573 capabilities 与实现对齐 + 密钥结构手写 Debug + 接通两条日志通道（2026-12-15）
+
+第三份审查第 6、7、9 条。
+
+### 第 6 条：能力声明与实现漂移
+
+`nmoi_capabilities_json` 写着 `"https": false`，而 core 早在 D161 就有 `tls` feature、
+`HttpsTransport` 就在 `nmoi_core::transport` 里、FFI 的 `proxy.rs` 正在用它。
+绑定层按旧契约自己再套一层 TLS，症状是"连不上但看不出为什么"。
+
+改成 `"https": true` + `"https_via": "rustls"`，note 跟着改。
+**光写 `true` 不够**：绑定层要知道是它自己套 TLS 还是核心来，写错就是重复套一层。
+
+`nmoi.h` 的线程模型从"内部只有一把全局锁、所有调用串行"改成两层锁的准确描述
+（表锁只护查表、句柄锁每句柄一把、不同句柄可并发、锁顺序固定）。
+
+**测试改成两条**：
+
+1. 字段值对（`https: true` / `https_via: rustls`）；
+2. `capabilities_https_claim_matches_the_implementation`——说 `https: true` 就得能真构造出
+   `HttpsTransport`。只钉字符串的话，实现删了而字段没改，测试照样绿。
+
+**踩到的**：`crates/ffi/tests/c/abi_smoke.c` 里有一条 `capabilities 如实说 https 不支持`。
+C 侧 394 项检查里就这一项红。契约改了，断言也要跟着改——现在钉的是
+"说支持，且说得出靠什么"。
+
+### 第 9 条：密钥结构的 `Debug`
+
+`VoiceSlot.api_key: Option<String>` 与 `PlanProvider.api_key: String` 都 `derive(Debug)`。
+当前没有 `{:?}` 打印它们，但只要后续加一句 `tracing::debug!(?slot)` 就泄露。
+
+两处都改成**手写 `Debug`**：写 `has_api_key: bool`，连长度都不写（长度也是信息）。
+
+`PlanProvider` 的 `Serialize` **保留**——整个计划要作为 JSON 送给 Kotlin 去填 `Vault`，
+那是唯一该看到明文的地方，也是它存在的理由。只改 `Debug`，不动序列化。
+
+### 第 7 条：接通两条日志通道
+
+设置页对用户承诺了「组装过程：注入了哪些块、各来源 token、压缩轮次与分界线位置」和
+「HTTP：URL、状态码、耗时、重试；header 脱敏」，而这两个通道**从来没有调用点**——
+打开开关，文件永远是空的。用户 2026-12-15 定：**接通，不改文案**。
+
+新增 `crates/core/src/eventlog.rs`，与 `progress` 同一套机制（线程局部，一次 `turn_run`
+= 一个线程）：
+
+| 位置 | 记什么 |
+|---|---|
+| `agent::run_turn`（请求组好、还没发） | 第几轮、消息几条（其中 system 几条）、工具几个、图片几张、`stream`、`max_tokens` |
+| `runtime::ChatClient::send`（每次尝试） | 方法 + 主机路径 + 状态码 + 耗时 + 第几次 + 会不会重试 |
+
+**只记数量与状态，不记正文、不记 header。** 理由：header 里有 `Authorization`，
+body 里有用户原话。这一层不做脱敏——最省事的脱敏就是不记。按模式猜哪里是凭据，
+猜漏一次就落盘了。
+
+`redact_url_for_log` 另做两件事：丢掉查询串（可能有 `?key=`）、丢掉 `user:pass@`。
+只留"发到哪台机器的哪个路径"——那是排查需要的那一半。
+
+**搬运路径**（照 partial 那套，不用 JNI 反向回调）：
+
+```text
+core eventlog::context/request
+  → ffi turn.rs 的 512 条环形缓冲（满了丢最旧：丢掉最新的会让"刚才为什么失败"看不见）
+  → NativeBridge.logDrainJson()（取走即清空）
+  → Kotlin LogDrain.pull()
+  → NLog.context / NLog.request（按 channel 分派；关掉的通道在这里丢弃）
+```
+
+取走的时机是 `ChatScreen` 那个**轮询循环**里（一轮正在跑、界面上有人在看）。
+换到收尾时取一次的话，跑到一半崩掉就什么都没留下——而那正是最需要它的时刻。
+
+`LogKind.pendingProducer` 两条都置 `null`（原来写着"等 P4 压缩线接上"/"等 P7 HTTP 层接上"）。
+那个字段本身保留：它是"还没接"的通用标记，三处界面都是 `!= null` 才显示，将来新通道还能用。
+
+### 验证
+
+```
+verify 49541822508 / ci 49541822216   → 全绿
+android-check                         → 绿
+C ABI 394 项                          → 全过（改了那一条断言之后）
+APK 22,955,390 / a3834028，JNI 110 全在、0 MISSING
+```
+
+**这一轮踩了三次 CI 红，都是我自己写错**：
+
+1. `message.parts` 是私有字段、`Part::Image` 是结构体变体不是元组变体——
+   **凭印象写了 API，没先读定义**。以后写没把握的结构，先 `grep` 定义再落笔。
+2. `url` 被 `HttpRequest::post_json` move 走，日志里又用了一次；`response` 被
+   `http_error` 拿走之后又读了 `.status`。两处都是"先想清楚所有权再写"。
+3. `Rc::new(|a,b,c| f(a,b,c))` 撞 `clippy::redundant_closure`。
+
+**未实测**：真机上打开「上下文日志」跑一轮，`context.log` 里应当每轮多一条
+"第 N 轮：消息 X 条…"；打开「请求日志」，`request.log` 里每次请求多一行
+"POST https://… → 200 · 123ms · 第 1 次"。进 `verification-sheet.md`。
