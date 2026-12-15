@@ -234,6 +234,27 @@ internal object BackupImport {
      * `restore` 拿它算"覆盖时清哪几项"。两处各解析一遍，一处认错就变成
      * "卡上说有、实际没清"或者反过来。
      */
+    /**
+     * 往 [root] 底下这个 [target] 写，安全吗（D567 / 审查 R-04）。
+     *
+     * 两条判据：
+     *
+     * 1. `target` 自己不能是符号链接（`copyTo(overwrite = true)` 会跟随它，
+     *    内容就写到链接指向的地方去了）；
+     * 2. `target` 的父目录真实路径必须在 `root` 里（父目录是链接时同理）。
+     *
+     * 父目录**不存在**时放行：那是"新建一个目录"，`mkdirs` 会建出真目录，
+     * 没有可跟随的东西。反过来一律拒绝会让"导入一份新备份"整个做不了。
+     */
+    private fun safeToWrite(root: File, target: File): Boolean {
+        if (java.nio.file.Files.isSymbolicLink(target.toPath())) return false
+        val rootReal = runCatching { root.canonicalPath }.getOrNull() ?: return false
+        val parent = target.parentFile ?: return false
+        if (!parent.exists()) return true
+        val parentReal = runCatching { parent.canonicalPath }.getOrNull() ?: return false
+        return parentReal == rootReal || parentReal.startsWith(rootReal + File.separator)
+    }
+
     private fun kindsOf(manifest: JSONObject): Set<BackupContent.Kind> {
         val content = manifest.optJSONObject("content")
         val array = content?.optJSONArray("on") ?: JSONArray()
@@ -393,7 +414,16 @@ internal object BackupImport {
             val unknown = mutableListOf<String>()
             var pendingDb = false
 
-            root.walkTopDown().filter { it.isFile }.forEach { file ->
+            // **不跟随符号链接**（D567 / 审查 R-04）：`root` 是从备份包里解出来的
+            // 目录，里面可以有指向任何地方的链接。`walkTopDown` 会跟随它们，
+            // 于是这一遍既可能读到包外的文件，也可能被一个 `-> .` 拖进无限递归。
+            val files = java.nio.file.Files.walk(root.toPath()).use { stream ->
+                // `collect(Collectors.toList())` 而不是 `Stream.toList()`：
+                // 后者是 Java 16 的 API，Android 上要靠 desugar 才有（minSdk 26）。
+                stream.filter { java.nio.file.Files.isRegularFile(it) }
+                    .collect(java.util.stream.Collectors.toList())
+            }
+            files.map { it.toFile() }.forEach { file ->
                 val rel = file.absolutePath
                     .removePrefix(root.absolutePath)
                     .trimStart('/')
@@ -439,6 +469,22 @@ internal object BackupImport {
                     return@forEach
                 }
                 val target = File(filesDir, rel)
+                // **写回前先问磁盘**（D567 / 审查 R-04）。
+                //
+                // 7z 解包只保证包内条目名不含 `..` / 绝对路径；而写回目标是
+                // `filesDir` 下**未清理的现有树**——模型/容器在里面 `ln -s` 过什么
+                // 都有可能（`ln -s` 不在 shellguard 的询问规则里）。
+                // `copyTo(target, overwrite = true)` 会跟随最终符号链接或父目录链接，
+                // 把备份内容写到链接指向的地方（`filesDir/vault`、别的会话目录，
+                // 甚至应用目录外）。
+                //
+                // 判据：目标（如果已存在）不能是符号链接；父目录的真实路径必须在
+                // `filesDir` 里。两条都不满足就跳过并记进 `unknown`，不静默写。
+                if (!safeToWrite(filesDir, target)) {
+                    if (unknown.size < 20) unknown.add("$rel（路径里有符号链接，跳过）")
+                    skipped += 1
+                    return@forEach
+                }
                 target.parentFile?.mkdirs()
                 file.copyTo(target, overwrite = true)
                 written += 1
@@ -516,29 +562,33 @@ internal object BackupImport {
         }
         for (dir in BackupContent.dirsOf(context, kind)) {
             if (!dir.isDirectory) continue
-            dir.walkTopDown()
-                .filter { it.isFile }
-                .forEach { file ->
-                    val rel = file.absolutePath
-                        .removePrefix(filesDir.absolutePath)
-                        .trimStart('/')
-                    // 工作区黑名单：勾掉的那几个不动。
-                    if (kind == BackupContent.Kind.Workspace) {
-                        val id = BackupContent.workspaceIdOf(rel)
-                        if (id != null && id in selection.workspaceExclude) return@forEach
-                    }
-                    // 会话目录按 `/tmp/` 拆：附件与临时文件是两个开关。
-                    if (rel.startsWith("sessions/")) {
-                        val isTemp = rel.contains("/tmp/")
-                        val wanted = if (isTemp) {
-                            selection.has(BackupContent.Kind.SessionTemp)
-                        } else {
-                            selection.has(BackupContent.Kind.SessionFiles)
-                        }
-                        if (!wanted) return@forEach
-                    }
-                    if (file.delete()) removed += 1
+            // 不跟随符号链接（D567 / 审查 R-04）：清理的是 `filesDir` 下的目录，
+            // 里面可能有模型/容器建的链接。跟随之后 `delete()` 删的是**链接指向的东西**，
+            // 而用户点的是"清掉这一类"。
+            java.nio.file.Files.walk(dir.toPath()).use { stream ->
+                stream.filter { java.nio.file.Files.isRegularFile(it) }
+                    .collect(java.util.stream.Collectors.toList())
+            }.map { it.toFile() }.forEach { file ->
+                val rel = file.absolutePath
+                    .removePrefix(filesDir.absolutePath)
+                    .trimStart('/')
+                // 工作区黑名单：勾掉的那几个不动。
+                if (kind == BackupContent.Kind.Workspace) {
+                    val id = BackupContent.workspaceIdOf(rel)
+                    if (id != null && id in selection.workspaceExclude) return@forEach
                 }
+                // 会话目录按 `/tmp/` 拆：附件与临时文件是两个开关。
+                if (rel.startsWith("sessions/")) {
+                    val isTemp = rel.contains("/tmp/")
+                    val wanted = if (isTemp) {
+                        selection.has(BackupContent.Kind.SessionTemp)
+                    } else {
+                        selection.has(BackupContent.Kind.SessionFiles)
+                    }
+                    if (!wanted) return@forEach
+                }
+                if (file.delete()) removed += 1
+            }
         }
         return removed
     }
@@ -584,7 +634,16 @@ internal object BackupImport {
     /** 包里的条目清单。7z 走原生层；目录形态直接走文件系统。 */
     private fun listEntries(source: File): List<Entry> {
         if (source.isDirectory) {
-            return source.walkTopDown()
+            // **不跟随符号链接**（D567 / 审查 R-04）：`walkTopDown` 默认会跟随目录
+            // 符号链接，于是一个指向自己（或指回上层）的链接能让它无限递归，
+            // 也会让它读到备份目录之外的文件。用 `Files.walk` 且不开 `FOLLOW_LINKS`。
+            //
+            // 这一条在 R-01 那边实测过：`walkTopDown` + 一个 `a -> .` 就让 CI 卡了 15 分钟。
+            return java.nio.file.Files.walk(source.toPath()).use { stream ->
+                stream.filter { java.nio.file.Files.isRegularFile(it) }
+                    .collect(java.util.stream.Collectors.toList())
+            }
+                .map { path -> path.toFile() }
                 .filter { it.isFile }
                 .map { file ->
                     Entry(

@@ -3,7 +3,6 @@ package com.nmoi.agent.ui
 import android.content.Context
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -117,7 +116,11 @@ internal object VoiceBankRepository {
             staging.deleteRecursively()
 
             try {
-                download(url, part) { done, total -> onPhase(Phase.Download(done, total)) }
+                // 下载也要有上限（D567 / 审查 R-05）：以前流式写盘无任何限制，
+                // 一个不报 Content-Length 的地址就能把分区写满。
+                download(url, part, AppSettings.importLimitBytes(context)) { done, total ->
+                    onPhase(Phase.Download(done, total))
+                }
                 if (sha256.isNotBlank()) {
                     onPhase(Phase.Verify)
                     val actual = sha256(part)
@@ -193,7 +196,18 @@ internal object VoiceBankRepository {
         }
     }
 
-    private fun download(url: String, target: File, onProgress: (Long, Long) -> Unit) {
+    /**
+     * 流式下载到 [target]。
+     *
+     * @param limit `<= 0` = 不限制。超限抛 [ImportTooLarge]，并删掉写了一半的 `.part`
+     *   （不清的话下一次安装会接着一个半截文件往下写）。
+     */
+    private fun download(
+        url: String,
+        target: File,
+        limit: Long,
+        onProgress: (Long, Long) -> Unit,
+    ) {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
             readTimeout = 30_000
@@ -206,22 +220,13 @@ internal object VoiceBankRepository {
                 error("下载失败：HTTP ${connection.responseCode}")
             }
             val total = connection.contentLengthLong.coerceAtLeast(0L)
+            // `Content-Length` 先预检一次（省得白写几百 MB），但**真正的判据是
+            // 实际写出的字节**——那个头是服务端给的，可以撒谎（D567）。
+            if (limit > 0 && total > limit) {
+                throw ImportTooLarge(limitBytes = limit, writtenBytes = total)
+            }
             connection.inputStream.use { input ->
-                FileOutputStream(target).use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var done = 0L
-                    var last = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                        done += read
-                        if (done - last > 512 * 1024 || done == total) {
-                            last = done
-                            onProgress(done, total)
-                        }
-                    }
-                    output.flush()
+                copyToFileWithLimit(input, target, limit) { done, _ ->
                     onProgress(done, total)
                 }
             }

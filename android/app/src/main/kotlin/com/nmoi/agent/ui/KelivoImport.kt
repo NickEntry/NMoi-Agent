@@ -155,8 +155,11 @@ internal object KelivoImport {
         if (!NativeBridge.loaded) error("原生层没加载，导入不了")
         val stamp = System.currentTimeMillis()
         val zip = File(context.cacheDir, "nmoi-import-$stamp.zip")
+        // 体积上限（D567 / 审查 R-05）：以前是 `input.copyTo(output)`，一个高压缩比
+        // 或者超大的包就能把 cacheDir 写满。上限为 0 = 不限制（默认）。
+        val limit = AppSettings.importLimitBytes(context)
         context.contentResolver.openInputStream(uri)?.use { input ->
-            zip.outputStream().use { output -> input.copyTo(output) }
+            copyToFileWithLimit(input, zip, limit)
         } ?: error("打不开选中的文件")
 
         val staging = File(context.cacheDir, "nmoi-import-$stamp").apply { mkdirs() }
@@ -198,8 +201,10 @@ internal object KelivoImport {
         val db = File(staging, "kelivo.db")
         ZipFile(zip).use { archive ->
             val entry = archive.getEntry(dbEntry.first) ?: error("包里找不到 ${dbEntry.first}")
+            // 解压出来那一份也要限（D567）：`ZipEntry.size` 是包自己声明的，
+            // 不可信——按**实际写出**的字节数算。
             archive.getInputStream(entry).use { input ->
-                db.outputStream().use { output -> input.copyTo(output) }
+                copyToFileWithLimit(input, db, limit)
             }
         }
 
@@ -597,6 +602,8 @@ internal object KelivoImport {
                             attachment.root,
                             attachment.relative,
                             attachmentSeq,
+                            // 单条目上限与包本身同一个数（D567）。
+                            AppSettings.importLimitBytes(context),
                         )
                         if (host == null) {
                             warnings.add(

@@ -32,7 +32,20 @@ internal object AttachmentStage {
      * 找不到条目、条目是目录、路径不合法——一律返回 `null`。调用方把 `null`
      * 写成一条警告（"包里找不到 images/x.png"），而不是静默少一张图。
      */
-    fun extract(zip: File, attachmentRoot: File, root: String, relative: String, seq: Int): File? {
+    fun extract(
+        zip: File,
+        attachmentRoot: File,
+        root: String,
+        relative: String,
+        seq: Int,
+        /**
+         * 单条目最多多少字节（D567）。`<= 0` = 不限制。
+         *
+         * 由调用方从设置里读（这一层不碰 `Context`，测试要能直接调）：
+         * 读设置是"这台手机上的偏好"，不是解包这件事的一部分。
+         */
+        limitBytes: Long = 0L,
+    ): File? {
         val entryName = "$root/$relative"
         // 条目名里不许有 `..` 段：zip 的条目名可以任意，读的人得自己挡。
         if (entryName.split('/').any { it == ".." || it == "." || it.isEmpty() }) return null
@@ -44,8 +57,10 @@ internal object AttachmentStage {
                 val entry = archive.getEntry(entryName) ?: return null
                 if (entry.isDirectory) return null
                 target.parentFile?.mkdirs()
+                // 体积上限（D567 / 审查 R-05）：一个高压缩比的条目能把分区写满，
+                // 而 `ZipEntry.size` 是包自己声明的、不可信——按实际写出的字节算。
                 archive.getInputStream(entry).use { input ->
-                    target.outputStream().use { output -> input.copyTo(output) }
+                    copyToFileWithLimit(input, target, limitBytes)
                 }
                 target
             }

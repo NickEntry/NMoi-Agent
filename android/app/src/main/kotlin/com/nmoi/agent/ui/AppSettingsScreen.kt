@@ -84,6 +84,10 @@ internal fun AppSettingsScreen(
     var skillCharsText by remember {
         mutableStateOf(AppSettings.skillDescriptionChars(context).toString())
     }
+    // 导入体积上限（D567）：0 = 不限制，默认就是 0。
+    var importLimitText by remember {
+        mutableStateOf(AppSettings.importLimitMb(context).toString())
+    }
     var imageLimitText by remember { mutableStateOf(AppSettings.imageLimit(context).toString()) }
     // 视频 / 音频各自的上限（D526）：与图片是三个独立的数，不共用一个。
     var videoLimitText by remember { mutableStateOf(AppSettings.videoLimit(context).toString()) }
@@ -122,6 +126,13 @@ internal fun AppSettingsScreen(
         delay(100)
         roundsText.trim().toIntOrNull()?.takeIf { it in 0..10_000 }
             ?.let { AppSettings.setMaxRounds(context, it) }
+    }
+    // 导入体积上限（D567）：同样**空着不写**（清空是"正在改"的中间状态）。
+    LaunchedEffect(importLimitText) {
+        delay(100)
+        importLimitText.trim().toIntOrNull()
+            ?.takeIf { it in 0..AppSettings.MAX_IMPORT_LIMIT_MB }
+            ?.let { AppSettings.setImportLimitMb(context, it) }
     }
     // 技能描述截断（D554）：**空着不写**。清空输入框是一个中间状态——
     // 用户可能正要把 160 改成 40，清空那一下不该被记成"0"（那会顺手把截断关掉）。
@@ -486,6 +497,48 @@ internal fun AppSettingsScreen(
                                 )
                                 skillCharsText = AppSettings.DEFAULT_SKILL_DESCRIPTION_CHARS.toString()
                                 notice = "技能描述恢复成不截断"
+                            }
+                        }
+                    }
+                }
+                }
+
+                // —— 导入体积上限（D567）——
+                //
+                // 三条导入/下载路径（Kelivo 导入、附件解包、声库下载）以前都没有上限：
+                // 一个高压缩比的包或者一个不报长度的下载就能把分区写满。
+                // 默认 0 = 不限制——这一项防的是"来路不明的包"，正常用户导入自己的备份
+                // 不该先被一个数字拦住；填了之后超限会中止并说清超了多少，不静默截断。
+                if (section == SettingsSection.Generation) {
+                SettingsCard(modifier = Modifier.padding(top = 10.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                        Text(
+                            text = "导入体积上限（0 = 不限制）",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "单位 MB。管三处：导入备份时的包本身、解出来的数据库与附件、" +
+                                "以及声库下载。超限会中止并删掉写了一半的文件——不会截断成" +
+                                "一个看起来成功、实际少一半的备份。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                        SettingField(
+                            value = importLimitText,
+                            onChange = { importLimitText = it },
+                            placeholder = AppSettings.DEFAULT_IMPORT_LIMIT_MB.toString(),
+                            modifier = Modifier.padding(top = 10.dp),
+                        )
+                        Row(modifier = Modifier.padding(top = 8.dp)) {
+                            SettingChip("恢复不限制", selected = false) {
+                                AppSettings.setImportLimitMb(
+                                    context,
+                                    AppSettings.DEFAULT_IMPORT_LIMIT_MB,
+                                )
+                                importLimitText = AppSettings.DEFAULT_IMPORT_LIMIT_MB.toString()
+                                notice = "导入体积恢复成不限制"
                             }
                         }
                     }

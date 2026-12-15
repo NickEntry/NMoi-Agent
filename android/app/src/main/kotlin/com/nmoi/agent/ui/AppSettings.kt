@@ -19,6 +19,7 @@ internal object AppSettings {
     private const val KEY_IMAGE_QUALITY = "image.quality"
     private const val KEY_MAX_ROUNDS = "turn.max_rounds"
     private const val KEY_SKILL_DESCRIPTION_CHARS = "skills.description_chars"
+    private const val KEY_IMPORT_LIMIT_MB = "import.limit_mb"
     private const val KEY_IMAGE_LIMIT = "context.image_limit"
     private const val KEY_VIDEO_LIMIT = "context.video_limit"
     private const val KEY_AUDIO_LIMIT = "context.audio_limit"
@@ -61,6 +62,23 @@ internal object AppSettings {
      */
     const val DEFAULT_SKILL_DESCRIPTION_CHARS = 0
     const val MAX_SKILL_DESCRIPTION_CHARS = 20_000
+
+    /**
+     * 导入 / 下载的体积上限（D567 / 审查 R-05）。**默认 0 = 不限制**。
+     *
+     * 以前这三条路一点上限都没有：Kelivo 导入把选中的 zip 原样复制进 `cacheDir`、
+     * 附件解包对单条目无解压上限、声库下载流式写盘无上限。一个高压缩比的包
+     * 或者一个不报长度的下载就能把分区写满——那是资源耗尽，不是权限提升，
+     * 但用户看到的是"导入到一半手机卡死"。
+     *
+     * **默认不限制**是有意的：这一项防的是"来路不明的包"，而正常用户导入自己的
+     * 备份时不该先被一个数字拦住。谁在意就自己填一个；填了之后超限会中止并
+     * 说清超了多少，而不是静默截断。
+     *
+     * 单位 MB。上限 100 GB——再大就不是"手机上一个文件"了。
+     */
+    const val DEFAULT_IMPORT_LIMIT_MB = 0
+    const val MAX_IMPORT_LIMIT_MB = 100_000
 
     /** 图片压缩的出厂值（用户 2026-11-04 定）：开、长边 2048、短边 2048、质量 90%。 */
     const val DEFAULT_IMAGE_LONG = 2048
@@ -482,6 +500,30 @@ internal object AppSettings {
     /** 那一行右边的摘要：0 读作"不截断"，别让用户去猜 0 是什么意思。 */
     fun skillDescriptionLabel(context: Context): String =
         skillDescriptionChars(context).let { if (it <= 0) "不截断" else "$it 字" }
+
+    /**
+     * 导入 / 下载的体积上限（D567）。**0 = 不限制**，这也是默认。
+     *
+     * 单位 MB；界面上的输入框也按 MB 收。内部一律折成字节给调用方（见 [importLimitBytes]）——
+     * 让每个调用点各乘一次 1024 * 1024，迟早有一处乘错。
+     */
+    fun importLimitMb(context: Context): Int =
+        prefs(context).getInt(KEY_IMPORT_LIMIT_MB, DEFAULT_IMPORT_LIMIT_MB)
+            .coerceIn(0, MAX_IMPORT_LIMIT_MB)
+
+    fun setImportLimitMb(context: Context, value: Int) {
+        prefs(context).edit()
+            .putInt(KEY_IMPORT_LIMIT_MB, value.coerceIn(0, MAX_IMPORT_LIMIT_MB))
+            .apply()
+    }
+
+    /** 上面那个数折成字节。`0` = 不限制，调用方据此跳过检查。 */
+    fun importLimitBytes(context: Context): Long =
+        importLimitMb(context).toLong() * 1024L * 1024L
+
+    /** 那一行右边的摘要：0 读作"不限制"。 */
+    fun importLimitLabel(context: Context): String =
+        importLimitMb(context).let { if (it <= 0) "不限制" else "$it MB" }
 
     /** 一行摘要，给设置索引页那一行用。 */
     fun summary(context: Context): String =
