@@ -391,11 +391,13 @@ pub fn run_turn<T: Transport>(
                 request
                     .messages
                     .iter()
-                    .map(|message| message
-                        .parts
-                        .iter()
-                        .filter(|part| matches!(part, crate::message::Part::Image(_)))
-                        .count())
+                    .map(|message| {
+                        message
+                            .parts()
+                            .iter()
+                            .filter(|part| matches!(part, crate::message::Part::Image { .. }))
+                            .count()
+                    })
                     .sum::<usize>(),
                 request.stream,
                 request.max_tokens,

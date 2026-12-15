@@ -620,6 +620,8 @@ impl<T: Transport> ChatClient<T> {
     fn send(&self, request: &ChatRequest, accept: &str) -> Result<HttpResponse, ChatError> {
         let body = build_body(request)?;
         let url = endpoint(request);
+        // 日志要用它（`post_json` 会把 `url` 拿走），所以留一份脱敏后的副本。
+        let url_for_log = redact_url_for_log(&url);
         let mut http = HttpRequest::post_json(
             url,
             serde_json::to_vec(&body)
@@ -660,7 +662,7 @@ impl<T: Transport> ChatClient<T> {
                         &format!(
                             "{} {} → {} · {}ms · 第 {attempt} 次",
                             http.method.as_str(),
-                            redact_url_for_log(&url),
+                            url_for_log,
                             response.status,
                             elapsed.as_millis()
                         ),
@@ -668,6 +670,8 @@ impl<T: Transport> ChatClient<T> {
                     return Ok(response);
                 }
                 Ok(response) => {
+                    // 状态码要在 `http_error` 拿走 `response` 之前记下来。
+                    let status = response.status;
                     let error = http_error(response);
                     let retryable = error.is_retryable();
                     let retry_after = match &error {
@@ -679,8 +683,8 @@ impl<T: Transport> ChatClient<T> {
                         &format!(
                             "{} {} → {} · {}ms · 第 {attempt} 次{}",
                             http.method.as_str(),
-                            redact_url_for_log(&url),
-                            response.status,
+                            url_for_log,
+                            status,
                             elapsed.as_millis(),
                             if retryable { "，将重试" } else { "，不重试" }
                         ),
@@ -698,7 +702,7 @@ impl<T: Transport> ChatClient<T> {
                         &format!(
                             "{} {} → 连不上（{}）· {}ms · 第 {attempt} 次{}",
                             http.method.as_str(),
-                            redact_url_for_log(&url),
+                            url_for_log,
                             error,
                             elapsed.as_millis(),
                             if retryable { "，将重试" } else { "，不重试" }
