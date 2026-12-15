@@ -16,8 +16,10 @@ CI 那一边仍然跑 Kotlin 单测（`FileTreeNoFollowTest.kt`），两边判�
 
 ```bash
 cd scripts/filetree_probe
-javac -d /tmp/ftprobe FileTreeProbe.java SafeToWriteProbe.java && \
-  java -cp /tmp/ftprobe FileTreeProbe && java -cp /tmp/ftprobe SafeToWriteProbe
+javac -d /tmp/ftprobe FileTreeProbe.java SafeToWriteProbe.java VaultProbe.java && \
+  java -cp /tmp/ftprobe FileTreeProbe && \
+  java -cp /tmp/ftprobe SafeToWriteProbe && \
+  java -cp /tmp/ftprobe VaultProbe
 rm -rf /tmp/ftprobe
 ```
 
@@ -35,6 +37,7 @@ rm -rf /tmp/ftprobe
 | 祖先检查对缺失的中间段放行 | 反过来：一律拒绝会让"导入一份新备份"整个做不了 |
 | 正常树结果与旧实现一致 | 防链接不能顺手改坏正常路径 |
 | `safeToWrite` 的 13 条 | 审查 1.2 那个绕过的完整边界（含 `..`、空路径、中间段是文件） |
+| `VaultProbe` 的 20 条 | 审查第 5 条：文件名拒绝而非折叠、pool 与 provider 命名空间分开、格式标记的开关 |
 
 ## 旧实现真的能被绕过（记在这里，别只留一句"已修"）
 
