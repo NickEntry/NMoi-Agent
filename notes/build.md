@@ -72,15 +72,16 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      22,916,634
-sha256    bfc9270d09d57fbdd3a975311185e534（前 32）
-commit    两份外部审查：十条 + 六条 + R-04/R-05（D554–D567）
-CI run   49437416024（ci）；android-check 49437416161 全绿
+字节      22,935,666
+sha256    d64c922ff363ab2163adbaea6b17066d（前 32）
+commit    两份外部审查全部收口：十条 + 十条（D554–D568）
+CI run   49507602191（ci）；verify 49507602141 全绿
+          android-check 不触发：D568 只改 .rs
 schema   v23（+1：messages(conv_id, unit_id) 索引，D539）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
           assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
-          `cmp` 与下载件一致（22,916,634 / bfc9270d）
+          `cmp` 与下载件一致（22,935,666 / d64c922f）
 快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525），
           这一版 4,359,238 字节（条数见包里那份的 fetched_at，这一轮没数）
 词表      assets/tokenizers/builtin-1017.json 在包里，解压后 **6,367,257 字节**
