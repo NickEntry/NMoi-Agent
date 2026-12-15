@@ -12141,3 +12141,79 @@ APK 22,955,390 / a3834028，JNI 110 全在、0 MISSING
 **未实测**：真机上打开「上下文日志」跑一轮，`context.log` 里应当每轮多一条
 "第 N 轮：消息 X 条…"；打开「请求日志」，`request.log` 里每次请求多一行
 "POST https://… → 200 · 123ms · 第 1 次"。进 `verification-sheet.md`。
+
+---
+
+## D574 Vault：AAD 绑定、文件名拒绝、随机临时名、按文件加锁（2026-12-15）
+
+第三份审查第 5 条。四处，都不大，但都是"悄悄错"的那一类。
+
+### 1. AES-GCM 没有 AAD
+
+`provider-A.bin` 与 `provider-B.bin` 互换之后两边都能正常解开——密文与文件名之间
+没有任何密码学绑定。同 UID 的容器能写 `vault/`，所以"换文件"是一个真实可用的手法：
+把 A 的密文放到 B 的位置，App 就会拿 A 的密钥去调 B 的供应商。
+
+现在 `updateAAD(文件名)`，save / load 一致。用**文件名**而不是裸 id：
+文件名是磁盘上那一份的身份，改过名就会 `AEADBadTag`。
+
+### 2. 文件名是静默过滤，不是拒绝
+
+`id.filter { it.isLetterOrDigit() || it == '-' || it == '_' }` 是**删字符**：
+`a/b` 与 `ab` 落到同一个 `provider-ab.bin`，两份密钥互相覆盖。用户看到的是
+"我配了两个供应商，只有一个的密钥是对的"，日志里一个字都没有。
+
+现在不合法返回 `null`，调用方当失败处理——让它当场失败，比让它悄悄写进另一个人的文件好。
+
+**顺带发现的一个真实冲突**：pool 的 id 是 `keys-<供应商 id>`，拼出来是
+`provider-keys-<id>.bin`。于是一个 id 恰好叫 `keys-openai` 的供应商，和 `openai` 的
+pool 落在同一个文件上；关掉多 Key 开关时，池里那份会被当成"那把唯一的密钥"读出来。
+现在 pool 走自己的前缀 `pool-<id>.bin`，两套 id 永远不相交。
+
+**中文是允许的**：`Char.isLetterOrDigit()` 对汉字返回 true。这一条写进了单测——
+免得以后有人"顺手加个 ASCII 限制"把中文供应商 id 弄坏。
+
+### 3. 固定 `.tmp` 名的并发竞态
+
+以前临时文件固定是 `<name>.tmp`：同一个 id 并发保存共用同一个临时文件，
+两次写入交错之后 rename，落下的是一份**混合密文**——坏得很安静，下次 load 才炸。
+现在 `File.createTempFile("vault-", ".tmp", dir)`，随机后缀。
+
+### 4. 同 id 没有锁
+
+`ConcurrentHashMap<String, ReentrantLock>`，键是**文件名**（不是 id）：
+它才是磁盘上那一份的身份，也天然把 `pool-x.bin` 与 `provider-x.bin` 分开。
+表只增不减——id 的数量是"用户配过几个供应商"，几十的量级，为它做回收要再加一把锁，
+等于把问题挪个位置。
+
+### 升级路径（这一条最要紧）
+
+加 AAD 之后，**旧的密文会解不开**，而那是用户手上唯一的一份供应商密钥——
+解不开就等于让升级把密钥弄丢。
+
+所以 `readEncrypted` 先试新格式，失败再试旧格式（不带 AAD），成功就**原地升级**
+（`writeEncrypted` 覆盖）。回落窗口由 `vault/.format` 标记控制：
+
+- 标记不存在 → 可能还有旧文件，允许回落；
+- 每次成功回落之后跑一遍 `retireLegacyIfDone`：目录里每个 `.bin` **只按新格式**试，
+  全都能解开就写标记，此后永久关掉回落。
+
+**为什么必须有这个开关**：回落同时是一个绕过口——把 `provider-A.bin` 改名成
+`provider-B.bin`，新格式解不开、旧格式却解得开，AAD 就白加了。
+开关是一次性的，全部升级完就关。
+
+`retireLegacyIfDone` 里**只取一次主密钥**：Keystore 是跨进程的，几十个文件各取一次会明显卡。
+
+### 验证
+
+```
+VaultProbe（Java 等价，纯逻辑）   → 20 passed
+FileTreeProbe / SafeToWriteProbe  → 18 / 13 passed
+VaultFileNameTest（CI，JVM 单测） → 10 条
+verify 49544764598 / android-check 49544764671 / ci 49544764680 → 全绿
+APK 22,958,754 / ee3039ec，JNI 110 全在、0 MISSING
+```
+
+**未实测（必须真机）**：AAD 那一条的真正效果——两个 `provider-*.bin` 互换之后应当解不开。
+本机没有 Keystore，跑不了。进 `verification-sheet.md`，同时要验旧格式回落：
+装旧版存一个密钥 → 升级 → 密钥照常可用、`vault/.format` 出现。
