@@ -1964,8 +1964,7 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
         // 非流式那一轮同样需要知道"发了什么、回了什么状态码"。
         // 用户关掉某个通道时，Kotlin 侧读到之后自己丢弃（`NLog` 已经那样做了），
         // 这一层不做判断：在这里判的话，开关一改就要重新装钩子。
-        let log_sink: nmoi_core::eventlog::Sink =
-            std::rc::Rc::new(|channel, tag, message| push_log(channel, tag, message));
+        let log_sink: nmoi_core::eventlog::Sink = std::rc::Rc::new(push_log);
         let turn = nmoi_core::eventlog::scope(log_sink, || match (sink, round_hook) {
             (Some(sink), Some(round)) => nmoi_core::progress::scope_with_round(sink, round, call),
             _ => call(),
