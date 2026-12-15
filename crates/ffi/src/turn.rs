@@ -151,7 +151,6 @@ fn partial_append(session: &str, text: &str, reasoning: &str) {
     }
 }
 
-
 // ---- 上下文 / 请求两条日志通道（D573 / 审查第 7 条）------------------------
 //
 // 为什么用缓冲 + 轮询，而不是 JNI 反向回调：与 partial 那套同一个理由。
@@ -2837,13 +2836,17 @@ mod tests {
     fn draining_the_log_buffer_empties_it() {
         push_log(nmoi_core::eventlog::Channel::Context, "Assemble", "第一批");
         let first = nmoi_log_drain_json();
-        let text = unsafe { std::ffi::CStr::from_ptr(first) }.to_string_lossy().to_string();
+        let text = unsafe { std::ffi::CStr::from_ptr(first) }
+            .to_string_lossy()
+            .to_string();
         unsafe { drop(std::ffi::CString::from_raw(first)) };
         assert!(text.contains("第一批"), "{text}");
 
         // 再取一次：那一批已经没了。
         let second = nmoi_log_drain_json();
-        let again = unsafe { std::ffi::CStr::from_ptr(second) }.to_string_lossy().to_string();
+        let again = unsafe { std::ffi::CStr::from_ptr(second) }
+            .to_string_lossy()
+            .to_string();
         unsafe { drop(std::ffi::CString::from_raw(second)) };
         assert!(!again.contains("第一批"), "取走之后不该还在：{again}");
         assert!(again.contains("\"rows\":[]"), "{again}");
@@ -2864,12 +2867,18 @@ mod tests {
         let rows = log_rows_lock();
         assert_eq!(rows.len(), LOG_BUFFER_MAX, "缓冲不该超过上限");
         assert!(
-            rows.front().map(|row| row.message.contains("第 3 条")).unwrap_or(false),
+            rows.front()
+                .map(|row| row.message.contains("第 3 条"))
+                .unwrap_or(false),
             "最旧的三条该被丢掉，实际第一条是：{:?}",
             rows.front().map(|row| &row.message)
         );
         assert!(
-            rows.back().map(|row| row.message.contains(&format!("第 {} 条", LOG_BUFFER_MAX + 2))).unwrap_or(false),
+            rows.back()
+                .map(|row| row
+                    .message
+                    .contains(&format!("第 {} 条", LOG_BUFFER_MAX + 2)))
+                .unwrap_or(false),
             "最新的那条必须还在"
         );
     }
@@ -2882,7 +2891,9 @@ mod tests {
         push_log(nmoi_core::eventlog::Channel::Request, "Http", "请求");
 
         let raw = nmoi_log_drain_json();
-        let text = unsafe { std::ffi::CStr::from_ptr(raw) }.to_string_lossy().to_string();
+        let text = unsafe { std::ffi::CStr::from_ptr(raw) }
+            .to_string_lossy()
+            .to_string();
         unsafe { drop(std::ffi::CString::from_raw(raw)) };
         assert!(text.contains("\"channel\":\"context\""), "{text}");
         assert!(text.contains("\"channel\":\"request\""), "{text}");

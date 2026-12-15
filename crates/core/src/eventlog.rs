@@ -135,10 +135,9 @@ mod tests {
         let count = Rc::new(RefCell::new(0usize));
         {
             let inner = Rc::clone(&count);
-            scope(
-                Rc::new(move |_, _, _| *inner.borrow_mut() += 1),
-                || context("Assemble", "在里面"),
-            );
+            scope(Rc::new(move |_, _, _| *inner.borrow_mut() += 1), || {
+                context("Assemble", "在里面")
+            });
         }
         // 出了作用域：再记一条不该进那个回调。
         context("Assemble", "在外面");
@@ -148,10 +147,9 @@ mod tests {
     #[test]
     fn a_panicking_sink_does_not_escape() {
         // 平台侧的回调写崩了不能把一轮请求带下去。
-        scope(
-            Rc::new(|_, _, _| panic!("回调里崩了")),
-            || context("Assemble", "这条会把回调弄崩"),
-        );
+        scope(Rc::new(|_, _, _| panic!("回调里崩了")), || {
+            context("Assemble", "这条会把回调弄崩")
+        });
         // 走到这里就说明没穿出来。
     }
 

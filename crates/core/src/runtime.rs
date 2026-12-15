@@ -686,7 +686,11 @@ impl<T: Transport> ChatClient<T> {
                             url_for_log,
                             status,
                             elapsed.as_millis(),
-                            if retryable { "，将重试" } else { "，不重试" }
+                            if retryable {
+                                "，将重试"
+                            } else {
+                                "，不重试"
+                            }
                         ),
                     );
                     last_error = Some(error);
@@ -705,7 +709,11 @@ impl<T: Transport> ChatClient<T> {
                             url_for_log,
                             error,
                             elapsed.as_millis(),
-                            if retryable { "，将重试" } else { "，不重试" }
+                            if retryable {
+                                "，将重试"
+                            } else {
+                                "，不重试"
+                            }
                         ),
                     );
                     last_error = Some(ChatError::Transport(error));

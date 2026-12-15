@@ -225,7 +225,13 @@ int main(void) {
         check(contains(caps, "\"abi_version\":1"), "capabilities 带 abi_version", caps);
         check(contains(caps, "\"turn\":true"), "capabilities 说 turn 已接（F2）", NULL);
         check(contains(caps, "\"cancel\":true"), "capabilities 说取消已接", NULL);
-        check(contains(caps, "\"https\":false"), "capabilities 如实说 https 不支持", NULL);
+        /* D573：core 自带 rustls，`https` 从 false 改成 true。
+           这一条以前钉的是"如实说 https 不支持"——那条契约已经作废。
+           现在钉的是"说支持，且说得出靠什么"：只写 true 不够，
+           绑定层要知道是它自己套 TLS 还是核心来，写错就是重复套一层。 */
+        check(contains(caps, "\"https\":true"), "capabilities 说 https 已支持（D573）", NULL);
+        check(contains(caps, "\"https_via\":\"rustls\""), "capabilities 说清 https 由 core 走 rustls",
+              NULL);
         schema_version = (long)extract_u64(caps, "\"schema_version\":");
         check(schema_version >= 3, "capabilities 带 schema_version（且不低于 v3）", caps);
         nmoi_string_free(caps);
