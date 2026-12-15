@@ -36,12 +36,18 @@ internal class ImportTooLarge(
     /** 已经写了多少（超限那一刻的计数，比 limit 大）。 */
     val writtenBytes: Long,
 ) : Exception(
-    "这个文件超过设定的上限（${mb(limitBytes)} MB，已读到 ${mb(writtenBytes)} MB）：" +
+    "这个文件超过设定的上限（${sizeLabel(limitBytes)}，已读到 ${sizeLabel(writtenBytes)}）：" +
         "去 设置 → 生成 → 导入体积上限 调大，或者换一个小一点的包",
 )
 
-/** 把字节数说成人话。`1.5 MB` / `820 KB`。 */
-internal fun mb(bytes: Long): String = when {
+/**
+ * 把字节数说成人话。`1.5 MB` / `820 KB`。
+ *
+ * 名字不叫 `mb`：`EnvirScreen` 与 `VoiceScreen` 里各有一个私有的 `mb(bytes)`，
+ * 而 Kotlin 的同包顶层函数与私有函数会撞成 "Conflicting overloads"
+ * （`private` 只限制可见性，不参与重载解析的区分）。
+ */
+internal fun sizeLabel(bytes: Long): String = when {
     bytes >= 1024L * 1024L * 1024L -> "%.1f GB".format(bytes / (1024.0 * 1024.0 * 1024.0))
     bytes >= 1024L * 1024L -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
     bytes >= 1024L -> "%.0f KB".format(bytes / 1024.0)
