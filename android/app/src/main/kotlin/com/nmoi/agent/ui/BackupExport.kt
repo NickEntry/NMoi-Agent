@@ -25,6 +25,16 @@ import java.util.Locale
  *
  * 这样包里是一份**能直接用的库**加一堆原样文件，解包即恢复，不需要额外解析。
  *
+ * # 可选加密（D575）
+ *
+ * 打包完之后，如果用户要加密，**整个 `.7z` 再套一层**（[BackupCrypto]）。
+ * 为什么不逐条加密：7z 的头里写着每条文件的名字，而名字本身就是信息
+ * （用了哪些技能、有几个工作区、有几个会话）——用户明确要"文件名一起加密"。
+ *
+ * 中间产物有两个：`stage/`（明文树）与 `<临时>.7z`（明文包）。加密之后
+ * 前者照常删，后者**也要删**——留着它就是一份没加密的完整备份。
+ * 加密输出写在调用方给的 `dest` 上，所以"明文包"只活在这个函数里。
+ *
  * # 清单写进包里
  *
  * 包里带一份 `backup.json`：版本、时间、这份备份收了哪几项、被排除的工作区。
@@ -48,6 +58,7 @@ internal object BackupExport {
         context: Context,
         dest: File,
         selection: BackupContent.Selection,
+        password: String? = null,
         onProgress: (String) -> Unit = {},
     ): Result<BackupExport.Report> = runCatching {
         if (!NativeBridge.loaded) error("原生层没加载")
@@ -96,9 +107,17 @@ internal object BackupExport {
             )
 
             // 4. 打包。
+            //
+            // 加密时先打到一份临时明文包，再整份加密到 `dest`——顺序不能反：
+            // 7z 写完之后才知道整包多大，而加密要整份读进来。
             onProgress("正在打包…")
+            val packed = if (password == null) {
+                dest
+            } else {
+                File(context.cacheDir, "nmoi-backup-plain-${System.currentTimeMillis()}.7z")
+            }
             val spec = JSONObject()
-                .put("dest", dest.absolutePath)
+                .put("dest", packed.absolutePath)
                 .put(
                     "entries",
                     JSONArray().also { array ->
@@ -124,11 +143,24 @@ internal object BackupExport {
             val envelope = JSONObject(NativeBridge.sevenzWriteJson(spec.toString()))
             if (!envelope.ok()) error("打包失败：${envelope.errorText()}")
 
+            // 5. 可选加密。
+            if (password != null) {
+                onProgress("正在加密…")
+                try {
+                    BackupCrypto.encrypt(packed, dest, password)
+                } finally {
+                    // 明文包删在这一层，不在外层：外层不知道它的存在，
+                    // 而它是一份**没有加密的完整备份**，留着比什么都不留糟。
+                    runCatching { if (packed.exists()) packed.delete() }
+                }
+            }
+
             Report(
                 bytes = dest.length(),
                 entries = collected,
                 verified = true,
                 kinds = selection.on.size,
+                encrypted = password != null,
             )
         } finally {
             // 里面是聊天记录与密钥：删迟一步就是一份明文副本留在缓存里。
@@ -141,11 +173,20 @@ internal object BackupExport {
         val entries: Int,
         val verified: Boolean,
         val kinds: Int,
+        /** 这一份是不是加密过的（D575）。界面要据此说清"这份包要密码"。 */
+        val encrypted: Boolean = false,
     )
 
-    /** 建议的文件名：`nmoi-备份-20261129-1430.7z`。 */
-    fun suggestedName(): String {
+    /**
+     * 建议的文件名：`nmoi-备份-20261129-1430.7z`。
+     *
+     * 加密的那一份加 `.enc` 后缀（`…-1430.7z.enc`）：用户在文件管理器里能一眼看出
+     * 哪份要密码。**不改内层扩展名**——它里面装的确实还是 7z，
+     * 只是外面又套了一层。
+     */
+    fun suggestedName(encrypted: Boolean = false): String {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
-        return "nmoi-备份-$stamp.7z"
+        val base = "nmoi-备份-$stamp.7z"
+        return if (encrypted) "$base.enc" else base
     }
 }

@@ -73,10 +73,25 @@ internal fun BackupScreen(
     var restoreMode by remember { mutableStateOf(BackupImport.Mode.Merge) }
     // 清单的摘要要在从内容页回来之后重读：用户可能刚改过。
     var summary by remember { mutableStateOf(BackupContent.load(context).summary()) }
+    /** 导出方式的选择框（D575）。null = 不显示。 */
+    var exportChoice by remember { mutableStateOf(false) }
+    /** 已经选了"加密导出"，正在输密码。 */
+    var exportPassword by remember { mutableStateOf<String?>(null) }
+    /** 导入时正在输密码的那一份包（D575）。null = 不显示密码框。 */
+    var passwordFor by remember { mutableStateOf<File?>(null) }
+    /** 输对了的密码。`restore` 要再解一次外层，所以不能只在 inspect 那一下用。 */
+    var restorePassword by remember { mutableStateOf<String?>(null) }
+    /** 密码框里那一句错（null = 还没错过）。 */
+    var passwordProblem by remember { mutableStateOf<String?>(null) }
+
+    // 这一次导出用的密码（null = 不加密）。由"加密导出"那条路在启动 SAF 之前设好。
+    var exportPasswordInUse by remember { mutableStateOf<String?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/x-7z-compressed"),
     ) { uri ->
+        val password = exportPasswordInUse
+        exportPasswordInUse = null
         if (uri == null) {
             busy = null
             return@rememberLauncherForActivityResult
@@ -91,6 +106,7 @@ internal fun BackupScreen(
                         context = context,
                         dest = temp,
                         selection = selection,
+                        password = password,
                     ) { step ->
                         busy = step
                     }.getOrElse { error(it.message ?: "备份失败") }
@@ -98,7 +114,8 @@ internal fun BackupScreen(
                         ?: error("打不开目标文件")
                     out.use { stream -> temp.inputStream().use { it.copyTo(stream) } }
                     "已备份 ${report.kinds} 项 · ${report.entries} 个文件 · " +
-                        formatBytes(report.bytes) + "（数据库已校验）"
+                        formatBytes(report.bytes) +
+                        (if (report.encrypted) "（已加密，数据库已校验）" else "（数据库已校验）")
                 }.also {
                     if (temp.exists()) temp.delete()
                 }
@@ -132,15 +149,102 @@ internal fun BackupScreen(
                     }
                     inspected.fold(
                         onSuccess = { inspection -> pending = file to inspection },
-                        onFailure = {
-                            file.delete()
-                            notice = "读不了这个包：${it.message}"
+                        onFailure = { failure ->
+                            if (failure is BackupImport.NeedsPassword) {
+                                // 加密包：先要密码。**文件留着**——用户输完密码要接着用。
+                                passwordFor = file
+                                notice = null
+                            } else {
+                                file.delete()
+                                notice = "读不了这个包：${failure.message}"
+                            }
                         },
                     )
                 },
                 onFailure = { notice = "导入失败：${it.message}" },
             )
         }
+    }
+
+    // ---- 导出方式（D575）----
+    if (exportChoice) {
+        ExportChoiceDialog(
+            onPick = { choice ->
+                exportChoice = false
+                when (choice) {
+                    ExportChoice.Plain -> exportLauncher.launch(BackupExport.suggestedName(false))
+                    // 加密导出：先去输密码，输完才启动 SAF。
+                    ExportChoice.Encrypted -> exportPassword = ""
+                }
+            },
+            onCancel = { exportChoice = false },
+        )
+    }
+
+    // ---- 导出密码（D575）----
+    // `exportPassword != null` 表示正在输。空串是"刚打开"，null 是"没打开"——
+    // 用 null 而不是 Boolean，是因为输完要把那一串带进 launcher 那一步。
+    exportPassword?.let {
+        ExportPasswordDialog(
+            onConfirm = { password ->
+                exportPassword = null
+                // 密码记住，SAF 回来之后才真正开始导出（用户可能还要选目录）。
+                exportPasswordInUse = password
+                exportLauncher.launch(BackupExport.suggestedName(true))
+            },
+            // 返回 = 回到选方式那一步，不是整段取消：用户可能只是想改成直接导出。
+            onBack = {
+                exportPassword = null
+                exportChoice = true
+            },
+        )
+    }
+
+    // ---- 导入密码（D575）----
+    passwordFor?.let { file ->
+        ImportPasswordDialog(
+            fileName = file.name,
+            busy = busy != null,
+            problem = passwordProblem,
+            onTry = { password ->
+                scope.launch {
+                    busy = "正在试密码…"
+                    passwordProblem = null
+                    // 真解一次：密码对不对只有解了才知道（GCM 没有"校验位"这种东西）。
+                    //
+                    // `inspect` 自己会解开外层再读清单，所以这里不需要先探一次——
+                    // 探一次等于解密两遍，而每遍都是几百毫秒的 PBKDF2。
+                    val result = withContext(Dispatchers.IO) {
+                        BackupImport.inspect(context, file, password)
+                    }
+                    busy = null
+                    result.fold(
+                        onSuccess = { inspection ->
+                            // 解开了：记住密码（restore 要再解一次），进确认页。
+                            restorePassword = password
+                            passwordFor = null
+                            pending = file to inspection
+                        },
+                        onFailure = { failure ->
+                            passwordProblem = when (failure) {
+                                is BackupCrypto.WrongPassword ->
+                                    "密码不对（也可能是这份备份被改过）"
+                                is BackupCrypto.Corrupt -> "这份备份不完整：${failure.message}"
+                                else -> failure.message ?: "解不开"
+                            }
+                        },
+                    )
+                }
+            },
+            onCancel = {
+                // 用户要的：取消就不导入，并且把残留清掉。
+                passwordFor = null
+                passwordProblem = null
+                restorePassword = null
+                runCatching { if (file.exists()) file.delete() }
+                notice = "已取消，那份备份没有导入"
+            },
+        )
     }
 
     pending?.let { (file, inspection) ->
@@ -167,6 +271,7 @@ internal fun BackupScreen(
                                 source = file,
                                 selection = selection,
                                 mode = restoreMode,
+                                password = restorePassword,
                             ) { step ->
                                 busy = step
                             }.getOrElse { error(it.message ?: "恢复失败") }
@@ -176,6 +281,9 @@ internal fun BackupScreen(
                     busy = null
                     pending = null
                     restoreMode = BackupImport.Mode.Merge
+                    // 密码用完就丢：它不该在这台机器上多活一秒。
+                    restorePassword = null
+                    passwordProblem = null
                     runCatching { file.delete() }
                     notice = result.fold(
                         onSuccess = { restoreNotice(it) },
@@ -266,7 +374,7 @@ internal fun BackupScreen(
                 ActionCard(
                     title = busy ?: "导出备份",
                     enabled = busy == null,
-                    onClick = { exportLauncher.launch(BackupExport.suggestedName()) },
+                    onClick = { exportChoice = true },
                 )
 
                 ActionCard(
@@ -337,7 +445,9 @@ internal fun BackupScreen(
                 Text(
                     text = "导出的是 .7z，数据库走 SQLite 备份 API 并在副本上校验过才发布；" +
                         "恢复会先读清单给你看，确认之后才写回。\n" +
-                        "密钥会进备份，但只有这台机器解得开——换机之后要重填。",
+                        "密钥会进备份，但只有这台机器解得开——换机之后要重填。\n" +
+                        "不加密的备份是明文的：里面有全部聊天记录。要带走或放到网盘，" +
+                        "选「加密导出」；密码不保存，忘了就打不开了。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp),

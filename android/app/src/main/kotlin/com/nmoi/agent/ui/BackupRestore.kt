@@ -53,6 +53,15 @@ internal fun BackupRestoreConfirm(
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+                // 加密包要说出来：用户刚才输过密码，这一句让"我在恢复哪一份"对得上。
+                if (inspection.encrypted) {
+                    Text(
+                        text = "已用你刚输的密码解开",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
                 // 方式选择（D474）：两段式，一个动作只有一颗能按。
                 //
                 // 为什么不用 switch：这两个是"二选一的方式"，不是"开或关"。

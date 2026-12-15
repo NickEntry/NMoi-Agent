@@ -295,9 +295,45 @@ internal object BackupImport {
         }
     }
 
-    /** 打开一个备份包，读它的说明与清单。不解压正文。 */
-    suspend fun inspect(context: Context, source: File): Result<Inspection> = runCatching {
+    /**
+     * 这个包要不要密码（D575）。
+     *
+     * **只看前 8 字节**，不问密码、不解密：判断"要不要弹密码框"不能依赖密码。
+     */
+    fun isEncrypted(source: File): Boolean = BackupCrypto.isEncrypted(source)
+
+    /**
+     * 打开一个备份包，读它的说明与清单。不解压正文。
+     *
+     * **加密包在这一层直接拒绝**，让调用方先要密码：没有密码就没有清单可读，
+     * 而"猜一个密码试试能不能解开"不该发生在这里。
+     *
+     * 但**给了密码就解开再读**：密码那一步已经验过一次（UI 那边试解成功才进来），
+     * 这里再解一次是因为 `inspect` 是独立入口，不该依赖"调用方刚解过"这种约定。
+     * 解出来的明文包在 `finally` 里删掉——它是一份完整的、没有加密的备份。
+     */
+    suspend fun inspect(
+        context: Context,
+        source: File,
+        password: String? = null,
+    ): Result<Inspection> = runCatching {
         if (!NativeBridge.loaded) error("原生层没加载（${NativeBridge.failureMessage ?: "未知原因"}）")
+        if (isEncrypted(source)) {
+            if (password.isNullOrEmpty()) throw NeedsPassword()
+            val plain = File(context.cacheDir, "nmoi-inspect-${System.currentTimeMillis()}.7z")
+            try {
+                BackupCrypto.decrypt(source, plain, password)
+                inspectPlain(context, plain, encrypted = true)
+            } finally {
+                runCatching { if (plain.exists()) plain.delete() }
+            }
+        } else {
+            inspectPlain(context, source, encrypted = false)
+        }
+    }
+
+    /** 读一份**已经解密**（或者本来就没加密）的包。 */
+    private fun inspectPlain(context: Context, source: File, encrypted: Boolean): Inspection {
         val manifest = readManifest(source)
             ?: error("这个文件里没有 $MANIFEST，不是本应用的备份包")
         val format = manifest.optInt("format", 0)
@@ -310,7 +346,7 @@ internal object BackupImport {
         // 条目清单：只数"能落到盘上的文件"，目录不算。有了它才能在按下去之前说清
         // "会收 312 个文件、48 MB"，而不是解完再发现。
         val entries = listEntries(source)
-        Inspection(
+        return Inspection(
             format = format,
             createdAt = manifest.optLong("created_at", 0L),
             kinds = kinds,
@@ -318,8 +354,17 @@ internal object BackupImport {
             bytes = source.length(),
             fileCount = entries.count { !it.isDir },
             unpackedBytes = entries.filter { !it.isDir }.sumOf { it.size },
+            encrypted = encrypted,
         )
     }
+
+    /**
+     * 这个包是加密的，得先给密码。
+     *
+     * 单独一个类型而不是一句话：调用方要能把它与"包坏了"分开——
+     * 前者弹密码框，后者说"换一份备份"。
+     */
+    class NeedsPassword : java.io.IOException("这是一份加密备份，需要密码")
 
     internal data class Inspection(
         val format: Int,
@@ -329,6 +374,8 @@ internal object BackupImport {
         val bytes: Long,
         val fileCount: Int,
         val unpackedBytes: Long,
+        /** 这一份是不是加密包（D575）。确认页据此说一句"已用你刚输的密码解开"。 */
+        val encrypted: Boolean = false,
     ) {
         /** 包里没有、但当前选择里有开着的项：这些导不回来。 */
         fun missing(selection: BackupContent.Selection): List<BackupContent.Kind> =
@@ -350,9 +397,55 @@ internal object BackupImport {
         source: File,
         selection: BackupContent.Selection,
         mode: Mode = Mode.Merge,
+        password: String? = null,
         onProgress: (String) -> Unit = {},
     ): Result<Report> = runCatching {
         if (!NativeBridge.loaded) error("原生层没加载")
+
+        // 加密包：先把外层解开成一份普通 `.7z`，之后走同一条路。
+        //
+        // 解出来的那份明文包**只活在这次调用里**，`finally` 里删掉
+        // （见下面 `outer` 的处理）——它是一份完整的、没有加密的备份。
+        val encrypted = isEncrypted(source)
+        var outer: File? = null
+        val working = if (encrypted) {
+            if (password.isNullOrEmpty()) throw NeedsPassword()
+            onProgress("正在解密…")
+            val plain = File(context.cacheDir, "nmoi-restore-plain-${System.currentTimeMillis()}.7z")
+            try {
+                BackupCrypto.decrypt(source, plain, password)
+            } catch (failure: Throwable) {
+                // 解不开就当场清掉半截文件：留着它既没用又是明文风险。
+                runCatching { if (plain.exists()) plain.delete() }
+                throw failure
+            }
+            outer = plain
+            plain
+        } else {
+            source
+        }
+
+        try {
+            restoreFrom(context, working, selection, mode, onProgress)
+        } finally {
+            outer?.let { runCatching { if (it.exists()) it.delete() } }
+        }
+    }
+
+    /**
+     * 真正落盘的那一段（D575 从 `restore` 里拆出来）。
+     *
+     * 拆开是为了让"解开外层"与"写回内容"各有一个 `finally`：
+     * 前者负责删明文包，后者负责删 staging。混在一个函数里，
+     * 任何一条早退路径都可能漏掉其中一个。
+     */
+    private suspend fun restoreFrom(
+        context: Context,
+        source: File,
+        selection: BackupContent.Selection,
+        mode: Mode,
+        onProgress: (String) -> Unit,
+    ): Report {
         val manifest = readManifest(source)
             ?: error("这个文件里没有 $MANIFEST，不是本应用的备份包")
         val format = manifest.optInt("format", 0)
