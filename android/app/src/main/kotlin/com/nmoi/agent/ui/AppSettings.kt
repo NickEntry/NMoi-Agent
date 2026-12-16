@@ -30,7 +30,7 @@ internal object AppSettings {
     private const val KEY_SUGGEST = "context.suggest"
     private const val KEY_ABSOLUTE = "context.absolute"
     private const val KEY_RESERVE = "context.reserve_output"
-    private const val KEY_FORM = "context.form"
+    private const val KEY_CONTEXT_MODE = "context.mode"
     private const val KEY_ROUTER_SMALL = "context.router.small"
     private const val KEY_ROUTER_LARGE = "context.router.large"
     private const val KEY_ROUTER_HUGE = "context.router.huge"
@@ -360,21 +360,29 @@ internal object AppSettings {
     }
 
     /**
-     * 上下文档位（D275）：一条内容**最多**留到什么程度。F1 全文 / F2 截断 / F3 占位 / F4 指针。
+     * 上下文管理档位（D576）：模型对上下文的**编辑权**到哪一档。
      *
-     * 它是**上限**：`router` 照常按内容类型逐条判，结果不许超过它。
-     * 只作用于**工具结果**——用户说的话、系统提示、工具定义、报错永远全文。
+     * `full` 全量保留（什么都不做，与普通 AI 客户端一样）/ `rule` 规则路由 /
+     * `mark` 模型打标 / `ash` 灰烬模式（完全编辑权）。
+     *
+     * **默认 `full`**：没选过的用户行为与普通客户端完全一致——不路由、不归档、
+     * 不给编辑工具。这是"默认不动用户的东西"。
+     *
+     * 会话级覆盖在 [ConversationContextMode]：这一条会话自己那一档优先，
+     * 没有就用这里的全局默认。
      */
-    const val DEFAULT_FORM = "F1"
-    val FORMS = listOf("F1", "F2", "F3", "F4")
+    const val DEFAULT_CONTEXT_MODE = "full"
+    val CONTEXT_MODES = listOf("full", "rule", "mark", "ash")
 
-    fun formLevel(context: Context): String {
-        val value = prefs(context).getString(KEY_FORM, DEFAULT_FORM).orEmpty()
-        return if (value in FORMS) value else DEFAULT_FORM
+    fun contextMode(context: Context): String {
+        val value = prefs(context).getString(KEY_CONTEXT_MODE, DEFAULT_CONTEXT_MODE).orEmpty()
+        return if (value in CONTEXT_MODES) value else DEFAULT_CONTEXT_MODE
     }
 
-    fun setFormLevel(context: Context, value: String) {
-        prefs(context).edit().putString(KEY_FORM, if (value in FORMS) value else DEFAULT_FORM).apply()
+    fun setContextMode(context: Context, value: String) {
+        prefs(context).edit()
+            .putString(KEY_CONTEXT_MODE, if (value in CONTEXT_MODES) value else DEFAULT_CONTEXT_MODE)
+            .apply()
     }
 
     /** 内容形态阈值（D275）：小 / 大 / 超大 + 头尾保留量。三个阈值必须递增。 */

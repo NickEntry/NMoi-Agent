@@ -64,7 +64,7 @@ internal object ToolingRepository {
     /**
      * 这个会话的归档目录（`sessions/<id>/archive`，D317）。
      *
-     * F2–F4 换掉的原文物化在这儿，标记行里写的是 `/archive/<hex>.txt`；
+     * 模式二及以上换掉的原文物化在这儿，标记行里写的是 `/archive/<hex>.txt`；
      * 文件工具与容器里的 `/archive` 都是这一份。
      *
      * 同样不 `mkdirs()`：`put_archive` 落文件时会建，容器起之前 `EnvirSpec` 也会建。

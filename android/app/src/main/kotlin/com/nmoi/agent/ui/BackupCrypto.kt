@@ -39,12 +39,11 @@ import javax.crypto.spec.SecretKeySpec
  *
  * **密文里绑了 AAD**（`NMOIENC1` + 迭代数 + salt + IV 那 40 字节原文）：
  * 改任何一个字节都会在解密时 AEADBadTag，而不是"用一个被改过的参数去解密"。
- * 这一条防的是"把迭代数从 600k 改成 1"那种降级——没有 AAD 时它照样能解出来。
+ * 这一条防的是"把迭代数改成 1"那种降级——没有 AAD 时它照样能解出来。
  *
  * # 密码学选择
  *
- * - **PBKDF2-HMAC-SHA256**，默认 600,000 轮。这个数不是拍的：OWASP 2023 对
- *   PBKDF2-HMAC-SHA256 的建议是 600k。手机上大约 0.3–0.6 秒，用户能接受。
+ * - **PBKDF2-HMAC-SHA256**，默认 210,000 轮（见 [DEFAULT_ITERATIONS] 那段：这个数是量出来的）。
  * - **AES-256-GCM**：带认证，改一个字节就失败，不需要另算 MAC。
  * - salt 16 字节、IV 12 字节，都来自 `SecureRandom`。
  *
@@ -57,7 +56,7 @@ import javax.crypto.spec.SecretKeySpec
  * 它们在 Android 上没有系统实现，要么引依赖（几 MB 的 .so），要么自己写。
  * 而 PBKDF2 是 JDK 自带的（`SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")`），
  * 从 Android 8（API 26，本项目的 minSdk）起就有。对一个"防备份被翻出来"的场景，
- * 600k 轮 PBKDF2 已经足够——真正的威胁是"网盘里的包被人拿到"，不是"有人有 GPU 农场
+ * 二十万轮 PBKDF2 已经足够——真正的威胁是"网盘里的包被人拿到"，不是"有人有 GPU 农场
  * 并且专门盯着你"。
  */
 internal object BackupCrypto {

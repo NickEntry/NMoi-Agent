@@ -660,8 +660,16 @@ internal object TurnRepository {
                 // 索引摘要（D322）：降级过的块要写一行索引，走「摘要」这个角色指定的模型。
                 // 没指定就不发这一块——那时标记只是一行标记，原文照样在 /archive 里（D317）。
                 .also { row -> summaryJson(context, databasePath)?.let { row.put("summary", it) } }
-                // 上下文档位与内容形态阈值（D275）。F1 = 跟以前一模一样。
-                .put("context_form", AppSettings.formLevel(context))
+                // 上下文管理档位（D576）：会话覆盖优先，否则全局默认。
+                // 判据只有一处（`effectiveContextMode`）——两处各判一次就会出现
+                // "面板写模式三、发出去是模式一"。
+                .put(
+                    "context_mode",
+                    effectiveContextMode(
+                        ConversationContextMode.loadOn(handle, sessionId),
+                        AppSettings.contextMode(context),
+                    ),
+                )
                 .put(
                     "router",
                     JSONObject()

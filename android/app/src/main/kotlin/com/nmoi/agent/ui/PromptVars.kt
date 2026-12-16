@@ -6,7 +6,7 @@ import android.content.Context
  * 默认模型提示词里的站位字符串（D316）。
  *
  * 提示词里写 `<ContextMode>` 这样的占位符，**发请求之前**换成当前状态，于是同一段提示词
- * 能按档位分叉：F1 老老实实写摘要，F3 / F4 因为原文还在、会话里也有编辑工具能补救，
+ * 能按档位分叉：模式一老老实实写摘要，模式三 / 四因为原文还在、会话里也有编辑工具能补救，
  * 就可以写得极短甚至不写。一份提示词套所有档位，只能按最保守的那档写，等于白花 token。
  *
  * 三条规矩：
@@ -17,7 +17,7 @@ import android.content.Context
  * 3. 界面上那一行「变量：…」只列这个角色真的会被填的那些——列了不填就是假开关。
  */
 internal object PromptVars {
-    /** 当前的上下文档位（F1 全文 / F2 截断 / F3 占位 / F4 指针）。 */
+    /** 当前的上下文管理档位（模式一 全量 / 二 规则 / 三 打标 / 四 灰烬）。 */
     const val CONTEXT_MODE = "<ContextMode>"
 
     private val TOKEN = Regex("<[A-Za-z][A-Za-z0-9_]*>")
@@ -40,7 +40,7 @@ internal object PromptVars {
         val out = LinkedHashMap<String, String>(names.size)
         names.forEach { name ->
             when (name) {
-                CONTEXT_MODE -> out[name] = AppSettings.formLevel(context)
+                CONTEXT_MODE -> out[name] = AppSettings.contextMode(context)
             }
         }
         return out

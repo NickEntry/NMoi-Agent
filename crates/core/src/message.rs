@@ -75,81 +75,72 @@ pub enum ContentForm {
     IndexOnly,
 }
 
-/// 上下文档位（D275）：一条内容**最多**能留到什么程度。
+/// 上下文管理档位（D576）：模型对上下文的**编辑权**到哪一档。
 ///
-/// 这不是"一律按这个来"：`router` 仍然按内容类型逐条判，只是**结果不许超过档位**。
-/// 比如档位 F2 时，40k 的日志按规则本该给 F4，被夹到 F2（头 1k + 尾 1k）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FormLevel {
-    /// F1：全文。默认，也是"不管"的那一档。
+/// 这不是"内容留多少"（那是 `router` + `ContentForm` 的事），而是
+/// **模型能对上下文做什么**。设计稿 `Context-Plans/context-modes-design-v1.1.md`
+/// 的四种模式：
+///
+/// | 档 | 是什么 | 模型能做什么 |
+/// |---|---|---|
+/// | 一 | 全量保留 | 什么都不做（与普通 AI 客户端一样） |
+/// | 二 | 规则路由 | 规则在写入时刻定形态，模型不参与 |
+/// | 三 | 模型决策 | 模型打标（`mark_context`），策略层执行 |
+/// | 四 | 灰烬模式 | 模型有完全编辑权（`ctx_*`） |
+///
+/// **默认是一**：用户没有明确选过的话，行为与普通客户端完全一致——
+/// 不路由、不归档、不给编辑工具。
+///
+/// `FormLevel`（F1–F4）以前占着这个名字，但它其实是"内容形态档"，
+/// 跟这里的编辑权是两件事（D183 记过这次混淆）。现在名字让出来了。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, PartialOrd, Ord)]
+pub enum ContextMode {
+    /// 模式一：全量保留。什么都不做。
     #[default]
     Full,
-    /// F2：截断 + 尾注。
-    Truncate,
-    /// F3：占位符。
-    Mask,
-    /// F4：只留一行指针。
-    Pointer,
+    /// 模式二：规则路由。写入时刻按规则定形态（`router` + `form` + `archive`）。
+    Rule,
+    /// 模式三：模型决策。模型打标，策略层在 epoch 边界执行。
+    Mark,
+    /// 模式四：灰烬模式。模型有完全编辑权。
+    Ash,
 }
 
-impl FormLevel {
-    /// 认 `F1`–`F4`（大小写都行）；认不出就是 F1——宁可多花 token，也别把内容悄悄换掉。
+impl ContextMode {
+    /// 认 `1`–`4` 或者 `full` / `rule` / `mark` / `ash`；认不出就是一。
+    ///
+    /// **认不出退到最低那一档**：宁可什么都不做，也别把用户的上下文悄悄改掉。
     pub fn parse(raw: &str) -> Self {
-        match raw.trim().to_ascii_uppercase().as_str() {
-            "F2" => Self::Truncate,
-            "F3" => Self::Mask,
-            "F4" => Self::Pointer,
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "2" | "rule" => Self::Rule,
+            "3" | "mark" => Self::Mark,
+            "4" | "ash" => Self::Ash,
             _ => Self::Full,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Full => "F1",
-            Self::Truncate => "F2",
-            Self::Mask => "F3",
-            Self::Pointer => "F4",
+            Self::Full => "full",
+            Self::Rule => "rule",
+            Self::Mark => "mark",
+            Self::Ash => "ash",
         }
     }
 
-    /// 这个档位最多允许到哪种形态。
-    pub fn ceiling(self, head_tokens: u32, tail_tokens: u32) -> ContentForm {
-        match self {
-            Self::Full => ContentForm::Full,
-            Self::Truncate => ContentForm::Truncated {
-                head_tokens,
-                tail_tokens,
-            },
-            Self::Mask => ContentForm::Masked,
-            Self::Pointer => ContentForm::Pointer,
-        }
+    /// 这一档做不做规则路由（模式二及以上）。
+    pub fn routes_forms(self) -> bool {
+        self >= Self::Rule
     }
 
-    /// 把路由结论**夹**到档位以内：结论比档位更狠（留得更少）就抬回档位那一档。
-    ///
-    /// 判据按"留多少原文"排：Full > Truncated > Masked > Pointer > IndexOnly。
-    /// 夹的时候用档位自己的头尾预算，不用结论里那份——结论可能是按 40k 算的。
-    ///
-    /// 注意：**"大不大"那三条规则不走这里**（`Huge` / `Large` / `Medium` 直接用档位那一档），
-    /// 因为档位就是回答"多大算大、大了留多少"的那一层。这里管的是内容形态的判定
-    /// （二进制 / 重复 / 空）——它们不该因为档位低就被降成"截断一段二进制"。
-    pub fn cap(self, form: ContentForm, head_tokens: u32, tail_tokens: u32) -> ContentForm {
-        fn rank(form: ContentForm) -> u8 {
-            match form {
-                ContentForm::Full => 4,
-                ContentForm::Truncated { .. } => 3,
-                ContentForm::Masked => 2,
-                ContentForm::Pointer => 1,
-                ContentForm::IndexOnly => 0,
-            }
-        }
-        let ceiling = self.ceiling(head_tokens, tail_tokens);
-        // 排名是"留多少原文"：Full 最高。结论比档位**留得少**（更狠）就抬回档位。
-        if rank(form) < rank(ceiling) {
-            ceiling
-        } else {
-            form
-        }
+    /// 这一档给不给模型打标工具（模式三及以上）。
+    pub fn allows_mark(self) -> bool {
+        self >= Self::Mark
+    }
+
+    /// 这一档给不给模型完全编辑权（模式四）。
+    pub fn allows_edit(self) -> bool {
+        self >= Self::Ash
     }
 }
 
@@ -1664,5 +1655,53 @@ mod tests {
         let round: Message =
             serde_json::from_value(serde_json::to_value(flagged).unwrap()).unwrap();
         assert!(round.incomplete);
+    }
+
+    // ---- 上下文管理档位（D576）----
+
+    #[test]
+    fn context_mode_parses_both_wire_forms() {
+        assert_eq!(ContextMode::parse("full"), ContextMode::Full);
+        assert_eq!(ContextMode::parse("rule"), ContextMode::Rule);
+        assert_eq!(ContextMode::parse("mark"), ContextMode::Mark);
+        assert_eq!(ContextMode::parse("ash"), ContextMode::Ash);
+        assert_eq!(ContextMode::parse("2"), ContextMode::Rule);
+        assert_eq!(ContextMode::parse("3"), ContextMode::Mark);
+        assert_eq!(ContextMode::parse("4"), ContextMode::Ash);
+        // 认不出退到最低那一档：宁可什么都不做，也别把上下文悄悄改掉。
+        assert_eq!(ContextMode::parse("F4"), ContextMode::Full);
+        assert_eq!(ContextMode::parse(""), ContextMode::Full);
+        assert_eq!(ContextMode::parse("什么都不是"), ContextMode::Full);
+    }
+
+    #[test]
+    fn context_mode_defaults_to_full() {
+        // 默认必须是"什么都不做"——没选过档位的会话与普通 AI 客户端一样。
+        assert_eq!(ContextMode::default(), ContextMode::Full);
+        assert!(!ContextMode::Full.routes_forms());
+    }
+
+    #[test]
+    fn context_mode_gates_are_ordered() {
+        // 模式二及以上才做规则路由。
+        assert!(ContextMode::Rule.routes_forms());
+        assert!(ContextMode::Mark.routes_forms());
+        assert!(ContextMode::Ash.routes_forms());
+        // 模式三及以上才给打标工具。
+        assert!(!ContextMode::Rule.allows_mark());
+        assert!(ContextMode::Mark.allows_mark());
+        assert!(ContextMode::Ash.allows_mark());
+        // 只有模式四给完全编辑权。
+        assert!(!ContextMode::Mark.allows_edit());
+        assert!(ContextMode::Ash.allows_edit());
+    }
+
+    #[test]
+    fn context_mode_wire_names_are_stable() {
+        // 这两个词是 wire 契约：Kotlin 的 AppSettings 与 FFI 的 parse 都按它们对表。
+        assert_eq!(ContextMode::Full.as_str(), "full");
+        assert_eq!(ContextMode::Rule.as_str(), "rule");
+        assert_eq!(ContextMode::Mark.as_str(), "mark");
+        assert_eq!(ContextMode::Ash.as_str(), "ash");
     }
 }

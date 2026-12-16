@@ -188,7 +188,7 @@ internal fun ExportPasswordDialog(
  * 与导出那块不同：这里**没有"返回上一步"**，只有"取消"——取消就是整份包不要了
  * （调用方负责删掉缓存里那份副本）。密码错了留在这一屏，说清是哪一种错。
  *
- * `onTry` 是异步的：解一次 600k 轮 PBKDF2 要几百毫秒，界面要能显示"正在试…"。
+ * `onTry` 是异步的：解一次 PBKDF2 要几百毫秒，界面要能显示"正在试…"。
  */
 @Composable
 internal fun ImportPasswordDialog(

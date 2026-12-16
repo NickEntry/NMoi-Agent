@@ -317,8 +317,9 @@ struct TurnInput {
     image_temp_limit: u32,
     /// 允不允许把远程图片链接直接发出去（D552，模型编辑页那一格）。默认关。
     remote_images: bool,
-    /// 上下文档位（D275）：`F1`–`F4`。默认 F1（跟以前一模一样）。
-    form_level: nmoi_core::message::FormLevel,
+    /// 上下文管理档位（D576）：`full` / `rule` / `mark` / `ash`（或 `1`–`4`）。
+    /// 默认 `full` = 什么都不做（与普通 AI 客户端一样）。
+    context_mode: nmoi_core::message::ContextMode,
     /// 世界书（D279 / D281）：整份 JSON 解析后**合并成一册**再往下走。
     /// 多册与单册在这一层看不出差别，`plan` 只认条目。
     lorebook: Option<nmoi_core::lorebook::LorebookData>,
@@ -705,8 +706,8 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
         ),
         image_temp_limit: optional_u64(&root, "image_temp_limit")?.unwrap_or(0) as u32,
         remote_images: optional_bool(&root, "remote_images")?.unwrap_or(false),
-        form_level: nmoi_core::message::FormLevel::parse(
-            &optional_str(&root, "context_form")?.unwrap_or_default(),
+        context_mode: nmoi_core::message::ContextMode::parse(
+            &optional_str(&root, "context_mode")?.unwrap_or_default(),
         ),
         // 世界书：解析失败**点名报错**，不静默跳过——用户会以为设定生效了。
         // 多册（`{"books":[…]}`）与老的单册在这里都收；多册只合并启用册的条目。
@@ -1887,7 +1888,7 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
             },
             // 这条路只跑新的一轮，不涉及"重试落成哪一版"；重试走 `regenerate_turn`。
             allow_new_version: true,
-            form_level: input.form_level,
+            context_mode: input.context_mode,
             router: input.router,
             lorebook: input.lorebook.as_ref(),
             annotations: input.annotations.as_ref(),
@@ -2350,7 +2351,7 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
             cancel: &cancel,
             plan: None,
             envir: input.envir.as_ref(),
-            form_level: input.form_level,
+            context_mode: input.context_mode,
             router: input.router,
             lorebook: input.lorebook.as_ref(),
             annotations: input.annotations.as_ref(),

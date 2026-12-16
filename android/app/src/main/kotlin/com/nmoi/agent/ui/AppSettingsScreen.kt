@@ -103,7 +103,7 @@ internal fun AppSettingsScreen(
     var autoCompress by remember { mutableStateOf(AppSettings.autoCompress(context)) }
     var reserveText by remember { mutableStateOf(AppSettings.reserveOutput(context).toString()) }
     // 上下文档位与内容形态阈值（D275）。
-    var formLevel by remember { mutableStateOf(AppSettings.formLevel(context)) }
+    var contextMode by remember { mutableStateOf(AppSettings.contextMode(context)) }
     var smallText by remember { mutableStateOf(routerText(context, "context.router.small", AppSettings.DEFAULT_ROUTER_SMALL)) }
     var largeText by remember { mutableStateOf(routerText(context, "context.router.large", AppSettings.DEFAULT_ROUTER_LARGE)) }
     var hugeText by remember { mutableStateOf(routerText(context, "context.router.huge", AppSettings.DEFAULT_ROUTER_HUGE)) }
@@ -721,37 +721,37 @@ internal fun AppSettingsScreen(
                 SettingsCard(modifier = Modifier.padding(top = 10.dp)) {
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                         Text(
-                            text = "上下文档位",
+                            text = "上下文管理档位",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "F1 全文 / F2 截断 / F3 占位 / F4 只留一行指针",
+                            text = "模式一 全量保留 / 模式二 规则路由 / 模式三 模型打标 / 模式四 灰烬模式",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Row(modifier = Modifier.padding(top = 10.dp)) {
                             listOf(
-                                "F1" to "全文",
-                                "F2" to "截断",
-                                "F3" to "占位",
-                                "F4" to "指针",
-                            ).forEachIndexed { index, (level, label) ->
+                                "full" to "一 全量",
+                                "rule" to "二 规则",
+                                "mark" to "三 打标",
+                                "ash" to "四 灰烬",
+                            ).forEachIndexed { index, (mode, label) ->
                                 if (index > 0) Spacer(Modifier.width(8.dp))
-                                SettingChip(label = "$level $label", selected = formLevel == level) {
-                                    AppSettings.setFormLevel(context, level)
-                                    formLevel = AppSettings.formLevel(context)
-                                    notice = when (level) {
-                                        "F1" -> "档位 F1：工具结果一律全文"
-                                        "F2" -> "档位 F2：大的工具结果只留头尾"
-                                        "F3" -> "档位 F3：大的工具结果换成占位符"
-                                        else -> "档位 F4：大的工具结果只留一行指针"
+                                SettingChip(label = label, selected = contextMode == mode) {
+                                    AppSettings.setContextMode(context, mode)
+                                    contextMode = AppSettings.contextMode(context)
+                                    notice = when (mode) {
+                                        "full" -> "模式一：什么都不做，与普通 AI 客户端一样"
+                                        "rule" -> "模式二：规则路由，大的工具结果按规则换形态"
+                                        "mark" -> "模式三：模型打标，策略层执行"
+                                        else -> "模式四：灰烬模式，模型有完全编辑权"
                                     }
                                 }
                             }
                         }
 
-                        // 内容形态阈值：F1 时用不上，但值留着（切回 F2 还是上次那份）。
+                        // 内容形态阈值：模式一时用不上，但值留着（切回模式二还是上次那份）。
                         Text(
                             text = "内容形态阈值（token）",
                             style = MaterialTheme.typography.bodyMedium,
@@ -759,7 +759,7 @@ internal fun AppSettingsScreen(
                             modifier = Modifier.padding(top = 14.dp),
                         )
                         Text(
-                            text = "小 / 大 / 超大 必须递增；头 / 尾 是 F2 截断各留多少",
+                            text = "小 / 大 / 超大 必须递增；头 / 尾 是截断时各留多少",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

@@ -446,6 +446,10 @@ internal fun ChatScreen(
     var plusMenu by remember { mutableStateOf(false) }
     /** 「＋ → 世界书」那一层：勾哪几册真正生效（2026-11-08）。 */
     var lorebookPick by remember { mutableStateOf(false) }
+    /** 「＋ → 独特功能」（D576）：只对这一条会话生效的那几项设置。 */
+    var uniqueOpen by remember { mutableStateOf(false) }
+    /** 这一条会话自己的上下文管理档位（null = 跟随全局）。 */
+    var ownContextMode by remember { mutableStateOf<String?>(null) }
     /** 这一轮可勾的世界书册 + 当前助手勾了哪几册（`null` = 没设置过 → 全勾）。 */
     var bookOptions by remember { mutableStateOf(listOf<BookRow>()) }
     /**
@@ -1566,7 +1570,7 @@ internal fun ChatScreen(
         selecting || modelSheet || thinkingSheet || queueSheet || todoSheet || plusMenu || regenFailure != null ||
         stopPrompt != null || toolsPanel || filesPanel || filesPreview != null ||
             archivePreview != null || recording != null || searchOpen || asrOpen ||
-            annotationsSheet
+            annotationsSheet || uniqueOpen
     BackHandler(enabled = overlayOpen) {
         when {
             // 录音（D519）先收：按返回等于"这段不要了"。不拦的话它会退到抽屉/退出应用，
@@ -1581,6 +1585,7 @@ internal fun ChatScreen(
             // 停止之后那一问同理：关掉等于替他选了"留着这一版"。
             stopPrompt != null -> Unit
             // 顺序 = 叠放顺序，从上往下退：先关最后打开的那一层。
+            uniqueOpen -> uniqueOpen = false
             plusMenu -> plusMenu = false
             queueSheet -> queueSheet = false
             todoSheet -> todoSheet = false
@@ -2737,6 +2742,10 @@ internal fun ChatScreen(
                     plusMenu = false
                     onOpenSkills()
                 },
+                onOpenUnique = {
+                    plusMenu = false
+                    uniqueOpen = true
+                },
                 onDismiss = { plusMenu = false },
             )
         }
@@ -2811,6 +2820,56 @@ internal fun ChatScreen(
                     }
                 },
                 onDismiss = { compressOpen = false },
+            )
+        }
+
+        if (uniqueOpen) {
+            // 独特功能（D576）：只对这一条会话生效的那几项设置。
+            //
+            // 读会话那一份要开库（挂起），所以放在 LaunchedEffect 里；
+            // 面板本身只在拿到值之后画，免得"跟随"那颗闪一下又变。
+            LaunchedEffect(uniqueOpen, sessionId) {
+                ownContextMode = sessionId?.let { sid ->
+                    withContext(Dispatchers.IO) {
+                        ConversationContextMode.load(databasePath, sid)
+                    }.getOrNull()
+                }
+            }
+            UniqueFeaturesSheet(
+                globalMode = AppSettings.contextMode(context),
+                ownMode = ownContextMode,
+                onMode = { picked ->
+                    val sid = sessionId
+                    if (sid == null) {
+                        notice = "还没有会话：先发一句话再改这一项"
+                    } else {
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                if (picked == null) {
+                                    ConversationContextMode.clear(databasePath, sid)
+                                } else {
+                                    ConversationContextMode.save(databasePath, sid, picked)
+                                }
+                            }
+                            result.fold(
+                                onSuccess = {
+                                    ownContextMode = picked
+                                    notice = if (picked == null) {
+                                        "这一条会话回到跟随全局（${modeLabel(AppSettings.contextMode(context))}）"
+                                    } else {
+                                        "这一条会话：${modeLabel(picked)}"
+                                    }
+                                },
+                                onFailure = { notice = "没存上：${it.message}" },
+                            )
+                        }
+                    }
+                },
+                ownNote = null,
+                onNote = { notice = "工具描述还没接（下一步做）" },
+                onFillNotes = { notice = "补描述还没接（下一步做）" },
+                filling = null,
+                onDismiss = { uniqueOpen = false },
             )
         }
 
@@ -9287,6 +9346,8 @@ private fun AddSheet(
     onOpenLorebook: () -> Unit,
     /** 进「技能」那一页（D444）。与设置 → 应用设置 → 技能是同一屏。 */
     onOpenSkills: () -> Unit,
+    /** 「独特功能」（D576）：只对**这一条会话**生效的那几项设置。 */
+    onOpenUnique: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     SheetFrame(title = "添加", onDismiss = onDismiss) {
@@ -9330,6 +9391,10 @@ private fun AddSheet(
             AddRow(ActionIcons.Mic, "语音转写", asrLabel) { onAsr() }
             RowDivider(leading = 20.dp)
             AddRow(ActionIcons.Database, "世界书", lorebookValue) { onOpenLorebook() }
+            RowDivider(leading = 20.dp)
+            // 独特功能（D576）：这一页改的每一项都是**这一条会话**的——
+            // 与设置页里的同名项是两层，所以入口放在「＋」里、贴着会话。
+            AddRow(ActionIcons.Puzzle, "独特功能", "跟随会话") { onOpenUnique() }
         }
     }
 }

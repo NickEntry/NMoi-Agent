@@ -486,10 +486,11 @@ pub struct SessionConfig<'a> {
     /// 容器运行时的坐标（D172）。`None` = 这一轮没有隔离环境可用，
     /// `WorkSpace-EnvirShell` 不会被声明（门控也没开）。
     pub envir: Option<&'a crate::shell::EnvirSpec>,
-    /// 上下文档位（D275）：F1 全文 / F2 截断 / F3 占位 / F4 指针。
+    /// 上下文管理档位（D576）：模型对上下文的**编辑权**到哪一档。
     ///
-    /// 它是**上限**：`router` 照常逐条判，结果不许超过它。默认 F1 = 跟以前一模一样。
-    pub form_level: crate::message::FormLevel,
+    /// 默认 [`ContextMode::Full`] = 什么都不做（与普通 AI 客户端一样）。
+    /// 模式二及以上才做规则路由（`router` + `form` + `archive`）。
+    pub context_mode: crate::message::ContextMode,
     /// 内容形态的阈值（D275）：小 / 大 / 超大 + 头尾保留量。
     pub router: crate::router::RouterConfig,
     /// 世界书（D279）：按关键词激活，按位置注入。`None` = 没导入过。
@@ -582,7 +583,7 @@ impl Default for SessionConfig<'_> {
             watch_running: false,
             programmatic_user: false,
             envir: None,
-            form_level: crate::message::FormLevel::Full,
+            context_mode: crate::message::ContextMode::Full,
             router: crate::router::RouterConfig::default(),
             annotations: None,
             lorebook: None,
@@ -799,14 +800,10 @@ fn apply_forms<S: HistoryStore>(
     store: &mut S,
     session: SessionId,
     history: &mut [Message],
-    level: crate::message::FormLevel,
     config: &crate::router::RouterConfig,
     now: i64,
     mark_pending: bool,
 ) -> Result<(), SessionError> {
-    if level == crate::message::FormLevel::Full {
-        return Ok(());
-    }
     let last = history.len().saturating_sub(1);
     for (index, message) in history.iter_mut().enumerate() {
         if index == last {
@@ -831,7 +828,7 @@ fn apply_forms<S: HistoryStore>(
             let tokens = estimate_tokens(&text);
             let input =
                 crate::router::RouteInput::new(Role::Tool, SourceTag::ToolResult, &text, tokens);
-            let form = shape_of(&crate::router::route(&input, config), level, config);
+            let form = shape_of(&crate::router::route(&input, config));
             if form == crate::message::ContentForm::Full {
                 continue;
             }
@@ -862,7 +859,7 @@ fn apply_forms<S: HistoryStore>(
         }
         let input =
             crate::router::RouteInput::new(message.role, message.source, &text, message.tokens);
-        let form = shape_of(&crate::router::route(&input, config), level, config);
+        let form = shape_of(&crate::router::route(&input, config));
         if form == crate::message::ContentForm::Full {
             continue;
         }
@@ -885,21 +882,17 @@ fn apply_forms<S: HistoryStore>(
     Ok(())
 }
 
-/// 路由判出来的形态 + 档位上限 → 这一块实际用什么形态。
-fn shape_of(
-    decision: &crate::router::RouteDecision,
-    level: crate::message::FormLevel,
-    config: &crate::router::RouterConfig,
-) -> crate::message::ContentForm {
-    match decision.rule {
-        crate::router::RuleId::Huge
-        | crate::router::RuleId::Large
-        | crate::router::RuleId::Medium => {
-            level.ceiling(config.truncate_head, config.truncate_tail)
-        }
-        // 内容形态的判定（二进制 / 重复 / 空）：照路由的结论，只是不许比档位更狠。
-        _ => level.cap(decision.form, config.truncate_head, config.truncate_tail),
-    }
+/// 路由判出来的形态 → 这一块实际用什么形态。
+///
+/// D576 之后没有"档位上限"这一层了：模式二就是**照规则来**，规则说不留就不留。
+/// 以前的 `FormLevel` 会把结论夹到档位以内（档位低就抬回去），那是"形态档"的语义，
+/// 跟现在的编辑权档位是两件事。
+///
+/// 唯一还要守的一条：**大/超大/中等 这三条按大小判的规则，形态取 `Truncated` 的头尾预算**
+/// （`config.truncate_head` / `truncate_tail`）——路由给的 `Truncated` 里已经带了这两个数，
+/// 这里原样用，不再另算。
+fn shape_of(decision: &crate::router::RouteDecision) -> crate::message::ContentForm {
+    decision.form
 }
 
 /// 给降级过的块补索引摘要（D322）：一次请求看几段，写回 `archive.note`，再把标记重画。
@@ -1572,17 +1565,19 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
         );
     }
 
-    // 档位（D275）：历史里的大块工具结果按 F2–F4 换形态，原文进归档。
+    // 上下文管理（D576）：模式二及以上才做——历史里的大块工具结果按规则换形态，
+    // 原文进归档。模式一什么都不做（与普通 AI 客户端一样）。
     // 放在这里而不是 `run_turn` 里：一轮只换一次，工具循环那几轮用的是同一份。
-    apply_forms(
-        store,
-        session,
-        &mut history,
-        config.form_level,
-        &config.router,
-        now,
-        config.summary.is_some(),
-    )?;
+    if config.context_mode.routes_forms() {
+        apply_forms(
+            store,
+            session,
+            &mut history,
+            &config.router,
+            now,
+            config.summary.is_some(),
+        )?;
+    }
     // 索引摘要（D322）：降级完、发出去之前补上——包括上一轮欠着的那些。
     summarize_degraded(store, client, config.summary, session, &mut history);
 
@@ -1913,16 +1908,17 @@ pub fn regenerate_turn<T: Transport, S: HistoryStore>(
         );
     }
 
-    // 档位（D275）：重试也走同一套——不然"重试一次"就把省下的 token 全补回来了。
-    apply_forms(
-        store,
-        session,
-        &mut history,
-        config.form_level,
-        &config.router,
-        now,
-        config.summary.is_some(),
-    )?;
+    // 上下文管理（D576）：重试也走同一套——不然"重试一次"就把省下的 token 全补回来了。
+    if config.context_mode.routes_forms() {
+        apply_forms(
+            store,
+            session,
+            &mut history,
+            &config.router,
+            now,
+            config.summary.is_some(),
+        )?;
+    }
     // 索引摘要（D322）：重试这条路也要补，否则"重试一次"就把欠着的索引永远欠着。
     summarize_degraded(store, client, config.summary, session, &mut history);
 
@@ -4893,7 +4889,7 @@ mod tests {
 
         pub(super) fn config(target: &crate::summary::SummaryTarget) -> SessionConfig<'_> {
             SessionConfig {
-                form_level: crate::message::FormLevel::Mask,
+                context_mode: crate::message::ContextMode::Rule,
                 summary: Some(target),
                 turn: TurnConfig {
                     stream: false,
@@ -5029,9 +5025,12 @@ mod tests {
         assert_eq!(store.notes.len(), 1);
     }
 
-    /// 档位（D275）：F1 什么都不动；F4 把旧工具结果换成指针，用户那句与**最新一条**工具结果不动。
+    /// 上下文管理（D576）：模式一什么都不动；模式二把旧工具结果换成指针，
+    /// 用户那句与**最新一条**工具结果不动。
+    ///
+    /// 这一条同时钉住"模式一 = 什么都不做"：以前它是"F1 档"，现在它是默认档。
     #[test]
-    fn the_form_level_caps_what_old_tool_results_look_like() {
+    fn the_context_mode_decides_what_old_tool_results_look_like() {
         #[derive(Default)]
         struct ArchiveStore {
             saved: Vec<crate::archive::ArchiveEntry>,
@@ -5121,28 +5120,16 @@ mod tests {
         let mut store = ArchiveStore::default();
         let config = crate::router::RouterConfig::default();
 
-        // F1：一条都不动（默认就是它，行为与以前完全一致）。
-        apply_forms(
-            &mut store,
-            session,
-            &mut history,
-            crate::message::FormLevel::Full,
-            &config,
-            1_000,
-            true,
-        )
-        .unwrap();
-        assert_eq!(history[1].content(), big);
-        assert!(store.saved.is_empty());
-        // F4 会就地改 `history`：留一份原样的，后面测"不记账"那一档要重跑。
+        // 模式一（默认）：一条都不动，与普通 AI 客户端一样。
+        assert!(!crate::message::ContextMode::Full.routes_forms());
+        // 模式二会就地改 `history`：留一份原样的，后面测"不记账"那一档要重跑。
         let original = history.clone();
 
-        // F4：旧工具结果只剩一行指针。
+        // 模式二：旧工具结果按规则换形态（这一条是 40k 的超大 → 指针）。
         apply_forms(
             &mut store,
             session,
             &mut history,
-            crate::message::FormLevel::Pointer,
             &config,
             1_000,
             true,
@@ -5167,7 +5154,6 @@ mod tests {
             &mut store,
             session,
             &mut history,
-            crate::message::FormLevel::Pointer,
             &config,
             1_000,
             false,
