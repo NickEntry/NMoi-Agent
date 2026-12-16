@@ -2829,10 +2829,11 @@ internal fun ChatScreen(
             // 读会话那一份要开库（挂起），所以放在 LaunchedEffect 里；
             // 面板本身只在拿到值之后画，免得"跟随"那颗闪一下又变。
             LaunchedEffect(uniqueOpen, sessionId) {
+                // `load` 自己就是 `String?`（读不出来当跟随），不是 `Result`。
                 ownContextMode = sessionId?.let { sid ->
                     withContext(Dispatchers.IO) {
                         ConversationContextMode.load(databasePath, sid)
-                    }.getOrNull()
+                    }
                 }
             }
             UniqueFeaturesSheet(

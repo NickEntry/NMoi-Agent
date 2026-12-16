@@ -5126,15 +5126,7 @@ mod tests {
         let original = history.clone();
 
         // 模式二：旧工具结果按规则换形态（这一条是 40k 的超大 → 指针）。
-        apply_forms(
-            &mut store,
-            session,
-            &mut history,
-            &config,
-            1_000,
-            true,
-        )
-        .unwrap();
+        apply_forms(&mut store, session, &mut history, &config, 1_000, true).unwrap();
         assert_eq!(store.saved.len(), 1, "只有那一条旧的进了归档");
         assert!(
             history[1].content().starts_with("[archived "),
@@ -5150,15 +5142,7 @@ mod tests {
         // 记了也没人补——界面上那行"待补 N 段"就是个不会消失的噪音（D323 的补丁）。
         let mut history = original;
         let mut store = ArchiveStore::default();
-        apply_forms(
-            &mut store,
-            session,
-            &mut history,
-            &config,
-            1_000,
-            false,
-        )
-        .unwrap();
+        apply_forms(&mut store, session, &mut history, &config, 1_000, false).unwrap();
         assert_eq!(store.saved.len(), 1, "该归档的照样归档");
         assert!(store.pending.is_empty(), "没人补的时候不该记这笔账");
     }
