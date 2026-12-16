@@ -12483,3 +12483,19 @@ core 新增 9 条 note 单测
    但界面上那一块输入框还没看）；
 3. **还差**：文本协议的 `tooldefs::instructions` 没走 `with_note_param`（结构化那一支走了）；
 4. **未实测**：真机上三态切换、补描述一次请求、编辑页改描述。
+
+## D578 D577 两处尾巴：文本协议补 `title` + 编辑页摆出 `<nmoi:note>`（2026-12-16）
+
+1. **文本协议也吃 `with_note_param`**：
+   - `crates/ffi/src/turn.rs` 的 `text_protocol_system`：先 `tooldefs::apply` 覆写，再
+     `tools::with_note_param(&mut specs, input.tool_notes)`，最后 `tooldefs::instructions(specs, &[])`。
+     顺序与结构化那一支一致（覆写先、加参数后），免得世界书一改参数就把 `title` 顶掉。
+   - `TurnPlan` / `Freeze` 加 `tool_notes: bool`（`apply` 顺手写 `request.tool_notes`）；
+     `TurnPlan::tool_instructions` 同样先 `apply` 再 `with_note_param`。
+   - 新增两条单测：`turn::tests::text_protocol_instructions_carry_the_note_param`（core）、
+     `turn::tests::text_protocol_system_carries_the_note_param`（ffi）。
+2. **编辑页**：`MessageEditScreen` 的提示行加上「工具描述」，`scopeLine` 里带描述的
+   工具标成 `工具名 #i · 描述`（`<nmoi:note>` 块本来就由 `serializeEditTurn` 写出、解析/提交已通）。
+3. **推送**：codeberg 用 `-c http.version=HTTP/1.1` 推成功（`d58026a..c6c2f27`）；
+   默认 HTTP/2 仍回 504。github 与 codeberg 现都在 `c6c2f27`。
+4. **未实测**：真机上三态切换、补描述一次请求、编辑页改描述（仍挂 V274）。

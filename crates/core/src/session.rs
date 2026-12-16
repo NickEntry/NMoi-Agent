@@ -3321,6 +3321,7 @@ mod tests {
             switches: &ToolSwitches::default(),
             policy: &policy,
             connected_mcp: &[],
+            tool_notes: false,
         });
         // 冻结出来的声明表只留一个，用来验证"声明来自冻结值"而不是现算
         plan.tools.declared = vec!["read_file".to_string()];

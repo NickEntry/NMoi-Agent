@@ -1743,7 +1743,9 @@ fn text_protocol_system(
         .as_ref()
         .map(nmoi_core::tooldefs::overrides_from)
         .unwrap_or_default();
-    let instructions = nmoi_core::tooldefs::instructions(specs, &overrides);
+    let mut specs = nmoi_core::tooldefs::apply(specs, &overrides);
+    nmoi_core::tools::with_note_param(&mut specs, input.tool_notes);
+    let instructions = nmoi_core::tooldefs::instructions(specs, &[]);
     if instructions.is_empty() {
         return (system, true);
     }
@@ -3451,6 +3453,33 @@ mod tests {
             }
         }
         parse(&value.to_string()).unwrap()
+    }
+
+    /// D577：文本协议那一段也要带 `title` 参数（三态里只有"启用"给）。
+    #[test]
+    fn text_protocol_system_carries_the_note_param() {
+        let registry = ToolRegistry::workspace_defaults();
+        let off = with_extra(json!({
+            "workspace": 1,
+            "supports_tools": false,
+            "tool_notes": false,
+        }));
+        let policy = policy_for(&off);
+        let (system, text_tools) = text_protocol_system(None, &off, &registry, &policy);
+        assert!(text_tools);
+        let body = system.expect("文本协议要有说明");
+        assert!(!body.contains("\"title\""), "{body}");
+
+        let on = with_extra(json!({
+            "workspace": 1,
+            "supports_tools": false,
+            "tool_notes": true,
+        }));
+        let policy = policy_for(&on);
+        let (system, _) = text_protocol_system(None, &on, &registry, &policy);
+        let body = system.expect("文本协议要有说明");
+        assert!(body.contains("\"title\""), "{body}");
+        assert!(body.contains(nmoi_core::tools::NOTE_HINT), "{body}");
     }
 
     fn thinking_of(input: &TurnInput) -> FfiResult<ChatRequest> {

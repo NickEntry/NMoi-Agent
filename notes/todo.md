@@ -61,7 +61,8 @@
 | 补描述：`note.rs` + `nmoi_notes_fill_json` + `NoteFiller` | **已完成**（D577） |
 | 历史工具行显示 note（`ToolCallLine` 的 note 当标题） | **已完成**（D577） |
 | 增强编辑 `<nmoi:note>` 解析/渲染/提交 | **已完成**（D577，界面上那一块输入框还没看） |
-| 文本协议的 `tooldefs::instructions` 没走 `with_note_param` | **待做** |
+| 文本协议的 `tooldefs::instructions` 走 `with_note_param` | **已完成**（D578） |
+| 编辑页摆出 `<nmoi:note>`（提示行 + 范围行标「描述」） | **已完成**（D578） |
 | 真机：三态切换 / 补描述一次请求 / 编辑页改描述 | **未实测** |
 
 ## 三、PLAN 里挂着但没排期的（2026-12-13 排定）

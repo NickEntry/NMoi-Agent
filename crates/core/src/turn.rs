@@ -37,6 +37,8 @@ pub struct TurnPlan {
     pub thinking: ThinkingEmission,
     /// 工具声明计划（三轴求交 + MCP 两级门的结果）。
     pub tools: ToolPlan,
+    /// 这一轮给不给模型写工具描述（D577：三态里只有"启用"为真）。
+    pub tool_notes: bool,
 }
 
 /// 冻结时的全部输入。参数多，但都是"这一轮开始时手上有的东西"，打包成一个结构
@@ -52,6 +54,8 @@ pub struct Freeze<'a> {
     pub policy: &'a AssistantPolicy,
     /// **连接成功**的 MCP 服务器。没连上的不会进声明（D85）。
     pub connected_mcp: &'a [String],
+    /// 工具描述三态在界面那一侧判完，到这里只剩一位（D577）。
+    pub tool_notes: bool,
 }
 
 impl TurnPlan {
@@ -83,6 +87,7 @@ impl TurnPlan {
             profile,
             thinking,
             tools,
+            tool_notes: input.tool_notes,
         }
     }
 
@@ -123,6 +128,7 @@ impl TurnPlan {
         // 文本协议（D522）：这一位决定"历史里的工具块怎么发"与"要不要发 tools 字段"。
         // 与 `declared_tools` 同一处冻结，免得两处判断在同一次请求里打架。
         request.text_tools = self.uses_text_protocol();
+        request.tool_notes = self.tool_notes;
         request.thinking = self
             .thinking
             .setting()
@@ -156,7 +162,9 @@ impl TurnPlan {
         if self.tools.text.is_empty() {
             return String::new();
         }
-        crate::tooldefs::instructions(registry.specs_named(&self.tools.text), overrides)
+        let mut specs = crate::tooldefs::apply(registry.specs_named(&self.tools.text), overrides);
+        crate::tools::with_note_param(&mut specs, self.tool_notes);
+        crate::tooldefs::instructions(specs, &[])
     }
 
     /// 声明表里有没有 MCP 工具——压缩、标题这些旁路调用要据此决定带不带工具声明。
@@ -211,6 +219,7 @@ mod tests {
             switches: &switches,
             policy: &policy(),
             connected_mcp: &[],
+            tool_notes: false,
         })
     }
 
@@ -398,5 +407,44 @@ mod tests {
         let text = frozen.tool_instructions(&registry, &other);
         assert!(text.contains("搜网页"), "{text}");
         assert!(!text.contains("别的工具"), "{text}");
+    }
+
+    /// D577：文本协议那一支也要把 `title` 参数加进工具 schema（三态里只有"启用"给）。
+    #[test]
+    fn text_protocol_instructions_carry_the_note_param() {
+        use crate::tools::{Tool, ToolContext, ToolOutcome};
+        use serde_json::json;
+
+        struct Fake;
+        impl Tool for Fake {
+            fn name(&self) -> &str {
+                "web_search"
+            }
+            fn description(&self) -> &str {
+                "搜网页"
+            }
+            fn schema(&self) -> serde_json::Value {
+                json!({"type": "object", "properties": {"query": {"type": "string"}}})
+            }
+            fn capability(&self) -> crate::policy::Capability {
+                crate::policy::Capability::Network
+            }
+            fn invoke(&self, _args: &serde_json::Value, _ctx: &ToolContext<'_>) -> ToolOutcome {
+                ToolOutcome::ok("ok")
+            }
+        }
+
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(Fake));
+
+        let mut frozen = plan(None);
+        frozen.tools.text = vec!["web_search".to_string()];
+        let off = frozen.tool_instructions(&registry, &[]);
+        assert!(!off.contains("\"title\""), "{off}");
+
+        frozen.tool_notes = true;
+        let on = frozen.tool_instructions(&registry, &[]);
+        assert!(on.contains("\"title\""), "{on}");
+        assert!(on.contains(crate::tools::NOTE_HINT), "{on}");
     }
 }

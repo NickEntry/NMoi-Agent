@@ -95,7 +95,9 @@ internal fun MessageEditScreen(
                 doc.thinkings.indices.forEach { add("思考 #${it + 1}") }
                 if (doc.output.isNotBlank()) add("正文")
                 doc.tools.forEachIndexed { index, tool ->
-                    add("${tool.name.ifEmpty { "工具" }} #$index")
+                    val label = "${tool.name.ifEmpty { "工具" }} #$index"
+                    // 描述（D577）：框里有 `<nmoi:note>` 时点出来，否则用户不知道它也在里面。
+                    add(if (tool.note.isNullOrBlank()) label else "$label · 描述")
                 }
             }
         }
@@ -275,7 +277,7 @@ internal fun MessageEditScreen(
             }
 
             Text(
-                text = "这一轮的全部内容都在这一个框里（工具卡、思考、正文）。" +
+                text = "这一轮的全部内容都在这一个框里（工具卡、思考、工具描述、正文）。" +
                     "改完点保存；只有真的改过的块会落库。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
