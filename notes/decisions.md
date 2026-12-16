@@ -12515,3 +12515,20 @@ core 新增 9 条 note 单测
    单字符公式 / 显示公式 / 句中公式 / 价格不认 / 粗里斜 / 斜里粗 / 代码里不解析 /
    删除线 / 块级切分。
 4. **验证**：交 CI（android-check）。本机不跑 Kotlin 编译。
+
+## D580 Markdown 阶段 1：行内 tokenizer（2026-12-16）
+
+- 新建 `android/app/src/main/kotlin/com/nmoi/agent/ui/InlineParser.kt`（纯 JVM，不碰 Compose）：
+  `InlineNode` = Text / Bold / Italic / Strike / Code / Link / Math；`parseInline` 递归解析，
+  嵌套上限 16 层；优先级：转义 → 行内代码 → 公式 → 粗 / 斜 / 删除线 → 链接。
+- 转义：`\` 后跟标点才转义（`\*` `\_` `\$` `` \` `` `\\` 等），`\n` 这种原样。
+- 行内代码与公式里不做任何解析；未闭合的 `$` / `**` 原样当文字（流式不炸）。
+- 公式判据沿用阶段 0：`$$…$$` 先判；`$…$` 收尾 `$` 前非空白、后不跟数字。
+- 下划线斜体加词内边界：`snake_case_name` / `a_b_c` 不算斜体，`a _b_ c` 算。
+- `Markdown.kt` 的 `inlineMarkdown` 改成节点树 → `AnnotatedString` 的映射，旧的
+  `appendInline` / `findSingleMarker` / `findDollarClose` 从 Markdown.kt 移走。
+- 新增 `InlineParserTest.kt`（10 条，纯 JVM）。
+- **设计约束记入 `notes/markdown-latex-plan.md`**（用户 2026-12-16 要求）：
+  表格必须用真 `Text` 单元格保证选中复制正常；表格右上角三颗图标（复制原始 Markdown /
+  单独截图 PNG / 导出 .md）；代码块右上角两颗（复制原文 / 导出 .md）；截图截完整表格内容。
+- **验证**：交 CI `android-check`。

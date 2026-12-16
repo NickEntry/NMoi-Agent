@@ -24,6 +24,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
@@ -160,137 +161,51 @@ internal fun parseMarkdown(source: String): List<MdBlock> {
 }
 
 /**
- * 行内样式。扫描器写法：从左往右认标记，认到就找它的收尾，收尾找不到就当普通字符输出
- * （半截标记不该让整条消息变形）。粗 / 斜 / 删除线 / 链接的标签内部**递归**解析，
- * 所以 `**粗里有 *斜***` 不再把 `*b*` 当普通字符。
+ * 行内样式：把 [parseInline] 的节点树映射成 `AnnotatedString`（D569 阶段 1）。
+ *
+ * 解析在 `InlineParser.kt`（纯函数、可单测），这里只管样式。
  */
 internal fun inlineMarkdown(text: String, codeBackground: Color, linkColor: Color): AnnotatedString =
-    buildAnnotatedString { appendInline(text, codeBackground, linkColor) }
+    buildAnnotatedString { appendNodes(parseInline(text), codeBackground, linkColor) }
 
-/** 单个 `*` / `_` 的收尾：跳过 `**` 里的那两下，否则 `**a *b* c**` 会切错。 */
-private fun findSingleMarker(text: String, from: Int, marker: Char): Int {
-    var at = from
-    while (at < text.length) {
-        if (text[at] == marker) {
-            val paired = (at + 1 < text.length && text[at + 1] == marker) ||
-                (at > 0 && text[at - 1] == marker)
-            if (!paired) return at
-            at += 2
-            continue
-        }
-        at += 1
-    }
-    return -1
-}
-
-/**
- * 单个 `$` 的收尾：收尾 `$` 前面不能是空白、后面不能紧跟数字。
- * 这两条一起挡掉 `$5 和 $6` 这种价格（前一个 `$` 的候选收尾前面是空格），
- * 同时不挡 `$x$` / `a $x$ b` 这种单字符公式（D569 阶段 0）。
- */
-private fun findDollarClose(text: String, from: Int): Int {
-    var at = text.indexOf('$', from)
-    while (at >= 0) {
-        val after = at + 1
-        val beforeOk = at > from && !text[at - 1].isWhitespace()
-        val afterOk = after >= text.length || !text[after].isDigit()
-        if (beforeOk && afterOk) return at
-        at = text.indexOf('$', at + 1)
-    }
-    return -1
-}
-
-private fun AnnotatedString.Builder.appendInline(
-    text: String,
+private fun AnnotatedString.Builder.appendNodes(
+    nodes: List<InlineNode>,
     codeBackground: Color,
     linkColor: Color,
 ) {
-    var i = 0
-    while (i < text.length) {
-        when {
-            // 显示公式 `$$…$$` 要在单个 `$` 之前判：不然第一个 `$` 会把第二个当成收尾。
-            text.startsWith("$$", i) && text.indexOf("$$", i + 2) > i + 2 -> {
-                val end = text.indexOf("$$", i + 2)
-                withStyle(
-                    SpanStyle(
-                        fontFamily = FontFamily.Monospace,
-                        background = codeBackground,
-                    ),
-                ) {
-                    append(text.substring(i, end + 2))
-                }
-                i = end + 2
+    for (node in nodes) {
+        when (node) {
+            is InlineNode.Text -> append(node.text)
+            is InlineNode.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                appendNodes(node.children, codeBackground, linkColor)
             }
-
-            text.startsWith("**", i) && text.indexOf("**", i + 2) > i + 2 -> {
-                val end = text.indexOf("**", i + 2)
-                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                    appendInline(text.substring(i + 2, end), codeBackground, linkColor)
-                }
-                i = end + 2
+            is InlineNode.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                appendNodes(node.children, codeBackground, linkColor)
             }
-
-            text.startsWith("~~", i) && text.indexOf("~~", i + 2) > i + 2 -> {
-                val end = text.indexOf("~~", i + 2)
-                withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                    appendInline(text.substring(i + 2, end), codeBackground, linkColor)
-                }
-                i = end + 2
+            is InlineNode.Strike -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
+                appendNodes(node.children, codeBackground, linkColor)
             }
-
-            text[i] == '`' && text.indexOf('`', i + 1) > i + 1 -> {
-                val end = text.indexOf('`', i + 1)
-                // 行内代码里不做任何解析：那是"原样"的例外（D569 阶段 1 的约定）。
-                withStyle(
-                    SpanStyle(
-                        fontFamily = FontFamily.Monospace,
-                        background = codeBackground,
-                    ),
-                ) {
-                    append(text.substring(i + 1, end))
-                }
-                i = end + 1
+            is InlineNode.Code -> withStyle(
+                SpanStyle(
+                    fontFamily = FontFamily.Monospace,
+                    background = codeBackground,
+                ),
+            ) {
+                append(node.text)
             }
-
-            // 公式：原样、等宽、带底。排版引擎还没接，不给它加"看起来渲染过"的样式（D131）。
-            text[i] == '$' && findDollarClose(text, i + 1) > i + 1 -> {
-                val end = findDollarClose(text, i + 1)
-                withStyle(
-                    SpanStyle(
-                        fontFamily = FontFamily.Monospace,
-                        background = codeBackground,
-                    ),
-                ) {
-                    append(text.substring(i, end + 1))
-                }
-                i = end + 1
+            is InlineNode.Math -> withStyle(
+                SpanStyle(
+                    fontFamily = FontFamily.Monospace,
+                    background = codeBackground,
+                ),
+            ) {
+                val fence = if (node.display) "$$" else "$"
+                append(fence)
+                append(node.source)
+                append(fence)
             }
-
-            (text[i] == '*' || text[i] == '_') && findSingleMarker(text, i + 1, text[i]) > i + 1 -> {
-                val end = findSingleMarker(text, i + 1, text[i])
-                withStyle(SpanStyle(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)) {
-                    appendInline(text.substring(i + 1, end), codeBackground, linkColor)
-                }
-                i = end + 1
-            }
-
-            text[i] == '[' && text.indexOf("](", i) > 0 -> {
-                val labelEnd = text.indexOf("](", i)
-                val urlEnd = text.indexOf(')', labelEnd + 2)
-                if (urlEnd < 0) {
-                    append(text[i])
-                    i += 1
-                } else {
-                    withStyle(SpanStyle(color = linkColor)) {
-                        appendInline(text.substring(i + 1, labelEnd), codeBackground, linkColor)
-                    }
-                    i = urlEnd + 1
-                }
-            }
-
-            else -> {
-                append(text[i])
-                i += 1
+            is InlineNode.Link -> withStyle(SpanStyle(color = linkColor)) {
+                appendNodes(node.label, codeBackground, linkColor)
             }
         }
     }
