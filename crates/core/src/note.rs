@@ -311,7 +311,7 @@ mod tests {
         let a = tool_message(session, 1, &[("c1", "shell", "{\"command\":\"ls\"}")]);
         let mut b = tool_message(session, 2, &[("c2", "shell", "{\"command\":\"pwd\"}")]);
         // 给 b 写一条描述：它不该再进待补。
-        b.set_tool_note("p2", Some("看当前目录"));
+        b.set_tool_note("p1", Some("看当前目录"));
 
         let history = vec![a, b];
         let pending = pending_notes(&history, 0);

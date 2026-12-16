@@ -524,7 +524,12 @@ pub trait Tool: Send + Sync {
 }
 
 /// 工具描述那个参数的键名（D577）。
-pub const NOTE_KEY: &str = "note";
+///
+/// **不叫 `note`**：`edit_message` 工具自己有一个必填的 `note`（"留一句你改了什么"）。
+/// 两个 `note` 撞在一起的话，`take_note` 会把 `edit_message` 的那个也摘掉——
+/// 实测过：那条工具的测试当场红，报"缺少 note"。
+/// 所以参数叫 `title`（描述在界面上就是当标题用的），落到块上的字段仍叫 `note`。
+pub const NOTE_KEY: &str = "title";
 
 /// 给工具描述写的说明。**一处定义**：结构化声明与文本协议那一段都用它。
 ///

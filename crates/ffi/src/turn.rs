@@ -2681,20 +2681,23 @@ fn parse_note_target(root: &Value) -> FfiResult<Option<nmoi_core::note::NoteTarg
     }))
 }
 
-/// `summary` 与 `note` 共用的那一半：provider / model / key / thinking / system。
+/// 一次旁路请求要用的模型配置：provider / model / key / thinking / system。
 ///
-/// 抽出来是因为两处字段**一字不差**。各写一遍的话，加一个字段就得记得改两处，
-/// 而漏掉的那一处不会报错——它只是静默地不生效。
-fn parse_model_target(
-    row: &Value,
-    key: &str,
-) -> FfiResult<(
+/// 五元组写成 `type`：`clippy::type_complexity` 在 `-D warnings` 下会红，
+/// 而拆成一个结构体反而多一层要跟着改的东西。
+type ModelTarget = (
     ProviderConfig,
     String,
     Option<nmoi_core::runtime::ApiKey>,
     nmoi_core::provider::ThinkingSetting,
     Option<String>,
-)> {
+);
+
+/// `summary` 与 `note` 共用的那一半：provider / model / key / thinking / system。
+///
+/// 抽出来是因为两处字段**一字不差**。各写一遍的话，加一个字段就得记得改两处，
+/// 而漏掉的那一处不会报错——它只是静默地不生效。
+fn parse_model_target(row: &Value, key: &str) -> FfiResult<ModelTarget> {
     let provider = row
         .get("provider")
         .ok_or_else(|| bad(&format!("{key}.provider"), "是必填的"))?;
