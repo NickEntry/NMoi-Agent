@@ -168,4 +168,75 @@ class MarkdownTest {
         assertEquals(MdKind.Paragraph, current.kind)
         assertTrue("深度应当被封顶：$depth", depth <= 8)
     }
+
+    // ---------------------------------------------------------------------
+    // 阶段 3：表格
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun a_gfm_table_parses_header_aligns_and_rows() {
+        val source = """
+            | 名字 | 数量 | 备注 | 默认 |
+            | :--- | ---: | :---: | --- |
+            | 甲 | 3 | 好 | x |
+            | 乙 | 12 | 一般 | y |
+        """.trimIndent()
+        val blocks = parseMarkdown(source)
+        val block = blocks.single()
+        assertEquals(MdKind.Table, block.kind)
+        val table = block.table!!
+        assertEquals(listOf("名字", "数量", "备注", "默认"), table.header)
+        assertEquals(
+            listOf(MdAlign.Left, MdAlign.Right, MdAlign.Center, MdAlign.None),
+            table.aligns,
+        )
+        assertEquals(listOf(listOf("甲", "3", "好", "x"), listOf("乙", "12", "一般", "y")), table.rows)
+        assertTrue(table.raw.contains("| 名字 | 数量 | 备注 | 默认 |"))
+    }
+
+    @Test
+    fun ragged_rows_are_normalized_to_the_header_width() {
+        val source = """
+            | a | b | c |
+            | --- | --- | --- |
+            | 1 | 2 |
+            | 1 | 2 | 3 | 4 |
+        """.trimIndent()
+        val table = parseMarkdown(source).single().table!!
+        assertEquals(listOf("1", "2", ""), table.rows[0])
+        assertEquals(listOf("1", "2", "3"), table.rows[1])
+    }
+
+    @Test
+    fun escaped_pipes_stay_in_one_cell() {
+        val source = """
+            | 项 | 说明 |
+            | --- | --- |
+            | a \| b | 含竖线 |
+        """.trimIndent()
+        val table = parseMarkdown(source).single().table!!
+        assertEquals(listOf("a | b", "含竖线"), table.rows.single())
+    }
+
+    @Test
+    fun a_table_stops_at_a_blank_line() {
+        val source = """
+            | a | b |
+            | --- | --- |
+            | 1 | 2 |
+
+            后面的段落
+        """.trimIndent()
+        val blocks = parseMarkdown(source)
+        assertEquals(listOf(MdKind.Table, MdKind.Paragraph), blocks.map { it.kind })
+        assertEquals(1, blocks[0].table!!.rows.size)
+        assertEquals("后面的段落", blocks[1].text)
+    }
+
+    @Test
+    fun pipe_text_without_a_delimiter_stays_a_paragraph() {
+        val blocks = parseMarkdown("a | b\n不是分隔行")
+        assertEquals(1, blocks.size)
+        assertEquals(MdKind.Paragraph, blocks.single().kind)
+    }
 }

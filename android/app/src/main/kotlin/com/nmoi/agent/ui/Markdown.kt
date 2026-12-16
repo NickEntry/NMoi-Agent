@@ -1,6 +1,9 @@
 package com.nmoi.agent.ui
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,25 +14,42 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.launch
 
 /**
  * 最小 Markdown 渲染器。**自己写的，不引库**（理由在 D131）：
@@ -48,7 +68,17 @@ import androidx.compose.ui.unit.sp
  * 行内样式可以嵌套（`**粗里有 *斜***`），公式 `$…$` / `$$…$$` 按等宽原样显示，
  * 排版引擎是单独一层（D131 / D569）。
  */
-internal enum class MdKind { Paragraph, Heading, Code, Bullet, Numbered, Quote, Rule }
+internal enum class MdKind { Paragraph, Heading, Code, Bullet, Numbered, Quote, Rule, Table }
+
+internal enum class MdAlign { None, Left, Center, Right }
+
+internal data class MdTable(
+    val header: List<String>,
+    val aligns: List<MdAlign>,
+    val rows: List<List<String>>,
+    /** 原始 Markdown（复制 / 导出用）。 */
+    val raw: String,
+)
 
 internal data class MdBlock(
     val kind: MdKind,
@@ -59,6 +89,8 @@ internal data class MdBlock(
     val lang: String = "",
     /** 容器块（列表项 / 引用）的子块；叶子块为空。 */
     val children: List<MdBlock> = emptyList(),
+    /** 表格块（D582）；其余块为 null。 */
+    val table: MdTable? = null,
 )
 
 private const val MAX_BLOCK_DEPTH = 8
@@ -137,6 +169,49 @@ private fun parseBlocks(lines: List<String>, depth: Int): List<MdBlock> {
             blocks += MdBlock(MdKind.Rule, "")
             index += 1
             continue
+        }
+
+        // 表格（D582）：本行有 `|`，下一行是合法的分隔行（列数对得上）。
+        if (line.contains('|') && index + 1 < lines.size) {
+            val headerCells = splitTableRow(line)
+            val delimiter = tableDelimiterCells(lines[index + 1])
+            if (delimiter != null && delimiter.size == headerCells.size) {
+                flushParagraph()
+                val aligns = List(headerCells.size) { at ->
+                    val cell = delimiter.getOrNull(at).orEmpty()
+                    when {
+                        cell.startsWith(":") && cell.endsWith(":") -> MdAlign.Center
+                        cell.startsWith(":") -> MdAlign.Left
+                        cell.endsWith(":") -> MdAlign.Right
+                        else -> MdAlign.None
+                    }
+                }
+                val rawLines = mutableListOf(line, lines[index + 1])
+                index += 2
+                val rows = mutableListOf<List<String>>()
+                while (index < lines.size) {
+                    val next = lines[index]
+                    val t = next.trimStart()
+                    if (next.isBlank() || !next.contains('|')) break
+                    if (t.startsWith("```") || t.startsWith(">") || HeadingRegex.matches(next) || RuleRegex.matches(next)) break
+                    val cells = splitTableRow(next)
+                    rows += List(headerCells.size) { at -> cells.getOrNull(at)?.trim().orEmpty() }
+                    rawLines.add(next)
+                    index += 1
+                }
+                val raw = rawLines.joinToString("\n")
+                blocks += MdBlock(
+                    kind = MdKind.Table,
+                    text = raw,
+                    table = MdTable(
+                        header = headerCells,
+                        aligns = aligns,
+                        rows = rows,
+                        raw = raw,
+                    ),
+                )
+                continue
+            }
         }
 
         if (trimmed.startsWith(">")) {
@@ -222,6 +297,53 @@ private fun parseBlocks(lines: List<String>, depth: Int): List<MdBlock> {
     }
     flushParagraph()
     return blocks
+}
+
+/** 表格的一行 → 单元格（处理 `\|` 转义与行内代码里的 `|`）。 */
+private fun splitTableRow(line: String): List<String> {
+    var text = line.trim()
+    if (text.startsWith("|")) text = text.substring(1)
+    if (text.endsWith("|") && !text.endsWith("\\|")) text = text.substring(0, text.length - 1)
+    val cells = mutableListOf<String>()
+    val current = StringBuilder()
+    var inCode = false
+    var i = 0
+    while (i < text.length) {
+        val ch = text[i]
+        if (ch == '\\' && i + 1 < text.length && text[i + 1] == '|') {
+            current.append('|')
+            i += 2
+            continue
+        }
+        if (ch == '`') {
+            inCode = !inCode
+            current.append(ch)
+            i += 1
+            continue
+        }
+        if (ch == '|' && !inCode) {
+            cells.add(current.toString().trim())
+            current.setLength(0)
+            i += 1
+            continue
+        }
+        current.append(ch)
+        i += 1
+    }
+    cells.add(current.toString().trim())
+    return cells
+}
+
+/** 分隔行（`|---|:---:|`）→ 每格原文；不是分隔行回 null。 */
+private fun tableDelimiterCells(line: String): List<String>? {
+    if (!line.contains('-')) return null
+    val cells = splitTableRow(line)
+    if (cells.isEmpty()) return null
+    val ok = cells.all { cell ->
+        val trimmed = cell.trim()
+        trimmed.isNotEmpty() && trimmed.all { it == '-' || it == ':' } && trimmed.contains('-')
+    }
+    return if (ok) cells else null
 }
 
 private fun indentOf(line: String): Int {
@@ -375,29 +497,17 @@ private fun MarkdownBlock(
             modifier = Modifier.padding(vertical = 4.dp),
         )
 
-        MdKind.Code -> Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = codeBackground,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                if (block.lang.isNotEmpty()) {
-                    Text(
-                        text = block.lang,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 4.dp),
-                    )
-                }
-                Text(
-                    text = block.text,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
+        MdKind.Code -> CodeBlockView(
+            block = block,
+            codeBackground = codeBackground,
+        )
+
+        MdKind.Table -> block.table?.let { table ->
+            TableBlockView(
+                table = table,
+                inlineCodeBackground = inlineCodeBackground,
+                linkColor = linkColor,
+            )
         }
 
         MdKind.Heading -> Text(
@@ -527,6 +637,266 @@ private fun MarkdownBlock(
                     inlineColor = inlineColor,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun CodeBlockView(
+    block: MdBlock,
+    codeBackground: Color,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var notice by remember { mutableStateOf<String?>(null) }
+    val export = rememberFileExport { notice = it }
+    val fenced = buildString {
+        append("```")
+        append(block.lang)
+        append('\n')
+        append(block.text)
+        append("\n```\n")
+    }
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = codeBackground,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (block.lang.isNotEmpty()) {
+                    Text(
+                        text = block.lang,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Box(modifier = Modifier.weight(1f))
+                }
+                BlockActionButton(ActionIcons.Copy, "复制代码") {
+                    copyMarkdownText(context, "代码", block.text)
+                    notice = "已复制代码"
+                }
+                BlockActionButton(ActionIcons.Download, "导出代码为 md 文件") {
+                    scope.launch {
+                        runCatching {
+                            writeExportFile(
+                                context,
+                                "code-${System.currentTimeMillis()}.md",
+                                fenced.toByteArray(),
+                            )
+                        }.fold(
+                            onSuccess = { export(it) },
+                            onFailure = { notice = "导出失败：${it.message}" },
+                        )
+                    }
+                }
+            }
+            notice?.let { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                text = block.text,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(end = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TableBlockView(
+    table: MdTable,
+    inlineCodeBackground: Color,
+    linkColor: Color,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val colors = MaterialTheme.colorScheme
+    var notice by remember { mutableStateOf<String?>(null) }
+    val export = rememberFileExport { notice = it }
+    val measurer = rememberTextMeasurer()
+    val cellStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp)
+    val headerStyle = cellStyle.copy(fontWeight = FontWeight.SemiBold)
+    val maxCellPx = with(density) { 220.dp.roundToPx() }
+    val padPx = with(density) { 16.dp.roundToPx() }
+
+    val headerCells = remember(table, inlineCodeBackground, linkColor) {
+        table.header.map { inlineMarkdown(it, inlineCodeBackground, linkColor) }
+    }
+    val rowCells = remember(table, inlineCodeBackground, linkColor) {
+        table.rows.map { row -> row.map { inlineMarkdown(it, inlineCodeBackground, linkColor) } }
+    }
+    val widthsPx = remember(table, cellStyle, headerStyle, maxCellPx, padPx) {
+        val cols = table.header.size.coerceAtLeast(1)
+        val widths = IntArray(cols) { with(density) { 48.dp.roundToPx() } }
+        fun consider(cells: List<AnnotatedString>, style: TextStyle) {
+            cells.forEachIndexed { i, cell ->
+                if (i >= cols) return@forEachIndexed
+                val measured = measurer.measure(
+                    cell,
+                    style,
+                    constraints = Constraints(maxWidth = (maxCellPx - padPx).coerceAtLeast(1)),
+                )
+                val width = (measured.size.width + padPx).coerceAtMost(maxCellPx)
+                if (width > widths[i]) widths[i] = width
+            }
+        }
+        consider(headerCells, headerStyle)
+        rowCells.forEach { consider(it, cellStyle) }
+        widths
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BlockActionButton(ActionIcons.Copy, "复制表格原始 Markdown") {
+                copyMarkdownText(context, "表格", table.raw)
+                notice = "已复制表格"
+            }
+            BlockActionButton(ActionIcons.Image, "把表格截图导出") {
+                scope.launch {
+                    runCatching {
+                        val bitmap = renderTableBitmap(
+                            table = table,
+                            background = colors.background.toArgb(),
+                            card = colors.surfaceContainer.toArgb(),
+                            ink = colors.onSurface.toArgb(),
+                            dim = colors.onSurfaceVariant.toArgb(),
+                            line = colors.outlineVariant.toArgb(),
+                            density = density.density,
+                        )
+                        val bytes = ByteArrayOutputStream().use { out ->
+                            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                            out.toByteArray()
+                        }
+                        writeExportFile(context, "table-${System.currentTimeMillis()}.png", bytes)
+                    }.fold(
+                        onSuccess = { export(it) },
+                        onFailure = { notice = "截图失败：${it.message}" },
+                    )
+                }
+            }
+            BlockActionButton(ActionIcons.Download, "导出表格为 md 文件") {
+                scope.launch {
+                    runCatching {
+                        writeExportFile(
+                            context,
+                            "table-${System.currentTimeMillis()}.md",
+                            table.raw.toByteArray(),
+                        )
+                    }.fold(
+                        onSuccess = { export(it) },
+                        onFailure = { notice = "导出失败：${it.message}" },
+                    )
+                }
+            }
+        }
+        notice?.let { line ->
+            Text(
+                text = line,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            SelectionContainer {
+                Column(
+                    modifier = Modifier.border(
+                        1.dp,
+                        colors.outlineVariant,
+                        RoundedCornerShape(8.dp),
+                    ),
+                ) {
+                    TableRowView(
+                        cells = headerCells,
+                        aligns = table.aligns,
+                        widthsPx = widthsPx,
+                        style = headerStyle,
+                        colors = colors,
+                        isHeader = true,
+                    )
+                    table.rows.forEachIndexed { rowIndex, _ ->
+                        HorizontalDivider(
+                            color = colors.outlineVariant.copy(alpha = 0.6f),
+                            thickness = 1.dp,
+                        )
+                        TableRowView(
+                            cells = rowCells[rowIndex],
+                            aligns = table.aligns,
+                            widthsPx = widthsPx,
+                            style = cellStyle,
+                            colors = colors,
+                            isHeader = false,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TableRowView(
+    cells: List<AnnotatedString>,
+    aligns: List<MdAlign>,
+    widthsPx: IntArray,
+    style: TextStyle,
+    colors: ColorScheme,
+    isHeader: Boolean,
+) {
+    val density = LocalDensity.current
+    Row(
+        modifier = Modifier
+            .height(IntrinsicSize.Min)
+            .background(if (isHeader) colors.surfaceContainer else Color.Transparent),
+    ) {
+        cells.forEachIndexed { index, cell ->
+            if (index > 0) {
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(colors.outlineVariant.copy(alpha = 0.6f)),
+                )
+            }
+            val width = with(density) {
+                widthsPx.getOrElse(index) { widthsPx.lastOrNull() ?: 0 }.toDp()
+            }
+            Text(
+                text = cell,
+                style = style,
+                color = colors.onSurface,
+                textAlign = when (aligns.getOrElse(index) { MdAlign.None }) {
+                    MdAlign.Center -> TextAlign.Center
+                    MdAlign.Right -> TextAlign.End
+                    else -> TextAlign.Start
+                },
+                modifier = Modifier
+                    .width(width)
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
+            )
         }
     }
 }

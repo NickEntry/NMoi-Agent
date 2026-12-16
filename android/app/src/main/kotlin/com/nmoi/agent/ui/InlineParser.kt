@@ -171,6 +171,28 @@ internal fun parseInline(text: String, depth: Int = 0): List<InlineNode> {
 
 private fun isEscapable(ch: Char): Boolean = !ch.isLetterOrDigit() && !ch.isWhitespace()
 
+/** 节点树 → 纯文本（截图 / 导出用；去掉标记，公式保留定界符）。 */
+internal fun plainInline(text: String): String = plainNodes(parseInline(text))
+
+private fun plainNodes(nodes: List<InlineNode>): String = buildString {
+    for (node in nodes) {
+        when (node) {
+            is InlineNode.Text -> append(node.text)
+            is InlineNode.Bold -> append(plainNodes(node.children))
+            is InlineNode.Italic -> append(plainNodes(node.children))
+            is InlineNode.Strike -> append(plainNodes(node.children))
+            is InlineNode.Code -> append(node.text)
+            is InlineNode.Math -> {
+                val fence = if (node.display) "$$" else "$"
+                append(fence)
+                append(node.source)
+                append(fence)
+            }
+            is InlineNode.Link -> append(plainNodes(node.label))
+        }
+    }
+}
+
 /** 找多字符收尾；遇到 `\` 跳过下一个字符，转义过的标记不算收尾。 */
 private fun findClosing(text: String, from: Int, marker: String): Int {
     var at = from

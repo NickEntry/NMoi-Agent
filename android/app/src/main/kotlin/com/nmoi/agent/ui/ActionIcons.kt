@@ -415,6 +415,13 @@ internal object ActionIcons {
                 "3.414 0z",
         )
     }
+
+    /** Lucide `download.svg`：把表格 / 代码块导出成文件（D582）。 */
+    val Download: ImageVector = buildVector("download") {
+        stroke("M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4")
+        stroke("m7 10 5 5 5-5")
+        stroke("M12 15V3")
+    }
 }
 
 private fun buildVector(name: String, block: ImageVector.Builder.() -> Unit): ImageVector =

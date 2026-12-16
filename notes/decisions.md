@@ -12543,3 +12543,22 @@ core 新增 9 条 note 单测
   `Column` 装子块，引用里的子块沿用 `onSurfaceVariant`。
 - `MarkdownTest.kt` 加 5 条：列表里的代码块 / 引用里的列表 / 两层引用 / 嵌套列表 / 10 层不崩。
 - **验证**：交 CI `android-check`。
+
+## D582 Markdown 阶段 3：表格 + 表格/代码块的动作（2026-12-16）
+
+- `MdKind.Table` + `MdAlign`（None/Left/Center/Right）+ `MdTable(header, aligns, rows, raw)`；
+  `MdBlock.table` 存表格。解析：本行含 `|` 且下一行是合法分隔行（列数一致）才认；
+  `splitTableRow` 处理 `\|` 转义与行内代码里的 `|`；行数不足按表头列数补空、多出的截掉；
+  遇到空行或非表格行结束；`raw` 保留原始 Markdown。
+- 渲染 `TableBlockView`：单元格是真 `Text`（行内样式照常解析），包在 `SelectionContainer`
+  里保证选中复制正常；列宽用 `TextMeasurer` 按内容量（上限 220dp）；外层
+  `horizontalScroll` 窄屏横向滚动；表头加粗、网格线、对齐按 `MdAlign`。
+- 表格右上角三颗动作：复制原始 Markdown（剪贴板）、截图导出 PNG、导出 `.md`。
+  截图用 `Canvas` + `StaticLayout` 重画完整表格（`renderTableBitmap`，不依赖屏幕可视区，
+  高度上限 6000dp 等比缩）；导出走 SAF（`FileIntents.exportIntent`）。
+- 代码块右上角两颗动作：复制代码原文、导出 `.md`（带语言标记的围栏块）。
+  动作图标 18dp、热区 40dp；`ActionIcons` 新增 `Download`（Lucide download）。
+- 复制 / 导出后的提示就地显示在块下方一行（成功与失败分开说）。
+- `MarkdownTest.kt` 加 5 条：表头/对齐/行、列数不齐补截、`\|` 转义、空行结束、
+  无分隔行仍是段落。
+- **验证**：交 CI `android-check`。
