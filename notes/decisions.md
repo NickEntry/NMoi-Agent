@@ -12562,3 +12562,20 @@ core 新增 9 条 note 单测
 - `MarkdownTest.kt` 加 5 条：表头/对齐/行、列数不齐补截、`\|` 转义、空行结束、
   无分隔行仍是段落。
 - **验证**：交 CI `android-check`。
+
+## D583 Markdown 阶段 4 第一版骨架：LaTeX 解析 / 布局 / 绘制（2026-12-16）
+
+- 新建 `MathParser.kt`（纯 JVM）：`MathNode` = Row / Frac / Sqrt / Script / Symbol / Text /
+  Delimited / Unknown；`parseMath` 认 `\frac` `\dfrac` `\tfrac`、`\sqrt[n]{}`、上下标
+  `x_i^2` / `x^2_i`、`\left( … \right)`、`\text{}`、希腊字母与常见符号
+  （`\times \div \pm \cdot \leq \geq \neq \approx \infty \sum \prod \int` 等）；
+  认不出的命令原样保留为 `Unknown`；空串 = 空 Row。
+- 新建 `MathLayout.kt`（纯 JVM）：`MathBox(width, ascent, descent)` + `MathContent`
+  （Glyph / Row / Frac / Sqrt / Script / Delimited）；上下标缩放 0.7、根号指数 0.6、
+  分数线在数学轴（0.25em）上；坐标 `y` 从顶边量、`ascent` 为顶到基线。
+- 新建 `MathDraw.kt`：`DrawScope.drawMath` 用 `nativeCanvas` 画字形、分数线、根号折线、
+  括号纵向拉伸；`\text{}` 与数字正体、变量斜体。
+- 新增 `MathParserTest.kt`（9 条）与 `MathLayoutTest.kt`（6 条）。
+- **还没接进 Markdown 渲染**：`$…$` 目前仍按等宽原样显示；接入要等
+  `notes/markdown-latex-plan.md` §4.3 那条真机 `TextMeasurer.measure(placeholders=…)` 验证。
+- **验证**：交 CI `android-check`。
