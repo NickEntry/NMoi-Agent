@@ -1555,7 +1555,7 @@ impl Storage {
             "SELECT id, unit_id, unit_kind, unit_closed, seq, role, source,
                     form, tokens, created_at, logical_clock, archived_ref, protected, pinned,
                     locked, revision, tool_call_id, incomplete, changes_json,
-                    usage_prompt, usage_completion, usage_cached, usage_end
+                    usage_prompt, usage_completion, usage_cached, usage_end, usage_reasoning
              FROM messages WHERE conv_id = ?1 ORDER BY seq ASC",
         )?;
         let rows = stmt.query_map([session.to_string()], row_to_message)?;
@@ -1757,7 +1757,8 @@ impl Storage {
              SELECT m.id, m.unit_id, m.unit_kind, m.unit_closed, m.seq, m.role, m.source,
                     m.form, m.tokens, m.created_at, m.logical_clock, m.archived_ref,
                     m.protected, m.pinned, m.locked, m.revision, m.tool_call_id, m.incomplete,
-                    m.changes_json, m.usage_prompt, m.usage_completion, m.usage_cached, m.usage_end
+                    m.changes_json, m.usage_prompt, m.usage_completion, m.usage_cached, m.usage_end,
+                    m.usage_reasoning
                FROM messages m JOIN page p ON p.unit_id = m.unit_id
               WHERE m.conv_id = ?1 ORDER BY m.seq ASC"
         ))?;
@@ -2589,8 +2590,8 @@ pub(crate) fn insert_unit_rows(
                  id, conv_id, unit_id, unit_kind, unit_closed, seq, role, source,
                  form, tokens, created_at, logical_clock, archived_ref,
                  protected, pinned, locked, revision, incomplete, changes_json,
-                 usage_prompt, usage_completion, usage_cached, usage_end)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+                 usage_prompt, usage_completion, usage_cached, usage_end, usage_reasoning)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
              ON CONFLICT(id) DO UPDATE SET
                  form = excluded.form,
                  tokens = excluded.tokens,
@@ -2637,6 +2638,7 @@ pub(crate) fn insert_unit_rows(
                 message.usage.map(|usage| usage.completion_tokens as i64),
                 message.usage.map(|usage| usage.cached_tokens as i64),
                 if message.turn_end { 1 } else { 0 },
+                message.usage.map(|usage| usage.reasoning_tokens as i64),
             ],
         )?;
         crate::parts::write_parts(tx, message)?;
@@ -2661,7 +2663,7 @@ pub(crate) fn load_tail_messages(
         "SELECT id, unit_id, unit_kind, unit_closed, seq, role, source,
                 form, tokens, created_at, logical_clock, archived_ref, protected, pinned,
                 locked, revision, tool_call_id, incomplete, changes_json,
-                usage_prompt, usage_completion, usage_cached, usage_end
+                usage_prompt, usage_completion, usage_cached, usage_end, usage_reasoning
          FROM messages WHERE conv_id = ?1 AND seq > ?2 ORDER BY seq ASC",
     )?;
     let rows = stmt.query_map(
@@ -2791,7 +2793,7 @@ fn row_to_message(row: &rusqlite::Row<'_>) -> Result<Message, rusqlite::Error> {
             prompt_tokens: prompt.max(0) as u32,
             completion_tokens: row.get::<_, Option<i64>>(20)?.unwrap_or(0).max(0) as u32,
             cached_tokens: row.get::<_, Option<i64>>(21)?.unwrap_or(0).max(0) as u32,
-            reasoning_tokens: 0,
+            reasoning_tokens: row.get::<_, Option<i64>>(23)?.unwrap_or(0).max(0) as u32,
         });
     }
     Ok(message)
@@ -2840,7 +2842,7 @@ fn load_unit_in(conn: &Connection, unit_id: &UnitId) -> Result<AtomicUnit, Stora
         "SELECT id, unit_id, unit_kind, unit_closed, seq, role, source,
                 form, tokens, created_at, logical_clock, archived_ref, protected, pinned,
                 locked, revision, tool_call_id, incomplete, changes_json,
-                usage_prompt, usage_completion, usage_cached, usage_end
+                usage_prompt, usage_completion, usage_cached, usage_end, usage_reasoning
          FROM messages WHERE unit_id = ?1 ORDER BY seq ASC",
     )?;
     let rows = stmt.query_map([unit_id.to_string()], row_to_message)?;
@@ -3369,7 +3371,7 @@ mod paging_tests {
             prompt_tokens: 641_642,
             completion_tokens: 120,
             cached_tokens: 600_000,
-            reasoning_tokens: 0,
+            reasoning_tokens: 7,
         });
         storage
             .append_unit(session, &AtomicUnit::turn(last).unwrap())
@@ -3388,6 +3390,7 @@ mod paging_tests {
         assert_eq!(usage.prompt_tokens, 641_642);
         assert_eq!(usage.completion_tokens, 120);
         assert_eq!(usage.cached_tokens, 600_000);
+        assert_eq!(usage.reasoning_tokens, 7, "思考用量要能原样读回");
     }
 
     fn seqs(page: &UnitPage) -> Vec<u64> {

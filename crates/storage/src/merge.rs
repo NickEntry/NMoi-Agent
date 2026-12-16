@@ -187,11 +187,11 @@ fn merge_into(dest: &Path, src: &Path) -> Result<MergeReport, StorageError> {
              (id, conv_id, unit_id, unit_kind, unit_closed, seq, role, source, form, tokens,
               created_at, logical_clock, archived_ref, protected, pinned, locked, revision,
               tool_call_id, incomplete, version_count, version_active, preview, changes_json,
-              usage_prompt, usage_completion, usage_cached, usage_end)
+              usage_prompt, usage_completion, usage_cached, usage_end, usage_reasoning)
          SELECT id, conv_id, unit_id, unit_kind, unit_closed, seq, role, source, form, tokens,
                 created_at, logical_clock, archived_ref, protected, pinned, locked, revision,
                 tool_call_id, incomplete, version_count, version_active, preview, changes_json,
-                usage_prompt, usage_completion, usage_cached, usage_end
+                usage_prompt, usage_completion, usage_cached, usage_end, usage_reasoning
            FROM src.messages
           WHERE id IN (SELECT id FROM merged_msgs)",
         [],

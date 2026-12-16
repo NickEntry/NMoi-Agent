@@ -597,3 +597,13 @@ ALTER TABLE messages ADD COLUMN usage_end INTEGER NOT NULL DEFAULT 0;
 pub const SCHEMA_V23: &str = r#"
 CREATE INDEX IF NOT EXISTS messages_by_conv_unit ON messages(conv_id, unit_id);
 "#;
+
+/// v24（D584）：补存 `usage.reasoning_tokens`。
+///
+/// v22 只存了 prompt / completion / cached，读回时把 reasoning 填 0；而流式端点会报
+/// `completion_tokens_details.reasoning_tokens`，`append_unit` 的"写后读回比对"
+/// 因此判成数据不一致（真机 2026-12-17：带思考的一轮落库失败）。
+/// 可空：老行没有这一列 = 0。
+pub const SCHEMA_V24: &str = r#"
+ALTER TABLE messages ADD COLUMN usage_reasoning INTEGER;
+"#;

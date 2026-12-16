@@ -12579,3 +12579,19 @@ core 新增 9 条 note 单测
 - **还没接进 Markdown 渲染**：`$…$` 目前仍按等宽原样显示；接入要等
   `notes/markdown-latex-plan.md` §4.3 那条真机 `TextMeasurer.measure(placeholders=…)` 验证。
 - **验证**：交 CI `android-check`。
+
+## D584 修「写入后读回不一致」：usage.reasoning_tokens 没存（2026-12-17）
+
+真机 2026-12-17 03:09：`重试失败：turn: 写历史失败：数据不一致：单元 …:3 写入后读回不一致`。
+
+- **根因**：`Usage` 有四个字段（prompt / completion / cached / reasoning），但 v22 的
+  `messages` 只存了前三列；`row_to_message` 读回时把 `reasoning_tokens` 填 0。
+  流式端点（DeepSeek 带思考）会在 `completion_tokens_details.reasoning_tokens` 报数，
+  `round_units` 把 `report.usage` 挂到这一轮最后一条消息上；`append_unit` 的
+  "写后读回比对" 因此把 `reasoning_tokens > 0` 的单元判成不一致，整轮落库失败。
+- **修法**：schema v24 加 `messages.usage_reasoning INTEGER`（可空，老行 NULL = 0）；
+  `insert_unit_rows` 写第 24 个参数并在 ON CONFLICT 里更新；`row_to_message` 读第 23 列；
+  四条 SELECT（load_units / load_units_window / load_tail_messages / load_unit_in）补列；
+  `merge.rs` 的跨库复制补列；`migrate.rs` 加 v24 迁移与迁移测试；
+  `usage_only_on_the_last_message_and_null_stays_null` 改成 `reasoning_tokens: 7` 并断言读回。
+- **验证**：交 CI（verify 跑 storage 测试）。本机只跑了 `cargo fmt`。

@@ -7,7 +7,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::schema;
 
-pub const SCHEMA_VERSION: i64 = 23;
+pub const SCHEMA_VERSION: i64 = 24;
 
 /// 迁移前先跑的一段 Rust（比如"列不存在才加"）。
 pub type Prepare = fn(&Connection) -> Result<(), rusqlite::Error>;
@@ -135,6 +135,11 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 23,
         sql: schema::SCHEMA_V23,
+        prepare: None,
+    },
+    Migration {
+        version: 24,
+        sql: schema::SCHEMA_V24,
         prepare: None,
     },
 ];
@@ -334,6 +339,39 @@ mod tests {
             plan.contains("messages_by_conv_unit"),
             "这条查询该走新索引，实际计划：{plan}"
         );
+    }
+
+    /// v23 → v24：补一列 `usage_reasoning`，老行是 NULL（读出来当 0）。
+    #[test]
+    fn v24_adds_usage_reasoning_without_touching_rows() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        assert_eq!(migrate(&mut conn, 23).unwrap(), 23);
+        conn.execute(
+            "INSERT INTO conversations(id, title, created_at, updated_at, schema_version, device_origin)
+             VALUES ('c1', 't', 0, 0, 23, 'dev')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages(id, conv_id, unit_id, unit_kind, unit_closed, seq, role, source,
+                                  form, tokens, created_at, logical_clock)
+             VALUES ('m1', 'c1', 'u1', 'turn', 1, 1, 'assistant', 'history', 'full', 1, 0, 1)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(migrate(&mut conn, SCHEMA_VERSION).unwrap(), SCHEMA_VERSION);
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1, "迁移不该动数据");
+        let value: Option<i64> = conn
+            .query_row(
+                "SELECT usage_reasoning FROM messages WHERE id = 'm1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(value, None, "老行没有 reasoning，读出来是 NULL");
     }
 
     /// v17 → v18：会话多一列 `workspace_id`，老数据一条不少，默认是 `NULL`（跟助手）。
