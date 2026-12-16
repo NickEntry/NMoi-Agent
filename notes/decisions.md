@@ -12313,3 +12313,76 @@ APK 22,989,614 / cf8a3394，JNI 110 全在
 2. 导入加密包 → 弹密码框；输错 → 留在原地并说"密码不对"；取消 → 缓存里没有残留；
 3. 输对 → 进确认页并显示"已用你刚输的密码解开"；
 4. 加密包改后缀成 `.7z` 直接选 → 应当仍然被认成加密包（看的是头，不是后缀）。
+
+---
+
+## D576 形态档改回编辑权档位（模式一~四）+ 会话级覆盖 + 「独特功能」面板（2026-12-15）
+
+用户 2026-12-15 指出：**F1–F4 在他嘴里一直是"编辑权档位"，不是"内容形态档"**。
+设计稿 `Context-Plans/context-modes-design-v1.1.md` 里本来就是两套编号（D183 记过这次混淆）：
+
+| 编号 | 是什么 |
+|---|---|
+| **模式一~四** | **编辑权**：全量保留 / 规则路由 / 模型打标 / 灰烬模式（完全编辑权） |
+| **F1–F5** | 内容形态：全文 / 截断 / 占位 / 指针 / 索引摘要 |
+
+代码里只落了形态档，还占着 F1–F4 这个名字。用户定的顺序：**先移除形态档 → 改 UI →
+实现编辑权档位 → 再弄 note**。
+
+### 这一轮做了什么
+
+**1. 把名字让出来。** `FormLevel`（F1–F4）删掉，换成 `ContextMode`（`full` / `rule` /
+`mark` / `ash`，也认 `1`–`4`）。`context_form` 这个 wire 字段改成 `context_mode`；
+prefs 键 `context.form` 改成 `context.mode`。设置页那四个 chip 从
+「F1 全文 / F2 截断 / F3 占位 / F4 指针」改成「一 全量 / 二 规则 / 三 打标 / 四 灰烬」。
+
+**2. 保留引擎，它就是模式二。** `router.rs`（路由规则）+ `form.rs`（渲染）+ `archive.rs`
+（归档）+ `summary.rs`（索引摘要）**一个字没删**——那正是"模式二 = 上下文管理全面的 AGENT"。
+删掉的只有"档位上限"这一层：`FormLevel::ceiling` / `cap` 随 `FormLevel` 一起走，
+`shape_of` 从"按档位夹"改成"直接照路由结论"。
+
+**3. `apply_forms` 的调用点从"看档位"改成"看模式"**：
+
+```rust
+// 以前：if level == Full { return }
+// 现在：调用方判
+if config.context_mode.routes_forms() { apply_forms(...) }
+```
+
+`ContextMode` 三个闸：`routes_forms()`（≥Rule）/ `allows_mark()`（≥Mark）/
+`allows_edit()`（==Ash）。默认 `Full` = 什么都不做，与普通 AI 客户端一样。
+
+**4. 会话级覆盖 + 全局默认**（照 D554 作者注释那套）：
+- 全局默认：`AppSettings.contextMode`（prefs `context.mode`，默认 `full`）；
+- 会话覆盖：`ConversationContextMode`（`settings` 的 `conversation` scope，key `context_mode/<会话 id>`，
+  值 `{"mode":"…"}`）；
+- 判据一处：`effectiveContextMode(own, global)`。
+
+**没有第三态**（不像作者注释有"关掉"）：档位本身四选一，"关掉"就是模式一。
+
+**5. 「独特功能」面板**（用户要的入口）：加号菜单里新增一行「独特功能」，
+点开是一个底部面板，**最上面声明"这一页的改动跟随会话生效"**。
+现在里面有两项：上下文管理档位（跟随 / 一~四）、工具描述（跟随 / 禁用 / 仅自己可见 / 启用）。
+note 那两项（三态 + 补描述按钮）这一轮只占了位，按钮写"还没接"。
+
+图标用 `puzzle.svg`（Lucide，仓库里已有），注册成 `ActionIcons.Puzzle`。
+
+### 验证
+
+```
+verify 49684165697 / android-check 49684165554 / ci 49684165542 → 全绿
+APK 23,004,658 / fdeaf9aa，JNI 110 全在
+新增 4 条 core 单测：解析两种 wire 写法、默认 full、三个闸的次序、wire 名稳定
+```
+
+**踩到的两次 CI 红**：
+1. `cargo fmt` 没过（拆函数之后缩进变了）——本地 `cargo fmt` 是允许跑的，跑一次就好。
+2. `sessionId?.let { ... }.getOrNull()`——`ConversationContextMode.load` 返回的是
+   `String?` 不是 `Result`，`.getOrNull()` 被解析成了 `CharSequence.getOrNull(index)`
+   于是报"actual type is Char? but String? was expected"。**又是我凭印象写 API**。
+
+**未实测（真机）**：
+1. 设置页四个 chip 能切、切完发请求不带 `context_mode` 以外的变化；
+2. 加号 → 独特功能 → 面板最上面那句声明看得见；
+3. 选「跟随」= 用全局默认；选某一档 = 只这一条会话变；
+4. 模式一（默认）下工具结果全文、不归档（与普通客户端一致）。
