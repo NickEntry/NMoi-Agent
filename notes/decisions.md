@@ -12386,3 +12386,100 @@ APK 23,004,658 / fdeaf9aa，JNI 110 全在
 2. 加号 → 独特功能 → 面板最上面那句声明看得见；
 3. 选「跟随」= 用全局默认；选某一档 = 只这一条会话变；
 4. 模式一（默认）下工具结果全文、不归档（与普通客户端一致）。
+
+---
+
+## D577 工具描述 note：字段、三态、进请求、补描述、可编辑（2026-12-16）
+
+用户 2026-12-15/16 定的。**这一轮只做完数据层与请求层，UI 那几处还有一半**（见末尾）。
+
+### 字段
+
+`ToolPart.note: Option<String>`，落在 `message_parts.body` 的 JSON 里——不新开表、不加迁移。
+`body()` 只在有值时写这个键；`from_body` 把缺键读成 `None`（"没写过"与"写了个空串"要分得开）。
+
+`Message::set_tool_note(part_id, note)`：按 part id 写/清（`None` 或空白 = 清空）。
+
+### 三态（`NoteState`：`off` / `private` / `on`）
+
+| 状态 | 界面 | 发给模型 | 补描述会生成 |
+|---|---|---|---|
+| 禁用 `off` | ✅ 已有的 | ❌ | ❌ |
+| 仅自己可见 `private`（**默认**） | ✅ | ❌ | ✅ |
+| 启用 `on` | ✅ | ✅ | ✅ |
+
+- 全局默认 `AppSettings.noteState`（prefs `context.note_state`，默认 `private`）；
+- 会话覆盖 `ConversationNoteState`（`settings` 的 `conversation` scope，key `note_state/<会话 id>`，值 `{"state":"…"}`）；
+- 判据一处：`effectiveNoteState(own, fallback)`；两个闸 `sendsNoteToModel` / `generatesNote`；
+- 设置页（`AppSettingsScreen` 的 Context 段）那四个 chip 换成模式一~四之后，**note 的三态只在「独特功能」面板里**。
+
+### 进请求
+
+`ChatRequest.tool_notes: bool`（只有"启用"为真）→ `wire::expand_for(messages, downgrade, with_notes)`。
+
+拼法：**拼在工具结果前面、单独一行**，前缀 `[note]`：
+
+```
+[note] 拉取最新的 CI 构建产物
+<原始 output>
+```
+
+- 不拼进 `arguments`：那是模型自己写的、原样发给上游的那一份，塞东西会改它的语义；
+- 不跟着形态降级（F3/F4）：降级降的是内容，note 是"这次调用在做什么"，该留着；
+- 结构化与文本协议（`flush` / `flush_text`）两支都拼，形状一致。
+
+### 工具 schema 里的描述参数
+
+`tools::with_note_param(specs, with_note)`：给所有工具的 schema 加一个 `title` 参数（**必填**），
+`with_note = false` 时**不加**（禁用/仅自己可见都不给——不递参数它就不会写）。
+
+**参数叫 `title` 不叫 `note`**：`edit_message` 工具自己有一个必填的 `note`（"留一句你改了什么"），
+两个 `note` 撞了 → `take_note` 把 `edit_message` 的那个也摘掉 → 那条工具的测试当场红
+（`edit_message_lands_and_writes_a_report`，报"缺少 note"）。参数 `title`、字段仍叫 `note`。
+
+`tools::take_note(&mut args)`：从参数里摘出来（`arguments` 落库/发上游时不能带它——
+有的端口严格校验 schema），写进 `ToolPart.note`。
+
+### 补描述（手动触发、隔离请求）
+
+`crates/core/src/note.rs`：
+- `pending_notes(history, floor)`：**从新到旧**，跳过已有 note 的、跳过没跑完的；
+- `scaffold(language)`：脚手架（含 `描述使用语言: <language>`、字数**只建议不硬截断**）；
+- `prompt_for`：每块给 `工具名 / 参数(400 字) / 结果(头 300 + 尾 120)`；一次 `BATCH = 24`；
+- `parse_lines`：认 `1.` / `1、` / `1)`，越界与重复丢；
+- `run`：`ChatClient::complete`、`without_stream`、**不落库、不进历史**。
+
+FFI：`nmoi_notes_fill_json`（`{storage, session, note:{provider,model,thinking?,language?}, limit?}`，
+回 `{filled,remaining,considered}`）与 `nmoi_note_set_json`（`{storage,session,message,part,note}`）。
+断点用 `divider::window_start(&units, &dividers)`，**按 unit 索引切再摊成消息**（一个 unit 可能多条消息）。
+写回 `Storage::set_tool_note`（带 `conv_id` 归属校验，不写 `edits` 表）。
+
+模型侧：`NoteTarget` 复用 `summary` 那个角色（同属旁路文本生成）；`parse_model_target` 是
+`summary` / `note` 共用的那半，抽出后 `type ModelTarget` 解 clippy 的 type_complexity。
+
+### 可编辑（增强编辑）
+
+`EditToolBlock.note: String?`；新语法 `<nmoi:note>…</nmoi:note>`（放在 input 之后、stdout 之前）；
+`toolsBetween` 把 note 也算"变了"；提交时 `tools[].note` 带进 JSON；
+`edit::ToolSpec.note: Option<String>`；`replace_tools` 收四元组（`note: None` 时沿用旧的）。
+
+### 验证
+
+```
+verify 49811953730 / ci 49811953506 / android-check 49809781908 → 全绿
+APK 23,046,282 / 46096dc9，JNI 112 全在（+notesFillJson +noteSetJson）
+core 新增 9 条 note 单测
+```
+
+**踩到的两次 CI 红**（都是我的）：
+1. `tool_rows` 标成四元组——那是审计行的返回值，三元组；传进 `replace_tools` 的 `list` 才是四元组。
+2. **`note` 撞名**：`edit_message` 自己有必填 `note`，`take_note` 把它也摘了。参数改叫 `title`。
+
+### 还没做完（下一轮）
+
+1. **「独特功能」面板里那两项的 UI 已经接了**（三态 chip、补描述按钮、禁用态灰掉），
+   **但 note 的显示在历史工具行里已加**（`ToolCallLine` 的 `note` 参数，有描述时当标题）；
+2. **还差**：`MessageEditScreen` 的编辑页没有把 `<nmoi:note>` 摆出来（解析/渲染/提交已通，
+   但界面上那一块输入框还没看）；
+3. **还差**：文本协议的 `tooldefs::instructions` 没走 `with_note_param`（结构化那一支走了）；
+4. **未实测**：真机上三态切换、补描述一次请求、编辑页改描述。
