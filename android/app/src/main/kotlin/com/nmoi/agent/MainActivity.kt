@@ -252,6 +252,9 @@ private sealed interface Route {
     /** 日志索引页：三种通道各一行，右上角齿轮进设置。 */
     data object Logs : Route
 
+    /** 公式排版探针（D586）：阶段 4 接入前的一次性验证页。 */
+    data object MathProbe : Route
+
     /** 单个日志通道的子页：查看 / 复制 / 导出 / 清除。 */
     data class LogChannel(val kind: LogKind) : Route
 
@@ -878,6 +881,10 @@ class MainActivity : ComponentActivity() {
                             onBack = { backStack = backStack.dropLast(1) },
                         )
 
+                        Route.MathProbe -> MathProbeScreen(
+                            onBack = { backStack = backStack.dropLast(1) },
+                        )
+
                         Route.Licenses -> LicensesScreen(
                             onOpenDoc = { doc -> backStack = backStack + Route.LicenseDocRoute(doc) },
                             onBack = { backStack = backStack.dropLast(1) },
@@ -1115,6 +1122,7 @@ class MainActivity : ComponentActivity() {
                                 startupReport = startupReport,
                                 onOpenIssues = { backStack = backStack + Route.StorageIssues },
                                 onOpenLicenses = { backStack = backStack + Route.Licenses },
+                                onOpenMathProbe = { backStack = backStack + Route.MathProbe },
                             )
 
                             // 下面这 6 组**不该**走到这里：它们在设置根页那一层就被转成了

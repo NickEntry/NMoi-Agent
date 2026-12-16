@@ -12609,3 +12609,16 @@ core 新增 9 条 note 单测
 - **修法**：两处都改成 `scrollToItem(target - 1, RAIL_BOTTOM_OFFSET_PX)`（100_000，
   与位置键 ⇊ 同一个常量，会被夹在滚动范围上 = 真到底）。
 - **验证**：交 CI `android-check`（Kotlin 编译 + 单测）。
+
+## D586 公式排版探针页（2026-12-17）
+
+阶段 4 接入前的真机验证（D569 §4.3）：设置 → 调试&关于 新增「公式排版探针」入口。
+
+- `MathProbeScreen.kt`：同一条文字（`$x^2+y^2=r^2$`、`$S=\frac{1}{2}ab$`、
+  `$\sqrt{x^2+1}$`、`$\left(\frac{a}{b}\right)$`、`$\sum_{i=1}^{n} i$`）用两条路各排一遍：
+  - A：`TextMeasurer.measure(placeholders = …)` + `Canvas` `drawText` + `drawMath`；
+  - B：`BasicText` + `inlineContent`（`InlineTextContent`，包在 `SelectionContainer` 里可选中）。
+- 占位符对齐统一用 `PlaceholderVerticalAlign.AboveBaseline`，公式绘制下移 `box.descent`
+  让公式基线落在文字基线上；占位符宽高由 `MathLayout` 的 px 换算成 sp。
+- 路由 `Route.MathProbe`（MainActivity），入口在 `DebugScreen`。
+- **真机要看的**：公式是否在行内、基线与中文对不对齐、行高有没有被撑坏、B 能不能选中复制。
