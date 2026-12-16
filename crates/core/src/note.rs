@@ -286,7 +286,6 @@ mod tests {
     use crate::clock::LogicalClock;
     use crate::ids::SessionId;
     use crate::message::{OutgoingToolCall, ToolStatus};
-    use crate::source::SourceTag;
 
     fn tool_message(session: SessionId, seq: u64, calls: &[(&str, &str, &str)]) -> Message {
         let outgoing: Vec<OutgoingToolCall> = calls
@@ -301,7 +300,7 @@ mod tests {
             LogicalClock::new(seq),
         );
         for (id, _, output) in calls {
-            message.set_tool_output(*id, *output, ToolStatus::Ok);
+            message.set_tool_output(id, *output, ToolStatus::Ok);
         }
         message
     }
@@ -401,7 +400,7 @@ mod tests {
             output: long_output,
         };
         let prompt = prompt_for(&[&candidate]);
-        assert!(prompt.contains("…"), "长的参数要截断");
+        assert!(prompt.contains('…'), "长的参数要截断");
         assert!(prompt.contains("中间省略"), "长的结果只留头尾");
         // 一条不超过两千字：描述是索引，不是第二份内容。
         assert!(prompt.chars().count() < 2_000, "{}", prompt.chars().count());

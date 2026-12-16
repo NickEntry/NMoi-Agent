@@ -249,7 +249,9 @@ impl Storage {
                 }
                 // 工具块**整份重写**（2026-11-26）：可以多一条、少一条、改名。
                 // 与块动作落在同一条消息、同一个事务里——分开写就会出现"正文改了、工具没改"的半批。
-                let tool_rows: Vec<(String, String, String, Option<String>)> = match &step.tools {
+                // 注意：返回的是**审计行**（中文块名, 改之前, 改之后），三元组。
+                // 传进去的 `list` 才是四元组（多了 note）。
+                let tool_rows: Vec<(String, String, String)> = match &step.tools {
                     Some(specs) => {
                         let list: Vec<(String, String, String, Option<String>)> = specs
                             .iter()

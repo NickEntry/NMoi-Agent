@@ -8507,20 +8507,7 @@ private fun RunningCallRow(call: RunningCall, onOpen: () -> Unit) {
                 modifier = Modifier.padding(start = 6.dp).size(16.dp),
             )
         }
-        // 有描述时把工具名与参数预览一起压到第二行：描述已经说清"做什么"，
-        // 工具名只是"用哪个工具做的"，属于次要信息。
-        if (note.isNotEmpty() && preview.isNotEmpty()) {
-            Text(
-                text = "$name · $preview",
-                style = MaterialTheme.typography.labelSmall,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 24.dp, top = 2.dp),
-            )
-        } else if (preview.isNotEmpty()) {
+        if (preview.isNotEmpty()) {
             Text(
                 text = preview,
                 style = MaterialTheme.typography.labelSmall,
