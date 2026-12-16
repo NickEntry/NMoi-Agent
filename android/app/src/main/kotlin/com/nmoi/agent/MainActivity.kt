@@ -30,6 +30,7 @@ import com.nmoi.agent.ui.ConversationDrawer
 import com.nmoi.agent.ui.ConversationRepository
 import com.nmoi.agent.ui.ConversationSnapshot
 import com.nmoi.agent.ui.DebugScreen
+import com.nmoi.agent.ui.MathProbeScreen
 import com.nmoi.agent.ui.RouteMismatchScreen
 import com.nmoi.agent.ui.LicenseDoc
 import com.nmoi.agent.ui.LicenseDocScreen
