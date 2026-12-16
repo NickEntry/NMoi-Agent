@@ -12532,3 +12532,14 @@ core 新增 9 条 note 单测
   表格必须用真 `Text` 单元格保证选中复制正常；表格右上角三颗图标（复制原始 Markdown /
   单独截图 PNG / 导出 .md）；代码块右上角两颗（复制原文 / 导出 .md）；截图截完整表格内容。
 - **验证**：交 CI `android-check`。
+
+## D581 Markdown 阶段 2：块级解析改成可嵌套（2026-12-16）
+
+- `MdBlock` 加 `children: List<MdBlock>`；`parseMarkdown` 改成递归下降 `parseBlocks(lines, depth)`。
+- 容器块：引用（连续 `>` 行，剥掉一层 `>` 后递归）、列表项（缩进大于项标记的续行，
+  去掉共有缩进后递归）。列表里的代码块、引用里的列表、两层引用、嵌套列表都按层级挂住。
+- 嵌套上限 `MAX_BLOCK_DEPTH = 8`，超了把余下内容当段落（病态输入不炸）。
+- 渲染跟着递归：`MarkdownBody` → `MarkdownBlocks` → `MarkdownBlock`；列表项与引用各用
+  `Column` 装子块，引用里的子块沿用 `onSurfaceVariant`。
+- `MarkdownTest.kt` 加 5 条：列表里的代码块 / 引用里的列表 / 两层引用 / 嵌套列表 / 10 层不崩。
+- **验证**：交 CI `android-check`。

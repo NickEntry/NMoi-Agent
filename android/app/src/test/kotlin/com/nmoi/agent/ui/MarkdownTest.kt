@@ -102,4 +102,70 @@ class MarkdownTest {
         assertEquals("kt", blocks[2].lang)
         assertEquals("val a = 1", blocks[2].text)
     }
+
+    // ---------------------------------------------------------------------
+    // 阶段 2：块级可嵌套
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun a_list_item_can_hold_a_code_block() {
+        val blocks = parseMarkdown("- 一项\n  ```kt\n  val a = 1\n  ```")
+        assertEquals(1, blocks.size)
+        val item = blocks.single()
+        assertEquals(MdKind.Bullet, item.kind)
+        assertEquals("一项", item.text)
+        val code = item.children.single()
+        assertEquals(MdKind.Code, code.kind)
+        assertEquals("kt", code.lang)
+        assertEquals("val a = 1", code.text)
+    }
+
+    @Test
+    fun a_quote_can_hold_a_list() {
+        val blocks = parseMarkdown("> - 一\n> - 二")
+        assertEquals(1, blocks.size)
+        val quote = blocks.single()
+        assertEquals(MdKind.Quote, quote.kind)
+        assertEquals(listOf(MdKind.Bullet, MdKind.Bullet), quote.children.map { it.kind })
+        assertEquals(listOf("一", "二"), quote.children.map { it.text })
+    }
+
+    @Test
+    fun two_level_quote_nests() {
+        val blocks = parseMarkdown("> > 内容")
+        val outer = blocks.single()
+        assertEquals(MdKind.Quote, outer.kind)
+        val inner = outer.children.single()
+        assertEquals(MdKind.Quote, inner.kind)
+        assertEquals("内容", inner.children.single().text)
+    }
+
+    @Test
+    fun nested_lists_keep_their_children() {
+        val blocks = parseMarkdown("- a\n  - b\n    - c")
+        val first = blocks.single()
+        assertEquals("a", first.text)
+        val second = first.children.single()
+        assertEquals("b", second.text)
+        val third = second.children.single()
+        assertEquals("c", third.text)
+        assertTrue(third.children.isEmpty())
+    }
+
+    @Test
+    fun ten_levels_of_nesting_do_not_crash() {
+        val source = "> ".repeat(10) + "深层"
+        val blocks = parseMarkdown(source)
+        assertEquals(1, blocks.size)
+        assertEquals(MdKind.Quote, blocks.single().kind)
+        // 超过 8 层之后余下的内容被当成段落，不再继续展开。
+        var depth = 0
+        var current: MdBlock = blocks.single()
+        while (current.children.isNotEmpty()) {
+            current = current.children.single()
+            depth += 1
+        }
+        assertEquals(MdKind.Paragraph, current.kind)
+        assertTrue("深度应当被封顶：$depth", depth <= 8)
+    }
 }
