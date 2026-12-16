@@ -12595,3 +12595,17 @@ core 新增 9 条 note 单测
   `merge.rs` 的跨库复制补列；`migrate.rs` 加 v24 迁移与迁移测试；
   `usage_only_on_the_last_message_and_null_stays_null` 改成 `reasoning_tokens: 7` 并断言读回。
 - **验证**：交 CI（verify 跑 storage 测试）。本机只跑了 `cargo fmt`。
+
+## D585 修「滑到底被拉回消息开头」：自动跟到底用了 scrollToItem(0)（2026-12-17）
+
+真机录屏（03:44，重写那一版）：每次流式更新（`live.text` 变长）都会把视图从表格/底部
+拉回那条长消息的开头（「Markdown 渲染测试」标题），约每秒一次。
+
+- **根因**：`ChatScreen` 的两处自动滚到底（`LaunchedEffect(rows.size, …)` 与
+  `LaunchedEffect(live?.text?.length, …)`）写的是 `listState.scrollToItem(target - 1)`，
+  偏移默认 0 = **最后一条的顶部**。一条消息比一屏高时（Markdown 长回答），
+  「跟到底」实际是「跳到这一条的开头」；用户在底部时 `canScrollForward == false`，
+  每次文本更新都触发一次，于是反复被拉回。
+- **修法**：两处都改成 `scrollToItem(target - 1, RAIL_BOTTOM_OFFSET_PX)`（100_000，
+  与位置键 ⇊ 同一个常量，会被夹在滚动范围上 = 真到底）。
+- **验证**：交 CI `android-check`（Kotlin 编译 + 单测）。

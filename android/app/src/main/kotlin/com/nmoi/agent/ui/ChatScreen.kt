@@ -4410,7 +4410,8 @@ private fun MessageArea(
             return@LaunchedEffect
         }
         val target = headerCount + rows.size + trailItem + if (pending != null) 1 else 0 + liveItem
-        if (target - 1 >= 0) listState.scrollToItem(target - 1)
+        // 到底用大偏移：`scrollToItem(last, 0)` 是**这一条的开头**，长消息（比一屏高）会被拉回顶部。
+        if (target - 1 >= 0) listState.scrollToItem(target - 1, RAIL_BOTTOM_OFFSET_PX)
     }
 
     // 边写边跟（0.15ah）：只在**已经在底部**时跟。用户往上翻看旧消息时不抢他的位置——
@@ -4419,7 +4420,7 @@ private fun MessageArea(
         if (live == null) return@LaunchedEffect
         if (listState.canScrollForward) return@LaunchedEffect
         val target = headerCount + rows.size + trailItem + if (pending != null) 1 else 0 + liveItem
-        if (target - 1 >= 0) listState.scrollToItem(target - 1)
+        if (target - 1 >= 0) listState.scrollToItem(target - 1, RAIL_BOTTOM_OFFSET_PX)
     }
 
     val baseFling = androidx.compose.foundation.gestures.ScrollableDefaults.flingBehavior()
