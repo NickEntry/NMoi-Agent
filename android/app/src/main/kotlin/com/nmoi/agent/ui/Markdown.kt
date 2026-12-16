@@ -40,10 +40,10 @@ import androidx.compose.ui.unit.sp
  *
  * **不做**（写清楚，免得被当成"该有效果却没有"）：
  * - 表格、脚注、HTML、嵌套列表、引用里的引用、图片 —— 原样显示文字；
- * - 行内样式**不嵌套**（`**粗里有 *斜***` 只认外层）；
  * - 链接不跳转（还没有"链接该在应用内开还是丢给浏览器"的决定）。
  *
- * 数学公式也不在这里：`$…$` 现在按等宽原样显示，排版引擎是单独一层（D131）。
+ * 行内样式可以嵌套（`**粗里有 *斜***`），公式 `$…$` / `$$…$$` 按等宽原样显示，
+ * 排版引擎是单独一层（D131 / D569）。
  */
 internal enum class MdKind { Paragraph, Heading, Code, Bullet, Numbered, Quote, Rule }
 
@@ -161,86 +161,140 @@ internal fun parseMarkdown(source: String): List<MdBlock> {
 
 /**
  * 行内样式。扫描器写法：从左往右认标记，认到就找它的收尾，收尾找不到就当普通字符输出
- * （半截标记不该让整条消息变形）。
+ * （半截标记不该让整条消息变形）。粗 / 斜 / 删除线 / 链接的标签内部**递归**解析，
+ * 所以 `**粗里有 *斜***` 不再把 `*b*` 当普通字符。
  */
 internal fun inlineMarkdown(text: String, codeBackground: Color, linkColor: Color): AnnotatedString =
-    buildAnnotatedString {
-        var i = 0
-        while (i < text.length) {
-            when {
-                text.startsWith("**", i) && text.indexOf("**", i + 2) > 0 -> {
-                    val end = text.indexOf("**", i + 2)
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        append(text.substring(i + 2, end))
-                    }
-                    i = end + 2
-                }
+    buildAnnotatedString { appendInline(text, codeBackground, linkColor) }
 
-                text.startsWith("~~", i) && text.indexOf("~~", i + 2) > 0 -> {
-                    val end = text.indexOf("~~", i + 2)
-                    withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                        append(text.substring(i + 2, end))
-                    }
-                    i = end + 2
-                }
+/** 单个 `*` / `_` 的收尾：跳过 `**` 里的那两下，否则 `**a *b* c**` 会切错。 */
+private fun findSingleMarker(text: String, from: Int, marker: Char): Int {
+    var at = from
+    while (at < text.length) {
+        if (text[at] == marker) {
+            val paired = (at + 1 < text.length && text[at + 1] == marker) ||
+                (at > 0 && text[at - 1] == marker)
+            if (!paired) return at
+            at += 2
+            continue
+        }
+        at += 1
+    }
+    return -1
+}
 
-                text[i] == '`' && text.indexOf('`', i + 1) > 0 -> {
-                    val end = text.indexOf('`', i + 1)
-                    withStyle(
-                        SpanStyle(
-                            fontFamily = FontFamily.Monospace,
-                            background = codeBackground,
-                        ),
-                    ) {
-                        append(text.substring(i + 1, end))
-                    }
-                    i = end + 1
-                }
+/**
+ * 单个 `$` 的收尾：收尾 `$` 前面不能是空白、后面不能紧跟数字。
+ * 这两条一起挡掉 `$5 和 $6` 这种价格（前一个 `$` 的候选收尾前面是空格），
+ * 同时不挡 `$x$` / `a $x$ b` 这种单字符公式（D569 阶段 0）。
+ */
+private fun findDollarClose(text: String, from: Int): Int {
+    var at = text.indexOf('$', from)
+    while (at >= 0) {
+        val after = at + 1
+        val beforeOk = at > from && !text[at - 1].isWhitespace()
+        val afterOk = after >= text.length || !text[after].isDigit()
+        if (beforeOk && afterOk) return at
+        at = text.indexOf('$', at + 1)
+    }
+    return -1
+}
 
-                // 公式：原样、等宽、带底。排版引擎还没接，不给它加"看起来渲染过"的样式（D131）。
-                // 只认 `$x$` 这一类：紧挨着一个字符才算，`$5 和 $6` 这种价格不该被当成公式。
-                text[i] == '$' && text.indexOf('$', i + 1) > i + 2 -> {
-                    val end = text.indexOf('$', i + 1)
-                    withStyle(
-                        SpanStyle(
-                            fontFamily = FontFamily.Monospace,
-                            background = codeBackground,
-                        ),
-                    ) {
-                        append(text.substring(i, end + 1))
-                    }
-                    i = end + 1
+private fun AnnotatedString.Builder.appendInline(
+    text: String,
+    codeBackground: Color,
+    linkColor: Color,
+) {
+    var i = 0
+    while (i < text.length) {
+        when {
+            // 显示公式 `$$…$$` 要在单个 `$` 之前判：不然第一个 `$` 会把第二个当成收尾。
+            text.startsWith("$$", i) && text.indexOf("$$", i + 2) > i + 2 -> {
+                val end = text.indexOf("$$", i + 2)
+                withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        background = codeBackground,
+                    ),
+                ) {
+                    append(text.substring(i, end + 2))
                 }
+                i = end + 2
+            }
 
-                (text[i] == '*' || text[i] == '_') && text.indexOf(text[i], i + 1) > 0 -> {
-                    val end = text.indexOf(text[i], i + 1)
-                    withStyle(SpanStyle(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)) {
-                        append(text.substring(i + 1, end))
-                    }
-                    i = end + 1
+            text.startsWith("**", i) && text.indexOf("**", i + 2) > i + 2 -> {
+                val end = text.indexOf("**", i + 2)
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                    appendInline(text.substring(i + 2, end), codeBackground, linkColor)
                 }
+                i = end + 2
+            }
 
-                text[i] == '[' && text.indexOf("](", i) > 0 -> {
-                    val labelEnd = text.indexOf("](", i)
-                    val urlEnd = text.indexOf(')', labelEnd + 2)
-                    if (urlEnd < 0) {
-                        append(text[i])
-                        i += 1
-                    } else {
-                        withStyle(SpanStyle(color = linkColor)) {
-                            append(text.substring(i + 1, labelEnd))
-                        }
-                        i = urlEnd + 1
-                    }
+            text.startsWith("~~", i) && text.indexOf("~~", i + 2) > i + 2 -> {
+                val end = text.indexOf("~~", i + 2)
+                withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
+                    appendInline(text.substring(i + 2, end), codeBackground, linkColor)
                 }
+                i = end + 2
+            }
 
-                else -> {
+            text[i] == '`' && text.indexOf('`', i + 1) > i + 1 -> {
+                val end = text.indexOf('`', i + 1)
+                // 行内代码里不做任何解析：那是"原样"的例外（D569 阶段 1 的约定）。
+                withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        background = codeBackground,
+                    ),
+                ) {
+                    append(text.substring(i + 1, end))
+                }
+                i = end + 1
+            }
+
+            // 公式：原样、等宽、带底。排版引擎还没接，不给它加"看起来渲染过"的样式（D131）。
+            text[i] == '$' && findDollarClose(text, i + 1) > i + 1 -> {
+                val end = findDollarClose(text, i + 1)
+                withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        background = codeBackground,
+                    ),
+                ) {
+                    append(text.substring(i, end + 1))
+                }
+                i = end + 1
+            }
+
+            (text[i] == '*' || text[i] == '_') && findSingleMarker(text, i + 1, text[i]) > i + 1 -> {
+                val end = findSingleMarker(text, i + 1, text[i])
+                withStyle(SpanStyle(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)) {
+                    appendInline(text.substring(i + 1, end), codeBackground, linkColor)
+                }
+                i = end + 1
+            }
+
+            text[i] == '[' && text.indexOf("](", i) > 0 -> {
+                val labelEnd = text.indexOf("](", i)
+                val urlEnd = text.indexOf(')', labelEnd + 2)
+                if (urlEnd < 0) {
                     append(text[i])
                     i += 1
+                } else {
+                    withStyle(SpanStyle(color = linkColor)) {
+                        appendInline(text.substring(i + 1, labelEnd), codeBackground, linkColor)
+                    }
+                    i = urlEnd + 1
                 }
+            }
+
+            else -> {
+                append(text[i])
+                i += 1
             }
         }
     }
+}
 
 /**
  * 渲染一段 Markdown。助手消息的正文、之后用户消息（如果也想渲染）都走这里。

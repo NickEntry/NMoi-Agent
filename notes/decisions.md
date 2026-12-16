@@ -12499,3 +12499,19 @@ core 新增 9 条 note 单测
 3. **推送**：codeberg 用 `-c http.version=HTTP/1.1` 推成功（`d58026a..c6c2f27`）；
    默认 HTTP/2 仍回 504。github 与 codeberg 现都在 `c6c2f27`。
 4. **未实测**：真机上三态切换、补描述一次请求、编辑页改描述（仍挂 V274）。
+
+## D579 Markdown 阶段 0：公式识别 bug + 行内嵌套 + MarkdownTest（2026-12-16）
+
+按 `notes/markdown-latex-plan.md` 阶段 0 动手：
+
+1. **`$x$` / `$$x$$` 认不出**：旧判据 `indexOf('$', i+1) > i + 2` 要求至少隔一个字符。
+   新判据：显示公式 `$$…$$` 先判（内容非空）；行内 `$…$` 用 `findDollarClose`——
+   收尾 `$` **前面不能是空白**、**后面不能紧跟数字**。`$x$` / `a $x$ b` 认得出，
+   `$5 和 $6` 仍是价格。
+2. **行内嵌套会错**：`inlineMarkdown` 拆成递归的 `appendInline`；粗 / 斜 / 删除线 / 链接
+   标签内部递归解析，`**a *b* c***` 里的斜体会被认出来。单 `*`/`_` 的收尾用
+   `findSingleMarker` 跳过 `**` 里的两下。行内代码与公式仍是「原样」例外，不递归。
+3. **新建 `android/app/src/test/kotlin/com/nmoi/agent/ui/MarkdownTest.kt`**（9 条）：
+   单字符公式 / 显示公式 / 句中公式 / 价格不认 / 粗里斜 / 斜里粗 / 代码里不解析 /
+   删除线 / 块级切分。
+4. **验证**：交 CI（android-check）。本机不跑 Kotlin 编译。
