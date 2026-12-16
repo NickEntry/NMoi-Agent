@@ -162,13 +162,48 @@ class MessageEditDocTest {
     fun an_unknown_tag_reports_the_line() {
         val text = """
             正文
-            <nmoi:note>
+            <nmoi:unknown>
             这是什么
-            </nmoi:note>
+            </nmoi:unknown>
         """.trimIndent()
         val error = assertThrows(EditDocException::class.java) { parseEditTurn(text) }
         assertEquals(2, error.line)
         assertTrue(error.reason.contains("不认"))
+    }
+
+    /** 工具描述（D577）：`<nmoi:note>` 在 tool 块里，序列化与解析都要原样往返。 */
+    @Test
+    fun a_tool_note_round_trips() {
+        val original = EditDocument(
+            output = "正文",
+            thinkings = emptyList(),
+            tools = listOf(
+                EditToolBlock(
+                    index = 0,
+                    name = "read_file",
+                    input = """{"path":"a.txt"}""",
+                    stdout = "文件内容",
+                    note = "读取配置文件",
+                ),
+            ),
+        )
+        val text = serializeEditTurn(EditTurn(listOf(original)))
+        assertTrue(text, text.contains("<nmoi:note>\n读取配置文件\n</nmoi:note>"))
+        assertEquals(EditTurn(listOf(original)), parseEditTurn(text))
+    }
+
+    /** 没有描述的旧文档照样能读：那一块就是"没写过描述"。 */
+    @Test
+    fun a_tool_without_a_note_still_parses() {
+        val text = """
+            正文
+            <nmoi:tool name="read_file">
+            <nmoi:input>{"path":"a.txt"}</nmoi:input>
+            <nmoi:stdout>内容</nmoi:stdout>
+            </nmoi:tool>
+        """.trimIndent()
+        val parsed = parseEditTurn(text)
+        assertEquals(null, parsed.docs.single().tools.single().note)
     }
 
     /** 连续两个 `---`：中间那一段是空的，说清楚是哪一段。 */
