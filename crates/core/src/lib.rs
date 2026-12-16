@@ -42,6 +42,7 @@ pub mod media_tokens;
 pub mod media_wire;
 pub mod message;
 pub mod model;
+pub mod note;
 pub mod overflow;
 pub mod policy;
 pub mod preset;

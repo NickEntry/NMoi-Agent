@@ -2298,10 +2298,18 @@ fn parse_tool_specs(slot: &Value) -> Result<Vec<nmoi_core::edit::ToolSpec>, FfiE
             }
         }
         let output = item.get("output").and_then(Value::as_str).unwrap_or("");
+        // 描述（D577）：没给这个键 = 沿用旧的（见 `replace_tools`），
+        // 给了空串 = 清空。两种都表达得出来，所以这里保留 `Option` 而不是 `unwrap_or("")`。
+        let note = item
+            .get("note")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .map(str::to_string);
         out.push(nmoi_core::edit::ToolSpec {
             name: name.to_string(),
             arguments: arguments.to_string(),
             output: output.to_string(),
+            note,
         });
     }
     Ok(out)

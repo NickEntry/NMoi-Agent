@@ -105,6 +105,13 @@ internal data class ToolCallArg(
     val arguments: String,
     val output: String,
     val status: String,
+    /**
+     * 这一块在做什么的一句话描述（D577）。空串 = 还没写过。
+     *
+     * 三态在**读的时候**决定怎么用：禁用与"仅自己可见"都显示；
+     * 启用额外把它带进请求（那是 `TurnRepository` 那一侧的事）。
+     */
+    val note: String = "",
 )
 
 /**
@@ -170,6 +177,7 @@ private fun parseToolArgs(array: JSONArray?): List<ToolCallArg> {
                     arguments = row.text("arguments"),
                     output = row.text("output"),
                     status = row.text("status", "ok"),
+                    note = row.text("note"),
                 ),
             )
         }

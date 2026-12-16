@@ -670,6 +670,17 @@ internal object TurnRepository {
                         AppSettings.contextMode(context),
                     ),
                 )
+                // 工具描述（D577）：只有"启用"才把这个开关打开。
+                // 禁用与"仅自己可见"都是 false——两者对请求的影响相同。
+                .put(
+                    "tool_notes",
+                    sendsNoteToModel(
+                        effectiveNoteState(
+                            ConversationNoteState.loadOn(handle, sessionId),
+                            AppSettings.noteState(context),
+                        ),
+                    ),
+                )
                 .put(
                     "router",
                     JSONObject()

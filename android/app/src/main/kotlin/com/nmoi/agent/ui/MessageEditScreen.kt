@@ -175,7 +175,14 @@ internal fun MessageEditScreen(
                             JSONObject()
                                 .put("name", tool.name)
                                 .put("arguments", tool.input)
-                                .put("output", tool.result()),
+                                .put("output", tool.result())
+                                // 描述（D577）：空的时候不写这个键——
+                                // core 那边"有没有这个键"是判据。
+                                .also { row ->
+                                    tool.note?.takeIf { it.isNotBlank() }?.let { text ->
+                                        row.put("note", text)
+                                    }
+                                },
                         )
                     }
                     entry.put("tools", array)

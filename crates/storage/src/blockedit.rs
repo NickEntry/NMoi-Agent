@@ -249,15 +249,18 @@ impl Storage {
                 }
                 // 工具块**整份重写**（2026-11-26）：可以多一条、少一条、改名。
                 // 与块动作落在同一条消息、同一个事务里——分开写就会出现"正文改了、工具没改"的半批。
-                let tool_rows: Vec<(String, String, String)> = match &step.tools {
+                let tool_rows: Vec<(String, String, String, Option<String>)> = match &step.tools {
                     Some(specs) => {
-                        let list: Vec<(String, String, String)> = specs
+                        let list: Vec<(String, String, String, Option<String>)> = specs
                             .iter()
                             .map(|spec| {
                                 (
                                     spec.name.clone(),
                                     spec.arguments.clone(),
                                     spec.output.clone(),
+                                    // 描述（D577）跟着一起换：这里是"整份替换"，
+                                    // 界面提交的那一份里有什么就写什么。
+                                    spec.note.clone(),
                                 )
                             })
                             .collect();

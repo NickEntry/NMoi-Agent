@@ -46,7 +46,7 @@ impl WireMessage {
 
 /// 把历史展开成上游要的形状。
 pub fn expand(messages: &[Message]) -> Result<Vec<WireMessage>, ChatError> {
-    expand_for(messages, false)
+    expand_for(messages, false, false)
 }
 
 /// 同上，但可以要求**降级成纯文本**（D522）。
@@ -58,10 +58,19 @@ pub fn expand(messages: &[Message]) -> Result<Vec<WireMessage>, ChatError> {
 /// **只有展开这一层变**：库里永远是工具块（用户 2026-12-06 的原话：
 /// "存储的时候依旧按正常的工具块存储，只是在请求的时候把它转换成模型能理解的格式"）。
 /// 所以同一个会话换一个支持工具的模型继续聊，历史照样是工具卡，不重排、不丢。
-pub fn expand_for(messages: &[Message], downgrade: bool) -> Result<Vec<WireMessage>, ChatError> {
+/// `with_notes` 决定工具描述发不发给模型（D577）。
+///
+/// `false` 时请求体**一个字节都不变**——note 留在库里，只是不带出去。
+/// 这是"仅自己可见"与"禁用"共用的那一支：两者对请求的影响相同，
+/// 区别只在生成那一侧（禁用不生成新的）。
+pub fn expand_for(
+    messages: &[Message],
+    downgrade: bool,
+    with_notes: bool,
+) -> Result<Vec<WireMessage>, ChatError> {
     let mut out = Vec::new();
     for message in messages {
-        expand_one(message, downgrade, &mut out)?;
+        expand_one(message, downgrade, with_notes, &mut out)?;
     }
     Ok(out)
 }
@@ -69,6 +78,7 @@ pub fn expand_for(messages: &[Message], downgrade: bool) -> Result<Vec<WireMessa
 fn expand_one(
     message: &Message,
     downgrade: bool,
+    with_notes: bool,
     out: &mut Vec<WireMessage>,
 ) -> Result<(), ChatError> {
     if message.archived_ref.is_some() {
@@ -132,6 +142,7 @@ fn expand_one(
                     flush(
                         message,
                         downgrade,
+                        with_notes,
                         &mut text,
                         &mut tools,
                         &mut reasoning,
@@ -163,6 +174,7 @@ fn expand_one(
         flush(
             message,
             downgrade,
+            with_notes,
             &mut text,
             &mut tools,
             &mut reasoning,
@@ -187,6 +199,7 @@ fn push_text(into: &mut String, value: &str) {
 fn flush(
     message: &Message,
     downgrade: bool,
+    with_notes: bool,
     text: &mut String,
     tools: &mut Vec<OutgoingToolCall>,
     reasoning: &mut Option<String>,
@@ -197,7 +210,15 @@ fn flush(
         return Ok(());
     }
     if downgrade {
-        return flush_text(message, text, tools, reasoning, emitted_first, out);
+        return flush_text(
+            message,
+            with_notes,
+            text,
+            tools,
+            reasoning,
+            emitted_first,
+            out,
+        );
     }
     let mut wire = WireMessage::assistant(message.id.clone(), message.source, std::mem::take(text));
     if !*emitted_first {
@@ -212,16 +233,30 @@ fn flush(
     out.push(wire);
 
     for call in calls {
-        let output = message
+        let found = message
             .tool_calls()
             .into_iter()
-            .find(|tool| tool.call_id == call.id)
+            .find(|tool| tool.call_id == call.id);
+        let output = found
+            .as_ref()
             .map(|tool| tool.output.clone())
             .unwrap_or_default();
+        // 工具描述（D577）：**拼在结果前面，单独一行**。
+        //
+        // 为什么拼在结果里而不是调用参数里：调用参数是模型自己写的那一份，
+        // 往里塞东西会改掉它的语义（`arguments` 是要原样发给上游的）。
+        // 而结果这一段本来就是"工具返回了什么"，多一行说明不改变任何契约。
+        //
+        // 为什么不跟着形态降级（F3/F4）：note 是"这次调用在做什么"，
+        // 不是"内容有多少"——降级降的是内容，note 该留着。
+        let content = match found.as_ref().and_then(|tool| note_for(tool, with_notes)) {
+            Some(note) => format!("{note}\n{output}"),
+            None => output,
+        };
         out.push(WireMessage {
             id: message.id.clone(),
             role: Role::Tool,
-            content: output,
+            content,
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: Some(call.id),
@@ -231,12 +266,29 @@ fn flush(
     Ok(())
 }
 
+/// 这一块要不要把描述带出去；要的话返回拼好的那一行。
+///
+/// 三态在这里收敛成一条：`with_notes` 为假就一律不带（禁用与仅自己可见都走这一支）。
+fn note_for(tool: &crate::message::ToolPart, with_notes: bool) -> Option<String> {
+    if !with_notes {
+        return None;
+    }
+    let note = tool.note.as_deref()?.trim();
+    if note.is_empty() {
+        return None;
+    }
+    // 前缀 `[note]` 让它一眼与结果正文分开：结果里本来就可能以任意字符开头，
+    // 没有前缀的话模型分不清哪一行是说明、哪一行是输出。
+    Some(format!("[note] {note}"))
+}
+
 /// 降级展开：调用写成正文里的 `<tool name="x">{json}</tool>`，结果并成一段文字。
 ///
 /// 形状与 `toolparse::FORMAT_HINT` 教给模型的**完全一致**——模型照着提示词写过一次，
 /// 历史里就是它认得的那个样子；它照着历史再写，也能被认回来。
 fn flush_text(
     message: &Message,
+    with_notes: bool,
     text: &mut String,
     tools: &mut Vec<OutgoingToolCall>,
     reasoning: &mut Option<String>,
@@ -272,16 +324,26 @@ fn flush_text(
     // 是因为它不是用户说的话；模型看到的是"这些调用的结果"，与 tool 消息同一个语义。
     let mut results = String::new();
     for call in &calls {
-        let output = message
+        let found = message
             .tool_calls()
             .into_iter()
-            .find(|tool| tool.call_id == call.id)
+            .find(|tool| tool.call_id == call.id);
+        let output = found
+            .as_ref()
             .map(|tool| tool.output.clone())
             .unwrap_or_default();
         if !results.is_empty() {
             results.push_str("\n\n");
         }
-        results.push_str(&format!("〔{} 的结果〕\n{}", call.name, output));
+        // 文本协议这一支同样要带描述（D577）：形状跟结构化那一支一样，
+        // 都拼在结果前面、单独一行——两边长得不一样的话，
+        // 同一个会话换模型就能看出"描述有时在有时不在"。
+        let note = found
+            .as_ref()
+            .and_then(|tool| note_for(tool, with_notes))
+            .map(|line| format!("{line}\n"))
+            .unwrap_or_default();
+        results.push_str(&format!("〔{} 的结果〕\n{note}{output}", call.name));
     }
     if !results.trim().is_empty() {
         out.push(WireMessage {

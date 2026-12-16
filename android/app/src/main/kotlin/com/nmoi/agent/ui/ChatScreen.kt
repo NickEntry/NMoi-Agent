@@ -450,6 +450,10 @@ internal fun ChatScreen(
     var uniqueOpen by remember { mutableStateOf(false) }
     /** 这一条会话自己的上下文管理档位（null = 跟随全局）。 */
     var ownContextMode by remember { mutableStateOf<String?>(null) }
+    /** 这一条会话自己的工具描述三态（null = 跟随全局）。 */
+    var ownNoteState by remember { mutableStateOf<String?>(null) }
+    /** 正在补描述时那一句进度（null = 没在跑）。 */
+    var fillingNotes by remember { mutableStateOf<String?>(null) }
     /** 这一轮可勾的世界书册 + 当前助手勾了哪几册（`null` = 没设置过 → 全勾）。 */
     var bookOptions by remember { mutableStateOf(listOf<BookRow>()) }
     /**
@@ -2830,10 +2834,12 @@ internal fun ChatScreen(
             // 面板本身只在拿到值之后画，免得"跟随"那颗闪一下又变。
             LaunchedEffect(uniqueOpen, sessionId) {
                 // `load` 自己就是 `String?`（读不出来当跟随），不是 `Result`。
-                ownContextMode = sessionId?.let { sid ->
-                    withContext(Dispatchers.IO) {
-                        ConversationContextMode.load(databasePath, sid)
-                    }
+                val sid = sessionId
+                ownContextMode = sid?.let {
+                    withContext(Dispatchers.IO) { ConversationContextMode.load(databasePath, it) }
+                }
+                ownNoteState = sid?.let {
+                    withContext(Dispatchers.IO) { ConversationNoteState.load(databasePath, it) }
                 }
             }
             UniqueFeaturesSheet(
@@ -2866,10 +2872,58 @@ internal fun ChatScreen(
                         }
                     }
                 },
-                ownNote = null,
-                onNote = { notice = "工具描述还没接（下一步做）" },
-                onFillNotes = { notice = "补描述还没接（下一步做）" },
-                filling = null,
+                globalNote = AppSettings.noteState(context),
+                ownNote = ownNoteState,
+                onNote = { picked ->
+                    val sid = sessionId
+                    if (sid == null) {
+                        notice = "还没有会话：先发一句话再改这一项"
+                    } else {
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                if (picked == null) {
+                                    ConversationNoteState.clear(databasePath, sid)
+                                } else {
+                                    ConversationNoteState.save(databasePath, sid, picked)
+                                }
+                            }
+                            result.fold(
+                                onSuccess = {
+                                    ownNoteState = picked
+                                    notice = if (picked == null) {
+                                        "这一条会话回到跟随全局（${NoteState.of(AppSettings.noteState(context)).label}）"
+                                    } else {
+                                        "这一条会话的工具描述：${NoteState.of(picked).label}"
+                                    }
+                                },
+                                onFailure = { notice = "没存上：${it.message}" },
+                            )
+                        }
+                    }
+                },
+                onFillNotes = {
+                    val sid = sessionId
+                    if (sid == null) {
+                        notice = "还没有会话：先发一句话再补描述"
+                    } else {
+                        scope.launch {
+                            fillingNotes = "正在补描述…"
+                            val effective = effectiveNoteState(
+                                ownNoteState,
+                                AppSettings.noteState(context),
+                            )
+                            val result = withContext(Dispatchers.IO) {
+                                NoteFiller.fill(context, databasePath, sid, effective)
+                            }
+                            fillingNotes = null
+                            notice = result.fold(
+                                onSuccess = { it },
+                                onFailure = { "补描述失败：${it.message}" },
+                            )
+                        }
+                    }
+                },
+                filling = fillingNotes,
                 onDismiss = { uniqueOpen = false },
             )
         }
@@ -6490,6 +6544,7 @@ private fun ToolProcessRow(unit: ChatUnit, onOpen: (ToolCallArg) -> Unit) {
                     preview = toolArgumentPreview(call.arguments),
                     icon = toolIcon(call.name),
                     failed = summary.failed,
+                    note = call.note,
                     onClick = { onOpen(call) },
                 )
             }
@@ -6538,6 +6593,8 @@ private fun ToolCallLine(
     preview: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector = ActionIcons.Wrench,
     failed: Boolean = false,
+    /** 这一块在做什么（D577）。空串 = 没写过，那一行不占位。 */
+    note: String = "",
     onClick: (() -> Unit)? = null,
 ) {
     Column(
@@ -6552,8 +6609,11 @@ private fun ToolCallLine(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(16.dp),
             )
+            // 有描述时**描述当标题**（D577）：用户要看的是"这次在做什么"，
+            // 而不是"它调的是哪个工具"——后者是同一件事的机器说法。
+            // 没有描述就退回工具名，界面不能因为没描述就空一行。
             Text(
-                text = name,
+                text = note.ifEmpty { name },
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -6578,7 +6638,20 @@ private fun ToolCallLine(
                 modifier = Modifier.padding(start = 6.dp).size(16.dp),
             )
         }
-        if (preview.isNotEmpty()) {
+        // 有描述时把工具名与参数预览一起压到第二行：描述已经说清"做什么"，
+        // 工具名只是"用哪个工具做的"，属于次要信息。
+        if (note.isNotEmpty() && preview.isNotEmpty()) {
+            Text(
+                text = "$name · $preview",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 24.dp, top = 2.dp),
+            )
+        } else if (preview.isNotEmpty()) {
             Text(
                 text = preview,
                 style = MaterialTheme.typography.labelSmall,
@@ -8434,7 +8507,20 @@ private fun RunningCallRow(call: RunningCall, onOpen: () -> Unit) {
                 modifier = Modifier.padding(start = 6.dp).size(16.dp),
             )
         }
-        if (preview.isNotEmpty()) {
+        // 有描述时把工具名与参数预览一起压到第二行：描述已经说清"做什么"，
+        // 工具名只是"用哪个工具做的"，属于次要信息。
+        if (note.isNotEmpty() && preview.isNotEmpty()) {
+            Text(
+                text = "$name · $preview",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 24.dp, top = 2.dp),
+            )
+        } else if (preview.isNotEmpty()) {
             Text(
                 text = preview,
                 style = MaterialTheme.typography.labelSmall,

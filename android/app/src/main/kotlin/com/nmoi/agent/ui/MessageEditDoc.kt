@@ -49,6 +49,13 @@ data class EditToolBlock(
     val input: String,
     /** 结果原文。库里只有一份（D258），没有第二栏。 */
     val stdout: String?,
+    /**
+     * 这一块在做什么（D577）。`null` = 没写过。
+     *
+     * 它**可编辑**是用户 2026-12-15 明确要的：「这个要确保依旧可以被增强编辑」。
+     * 补描述是"让模型写"，这里是"用户自己改"——两条路写的是同一个字段。
+     */
+    val note: String? = null,
 ) {
     fun result(): String = stdout.orEmpty()
 }
@@ -105,6 +112,10 @@ object EditDocSyntax {
     const val INPUT_CLOSE = "</nmoi:input>"
     const val STDOUT_OPEN = "<nmoi:stdout>"
     const val STDOUT_CLOSE = "</nmoi:stdout>"
+
+    /** 工具描述（D577）。没有这一对标签的老文档照样能读——那一块就是"没写过描述"。 */
+    const val NOTE_OPEN = "<nmoi:note>"
+    const val NOTE_CLOSE = "</nmoi:note>"
     const val TOOL_CLOSE = "</nmoi:tool>"
 
     /** `<nmoi:tool name="System-Shell">`。名字写在标签上，省掉一对 `<nmoi:name>` 行。 */
@@ -125,6 +136,8 @@ object EditDocSyntax {
         INPUT_CLOSE,
         STDOUT_OPEN,
         STDOUT_CLOSE,
+        NOTE_OPEN,
+        NOTE_CLOSE,
         TOOL_CLOSE,
         "<nmoi:tool",
     )
@@ -177,6 +190,11 @@ private fun writeBlocks(out: StringBuilder, doc: EditDocument) {
         out.append(EditDocSyntax.toolOpen(tool.name)).append('\n')
         checkReserved("工具参数 #${tool.index}", tool.input)
         put(EditDocSyntax.INPUT_OPEN, EditDocSyntax.INPUT_CLOSE, tool.input)
+        // 描述放在参数之后、结果之前：读的时候"参数 → 它在做什么 → 结果"是自然的顺序。
+        tool.note?.takeIf { it.isNotBlank() }?.let { text ->
+            checkReserved("工具描述 #${tool.index}", text)
+            put(EditDocSyntax.NOTE_OPEN, EditDocSyntax.NOTE_CLOSE, text)
+        }
         tool.stdout?.let { text ->
             checkReserved("工具结果 #${tool.index}", text)
             put(EditDocSyntax.STDOUT_OPEN, EditDocSyntax.STDOUT_CLOSE, text)
@@ -282,6 +300,7 @@ private fun parseToolBlock(
 ): EditToolBlock {
     var input: String? = null
     var stdout: String? = null
+    var note: String? = null
 
     fun assign(slot: String, text: String, line: Int) {
         when (slot) {
@@ -293,12 +312,17 @@ private fun parseToolBlock(
                 if (stdout != null) throw EditDocException(line, "工具结果只能有一份")
                 stdout = text
             }
+            "note" -> {
+                if (note != null) throw EditDocException(line, "工具描述只能有一份")
+                note = text
+            }
         }
     }
 
     val subs = listOf(
         Triple(EditDocSyntax.INPUT_OPEN, EditDocSyntax.INPUT_CLOSE, "input"),
         Triple(EditDocSyntax.STDOUT_OPEN, EditDocSyntax.STDOUT_CLOSE, "stdout"),
+        Triple(EditDocSyntax.NOTE_OPEN, EditDocSyntax.NOTE_CLOSE, "note"),
     )
 
     var cursor = from
@@ -323,7 +347,7 @@ private fun parseToolBlock(
         val multi = subs.firstOrNull { (open, _, _) -> tag == open }
             ?: throw EditDocException(
                 line,
-                "工具块里不认这一行（只认 input / stdout 两个子块）：$tag",
+                "工具块里不认这一行（只认 input / stdout / note 三个子块）：$tag",
             )
         val closeAt = indexOf(lines, cursor + 1, multi.second, line)
         assign(multi.third, joinLines(lines, cursor + 1, closeAt), line)
@@ -339,6 +363,7 @@ private fun parseToolBlock(
         input = input
             ?: throw EditDocException(openLine, "工具块 #$index 没有参数（<nmoi:input>）"),
         stdout = stdout,
+        note = note?.takeIf { it.isNotBlank() },
     )
 }
 

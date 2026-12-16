@@ -317,6 +317,11 @@ struct TurnInput {
     image_temp_limit: u32,
     /// 允不允许把远程图片链接直接发出去（D552，模型编辑页那一格）。默认关。
     remote_images: bool,
+    /// 工具描述发不发给模型（D577）。只有三态里的"启用"是 `true`。
+    ///
+    /// 禁用与"仅自己可见"都是 `false`——两者对请求的影响相同，
+    /// 区别只在生成那一侧（禁用不生成新的）。
+    tool_notes: bool,
     /// 上下文管理档位（D576）：`full` / `rule` / `mark` / `ash`（或 `1`–`4`）。
     /// 默认 `full` = 什么都不做（与普通 AI 客户端一样）。
     context_mode: nmoi_core::message::ContextMode,
@@ -518,6 +523,12 @@ fn optional_str(root: &Value, field_name: &str) -> FfiResult<Option<String>> {
     }
 }
 
+/// 必填的非负整数。缺了就说"是必填的"，类型不对就说"必须是非负整数"——
+/// 两种错分开报，调用方才知道是漏传了还是传错了。
+fn required_u64(root: &Value, field_name: &str) -> FfiResult<u64> {
+    optional_u64(root, field_name)?.ok_or_else(|| bad(field_name, "是必填的"))
+}
+
 fn optional_u64(root: &Value, field_name: &str) -> FfiResult<Option<u64>> {
     match field(root, field_name) {
         Some(Value::Number(number)) => number
@@ -706,6 +717,7 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
         ),
         image_temp_limit: optional_u64(&root, "image_temp_limit")?.unwrap_or(0) as u32,
         remote_images: optional_bool(&root, "remote_images")?.unwrap_or(false),
+        tool_notes: optional_bool(&root, "tool_notes")?.unwrap_or(false),
         context_mode: nmoi_core::message::ContextMode::parse(
             &optional_str(&root, "context_mode")?.unwrap_or_default(),
         ),
@@ -1834,6 +1846,8 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
         // 内置工具（D552）：两位一起给。`text_tools` 是"这个模型收不了结构化声明"，
         // `builtin_tools` 是"用户开了供应商侧那一类工具"——两件事，但都要在发请求前定下来。
         request.builtin_tools = input.builtin_tools;
+        // 工具描述（D577）：三态在界面那一侧判完，到这里只剩一位。
+        request.tool_notes = input.tool_notes;
         if let Some(key) = input.api_key.as_deref() {
             if !key.trim().is_empty() {
                 request = request.api_key(key);
@@ -2292,6 +2306,8 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
         // 内置工具（D552）：两位一起给。`text_tools` 是"这个模型收不了结构化声明"，
         // `builtin_tools` 是"用户开了供应商侧那一类工具"——两件事，但都要在发请求前定下来。
         request.builtin_tools = input.builtin_tools;
+        // 工具描述（D577）：三态在界面那一侧判完，到这里只剩一位。
+        request.tool_notes = input.tool_notes;
         if let Some(key) = input.api_key.as_deref() {
             if !key.trim().is_empty() {
                 request = request.api_key(key);
@@ -2629,9 +2645,59 @@ fn parse_summary(root: &Value) -> FfiResult<Option<nmoi_core::summary::SummaryTa
     let Some(row) = field(root, "summary") else {
         return Ok(None);
     };
+    let (provider, model, api_key, thinking, system) = parse_model_target(row, "summary")?;
+    Ok(Some(nmoi_core::summary::SummaryTarget {
+        provider,
+        model,
+        api_key,
+        thinking,
+        system,
+    }))
+}
+
+/// 补描述那一段配置（D577）：与 `summary` 同形，多一个 `language`。
+///
+/// 没有这一块 = 这一轮不补描述。**给了却缺字段就报错**——与摘要同一条理由：
+/// 静默降级成"不补"会让用户以为功能坏了，而真正的原因是他那边没传全。
+fn parse_note_target(root: &Value) -> FfiResult<Option<nmoi_core::note::NoteTarget>> {
+    let Some(row) = field(root, "note") else {
+        return Ok(None);
+    };
+    let (provider, model, api_key, thinking, _system) = parse_model_target(row, "note")?;
+    // 语言只影响提示词里那一句。没给就用中文——用户眼下的唯一选择。
+    let language = row
+        .get("language")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or(nmoi_core::note::NoteTarget::DEFAULT_LANGUAGE)
+        .to_string();
+    Ok(Some(nmoi_core::note::NoteTarget {
+        provider,
+        model,
+        api_key,
+        thinking,
+        language,
+    }))
+}
+
+/// `summary` 与 `note` 共用的那一半：provider / model / key / thinking / system。
+///
+/// 抽出来是因为两处字段**一字不差**。各写一遍的话，加一个字段就得记得改两处，
+/// 而漏掉的那一处不会报错——它只是静默地不生效。
+fn parse_model_target(
+    row: &Value,
+    key: &str,
+) -> FfiResult<(
+    ProviderConfig,
+    String,
+    Option<nmoi_core::runtime::ApiKey>,
+    nmoi_core::provider::ThinkingSetting,
+    Option<String>,
+)> {
     let provider = row
         .get("provider")
-        .ok_or_else(|| bad("summary.provider", "是必填的"))?;
+        .ok_or_else(|| bad(&format!("{key}.provider"), "是必填的"))?;
     let id = provider
         .get("id")
         .and_then(Value::as_str)
@@ -2647,7 +2713,7 @@ fn parse_summary(root: &Value) -> FfiResult<Option<nmoi_core::summary::SummaryTa
         .and_then(Value::as_str)
         .unwrap_or("");
     if base.trim().is_empty() {
-        return Err(bad("summary.provider.base_url", "不能是空的"));
+        return Err(bad(&format!("{key}.provider.base_url"), "不能是空的"));
     }
     let model = row
         .get("model")
@@ -2655,7 +2721,7 @@ fn parse_summary(root: &Value) -> FfiResult<Option<nmoi_core::summary::SummaryTa
         .unwrap_or("")
         .trim();
     if model.is_empty() {
-        return Err(bad("summary.model", "是必填的"));
+        return Err(bad(&format!("{key}.model"), "是必填的"));
     }
     let api_key = provider
         .get("api_key")
@@ -2674,13 +2740,147 @@ fn parse_summary(root: &Value) -> FfiResult<Option<nmoi_core::summary::SummaryTa
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(str::to_string);
-    Ok(Some(nmoi_core::summary::SummaryTarget {
-        provider: ProviderConfig::new(id, kind, base),
-        model: model.to_string(),
+    Ok((
+        ProviderConfig::new(id, kind, base),
+        model.to_string(),
         api_key,
         thinking,
         system,
-    }))
+    ))
+}
+
+/// 补工具描述（D577）。**手动触发、隔离请求**。
+///
+/// 入参：`{storage, session, note:{provider:{…},model,thinking?,language?}, limit?}`。
+///
+/// 出参：`{filled:[{message,part,note}], remaining, considered}`。
+/// 调用方据此说"补了 N 条、还剩 M 条"——只说"完成了"的话，
+/// 用户没法判断它是补完了一批还是只补了一条。
+///
+/// # 三个判据
+///
+/// 1. **从新到旧**：用户定的"从最新的工具请求开始补"。最新的那几条最可能
+///    被马上看到，先补它们，用户不用等一整轮。
+/// 2. **补到上下文断点为止**：断点以上的块不在当前上下文里，补了也没人看。
+/// 3. **跳过已经有描述的块**：用户可能手改过，重跑不该覆盖。
+///
+/// # 为什么是隔离请求
+///
+/// 用户 2026-12-15：「补描述过程的上下文不会落到实际聊天中」。
+/// 这里只发一次 `complete()`：不建消息、不进历史、不占预算，
+/// 写回的只有那些块的 `note` 字段。
+#[no_mangle]
+pub extern "C" fn nmoi_notes_fill_json(config: *const c_char) -> *mut c_char {
+    run_json(|| {
+        let text = read_str(config, "config")?;
+        let root: Value = serde_json::from_str(text).map_err(|error| {
+            FfiError::new("bad_argument", format!("配置不是合法 JSON：{error}"))
+        })?;
+        let storage_id = required_u64(&root, "storage")?;
+        let session_text = required_str(&root, "session")?;
+        let session = session_text
+            .parse::<nmoi_core::ids::SessionId>()
+            .map_err(|_| FfiError::new("id", format!("session `{session_text}` 不是会话 id")))?;
+        let Some(target) = parse_note_target(&root)? else {
+            return Err(FfiError::new(
+                "bad_argument",
+                "缺 `note`：补描述要指定用哪个模型（与摘要同一套形状）",
+            ));
+        };
+        // 一次最多补几条。默认就是 `BATCH`——界面不传时按标准批大小走。
+        let limit = root
+            .get("limit")
+            .and_then(Value::as_u64)
+            .map(|value| value as usize)
+            .filter(|value| *value > 0)
+            .unwrap_or(nmoi_core::note::BATCH);
+
+        let mut storage = Storage::attach(storage_path(storage_id)?)
+            .map_err(|error| FfiError::new("storage", error.to_string()))?;
+        let units = storage
+            .load_units(session)
+            .map_err(|error| FfiError::new("storage", error.to_string()))?;
+        let dividers = storage
+            .load_dividers(session)
+            .map_err(|error| FfiError::new("storage", error.to_string()))?;
+        // 断点位置是 **unit 索引**；先按它切，再摊成消息——两边索引天然对齐。
+        // 直接拿 unit 索引去切消息列表的话，一个 unit 多条消息时会切错地方。
+        let floor = nmoi_core::divider::window_start(&units, &dividers);
+        let history = nmoi_core::repair::normalize(&units[floor.min(units.len())..]);
+        let pending = nmoi_core::note::pending_notes(&history, 0);
+        let considered = pending.len();
+        if pending.is_empty() {
+            return Ok(json!({ "filled": [], "remaining": 0, "considered": 0 }));
+        }
+
+        let client = crate::proxy::client();
+        let picked: Vec<nmoi_core::note::Candidate> = pending.iter().take(limit).cloned().collect();
+        let lines = nmoi_core::note::run(&client, &target, &picked)
+            .map_err(|message| FfiError::new("note", message))?;
+
+        let mut filled = Vec::new();
+        for (index, note) in lines {
+            let Some(candidate) = picked.get(index.saturating_sub(1)) else {
+                continue;
+            };
+            match storage.set_tool_note(
+                session,
+                candidate.message.clone(),
+                &candidate.part,
+                Some(&note),
+            ) {
+                Ok(true) => filled.push(json!({
+                    "message": candidate.message.to_string(),
+                    "part": candidate.part,
+                    "note": note,
+                })),
+                // 找不到那一块（并发删了会话之类）：跳过，不报错——
+                // 一条补不上不该让整批失败。
+                Ok(false) => {}
+                Err(error) => {
+                    return Err(FfiError::new("storage", error.to_string()));
+                }
+            }
+        }
+        let remaining = considered.saturating_sub(filled.len());
+        Ok(json!({
+            "filled": filled,
+            "remaining": remaining,
+            "considered": considered,
+        }))
+    })
+}
+
+/// 改一条工具块的描述（D577）。界面手动编辑走这里。
+///
+/// 入参：`{storage, session, message, part, note}`。`note` 为空串 = 清空。
+/// 出参：`{changed:bool}`。
+#[no_mangle]
+pub extern "C" fn nmoi_note_set_json(config: *const c_char) -> *mut c_char {
+    run_json(|| {
+        let text = read_str(config, "config")?;
+        let root: Value = serde_json::from_str(text).map_err(|error| {
+            FfiError::new("bad_argument", format!("配置不是合法 JSON：{error}"))
+        })?;
+        let storage_id = required_u64(&root, "storage")?;
+        let session_text = required_str(&root, "session")?;
+        let session = session_text
+            .parse::<nmoi_core::ids::SessionId>()
+            .map_err(|_| FfiError::new("id", format!("session `{session_text}` 不是会话 id")))?;
+        let message_text = required_str(&root, "message")?;
+        let message = message_text
+            .parse::<nmoi_core::ids::MessageId>()
+            .map_err(|_| FfiError::new("id", format!("message `{message_text}` 不是消息 id")))?;
+        let part = required_str(&root, "part")?;
+        let note = root.get("note").and_then(Value::as_str).unwrap_or("");
+
+        let mut storage = Storage::attach(storage_path(storage_id)?)
+            .map_err(|error| FfiError::new("storage", error.to_string()))?;
+        let changed = storage
+            .set_tool_note(session, message, &part, Some(note))
+            .map_err(|error| FfiError::new("storage", error.to_string()))?;
+        Ok(json!({ "changed": changed }))
+    })
 }
 
 #[no_mangle]

@@ -2150,6 +2150,66 @@ impl Storage {
     }
 
     /// 保存一次块级编辑：更新消息行 + 写审计记录，同一事务。
+    /// 给一块工具写描述（D577）。**只改那一块的 `note`**，不碰别的字段。
+    ///
+    /// 为什么不走 [`Self::save_message_edit`]：那是"用户改了消息内容"的审计路径，
+    /// 要写 `edits` 表、要 `EditOutcome`。补描述改的是一个附注字段，不是内容——
+    /// 写进编辑历史会让"这条消息被改过几次"这个数虚高。
+    ///
+    /// 做法：读那一块的 body → 改 `note` → 写回。**整块重写而不是局部更新**：
+    /// `body` 是一份 JSON，SQLite 没有 `json_set` 之外的干净写法，
+    /// 而整块写回还能顺手保住字段顺序。
+    pub fn set_tool_note(
+        &mut self,
+        session: SessionId,
+        message: MessageId,
+        part_id: &str,
+        note: Option<&str>,
+    ) -> Result<bool, StorageError> {
+        let body: Option<String> = self
+            .conn
+            .query_row(
+                // 带上 `conv_id`：写之前先确认这一块真的属于这条会话。
+                // 少了它，一个拼错的 message id 会改到别的会话上去，
+                // 而那个会话的用户只会看到"这条工具突然多了一句描述"。
+                "SELECT p.body FROM message_parts p
+                 JOIN messages m ON m.id = p.message_id
+                 WHERE p.message_id = ?1 AND p.part_id = ?2 AND p.kind = 'tool'
+                   AND m.conv_id = ?3",
+                params![message.to_string(), part_id, session.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(body) = body else {
+            return Ok(false);
+        };
+        let mut value: serde_json::Value = serde_json::from_str(&body).map_err(|error| {
+            StorageError::Inconsistent(format!("块 {part_id} 的 body 不是 JSON：{error}"))
+        })?;
+        let Some(object) = value.as_object_mut() else {
+            return Ok(false);
+        };
+        match note.map(str::trim).filter(|text| !text.is_empty()) {
+            Some(text) => {
+                object.insert("note".into(), serde_json::json!(text));
+            }
+            // 清空 = 把键删掉，而不是写一个空串：`None` 与"写了个空的"要分得开
+            // （判据只有"有没有这个键"，见 `Part::from_body`）。
+            None => {
+                object.remove("note");
+            }
+        }
+        let text = serde_json::to_string(&value)
+            .map_err(|error| StorageError::Inconsistent(error.to_string()))?;
+        self.conn.execute(
+            "UPDATE message_parts SET body = ?1 WHERE message_id = ?2 AND part_id = ?3",
+            params![text, message.to_string(), part_id],
+        )?;
+        // 不进 `edits` 表：那不是内容编辑，"这条消息被改过几次"不该因为
+        // 补了一条描述就多一次。
+        Ok(true)
+    }
+
     pub fn save_message_edit(
         &mut self,
         session: SessionId,

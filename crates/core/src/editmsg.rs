@@ -119,6 +119,13 @@ pub fn parse_message_edit(args: &Value) -> Result<MessageEdit, String> {
                     name: name.to_string(),
                     arguments: arguments.to_string(),
                     output: output.to_string(),
+                    // 模型改消息那条路（`edit_message`）也允许带描述：
+                    // 与界面手动编辑写的是同一个字段，两条路不该长得不一样。
+                    note: item
+                        .get("note")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .map(str::to_string),
                 });
             }
             Some(out)

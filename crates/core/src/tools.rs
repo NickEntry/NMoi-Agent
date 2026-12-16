@@ -523,6 +523,71 @@ pub trait Tool: Send + Sync {
     }
 }
 
+/// 工具描述那个参数的键名（D577）。
+pub const NOTE_KEY: &str = "note";
+
+/// 给工具描述写的说明。**一处定义**：结构化声明与文本协议那一段都用它。
+///
+/// 措辞照用户 2026-12-15 的两条要求：
+/// - 「一般来说要让 AI 在工具调用的时候就写上」——所以它是**建议写**，不是可选装饰；
+/// - 「描述要控制好字符数建议（提示词提醒就行了）」——所以是"建议不超过"，
+///   代码里不硬截断（硬截会把话切成半句，比长了更糟）。
+pub const NOTE_HINT: &str = "这一句话说明你**这次调用要做什么**，会显示在界面上、                             也可能会给后续的模型看。用主动语态，写清做什么而不是复述参数，                             建议不超过 20 个字，不加句号。";
+
+/// 把 `note` 参数加进声明表（D577）。
+///
+/// **加在 `ToolRegistry` 这一层**，不是每个工具自己写：二十几个工具各写一遍，
+/// 漏一个就是"这个工具不写描述"，而界面上看不出为什么只有它没有。
+///
+/// `with_note = false` 时**不加**：用户选"禁用"就是连参数都不给它——
+/// 不然模型会照写，而我们又不发，那等于让三态里的"禁用"名不副实。
+pub fn with_note_param(specs: &mut [crate::runtime::ToolSpec], with_note: bool) {
+    if !with_note {
+        return;
+    }
+    for spec in specs.iter_mut() {
+        let Some(object) = spec.parameters.as_object_mut() else {
+            continue;
+        };
+        let Some(properties) = object
+            .get_mut("properties")
+            .and_then(|value| value.as_object_mut())
+        else {
+            continue;
+        };
+        if properties.contains_key(NOTE_KEY) {
+            continue;
+        }
+        properties.insert(
+            NOTE_KEY.to_string(),
+            serde_json::json!({ "type": "string", "description": NOTE_HINT }),
+        );
+        // 放进 `required`：用户要的是"让 AI 在调用的时候就写上"。
+        // 可选的话模型多半会跳过去，而跳过一次就再也没有了。
+        if let Some(required) = object
+            .get_mut("required")
+            .and_then(|value| value.as_array_mut())
+        {
+            required.push(serde_json::json!(NOTE_KEY));
+        }
+    }
+}
+
+/// 从一次调用的参数里取出描述（D577），并**从参数里摘掉**它。
+///
+/// 为什么摘掉：`arguments` 是原样落库、原样发给上游的那一份。留着 `note`
+/// 会让上游看到一个它不认识的字段——多数端口会忽略，但"多数"不是"全部"，
+/// 而有的端口会严格校验 schema。所以描述进 `ToolPart.note`，参数里不留。
+pub fn take_note(args: &mut serde_json::Value) -> Option<String> {
+    let object = args.as_object_mut()?;
+    let note = object.remove(NOTE_KEY)?;
+    let text = note.as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(text.to_string())
+}
+
 /// 名字 → 工具。
 #[derive(Default)]
 pub struct ToolRegistry {

@@ -157,6 +157,17 @@ pub struct ChatRequest {
     /// | Anthropic | `tools` 里加 `{"type":"web_search_20250305","name":"web_search"}` | 能 |
     /// | Gemini | `tools` 里加 `{"google_search":{}}` | **不能**，与 `functionDeclarations` 同发 400 |
     pub builtin_tools: bool,
+    /// 工具描述（D577）发不发给模型。
+    ///
+    /// 三态里只有"启用"是 `true`：
+    /// - 禁用 → `false`（不发给模型；也**不再生成**新的，那是生成那一侧的事）；
+    /// - 仅自己可见 → `false`（只在界面上显示）；
+    /// - 启用 → `true`。
+    ///
+    /// 关着的时候请求体里**一个字节都不变**——不删库里的 note，只是不发。
+    /// 这是用户原话："禁用的时候不会被 UI 读到，且不会生成这种字段，
+    /// 但是不会影响到已生成的字段的相关数据"。
+    pub tool_notes: bool,
 }
 
 impl ChatRequest {
@@ -179,6 +190,7 @@ impl ChatRequest {
             api_key: None,
             read_timeout: None,
             builtin_tools: false,
+            tool_notes: false,
         }
     }
 
@@ -1091,7 +1103,7 @@ pub fn build_body(request: &ChatRequest) -> Result<Value, ChatError> {
     }
     // 展开只做一次（D258）：库里一条消息可能发成 N 条，四个端口不再各猜一遍。
     // 文本协议（D522）只改这一层：工具块降级成正文，其余一个字不动。
-    let wire = crate::wire::expand_for(&request.messages, request.text_tools)?;
+    let wire = crate::wire::expand_for(&request.messages, request.text_tools, request.tool_notes)?;
     let mut body = match request.provider.kind {
         ProviderKind::OpenAiCompatible => openai_body(request, &wire)?,
         ProviderKind::OpenAiResponses => responses_body(request, &wire)?,

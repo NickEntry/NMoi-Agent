@@ -476,13 +476,22 @@ impl Part {
                 serde_json::json!({ "text": text })
             }
             Part::Notice { code, text, .. } => serde_json::json!({ "code": code, "text": text }),
-            Part::Tool(tool) => serde_json::json!({
-                "call_id": tool.call_id,
-                "name": tool.name,
-                "arguments": tool.arguments,
-                "output": tool.output,
-                "status": tool.status.as_str(),
-            }),
+            Part::Tool(tool) => {
+                // `note` 只在有值时写：老库里没有这个键，读的时候当 `None`。
+                // 写一个 `null` 进去等于给每一块都加一个"这个键存在但没值"，
+                // 而"有没有这个键"在别处是要当判据用的。
+                let mut body = serde_json::json!({
+                    "call_id": tool.call_id,
+                    "name": tool.name,
+                    "arguments": tool.arguments,
+                    "output": tool.output,
+                    "status": tool.status.as_str(),
+                });
+                if let Some(note) = tool.note.as_deref().filter(|text| !text.is_empty()) {
+                    body["note"] = serde_json::json!(note);
+                }
+                body
+            }
             Part::Image {
                 attachment,
                 mime,
@@ -531,6 +540,12 @@ impl Part {
                     .unwrap_or("ok")
                     .parse()
                     .unwrap_or(ToolStatus::Ok),
+                // 老库里没有这个键：`None` 就是"还没写过"，与"写了个空串"要分开。
+                note: value
+                    .get("note")
+                    .and_then(|slot| slot.as_str())
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_string),
             })),
             "image" => Ok(Part::Image {
                 id: part_id,
@@ -608,6 +623,15 @@ pub struct ToolPart {
     pub arguments: String,
     pub output: String,
     pub status: ToolStatus,
+    /// 这一块在做什么的一句话描述（D577）。`None` = 还没写过。
+    ///
+    /// 与 `ArchiveEntry.note`（归档内容的索引摘要，D322）是**两样东西**：
+    /// 那个说"这段内容里有什么"，这个说"这次调用在做什么"。
+    ///
+    /// 三态（D577）由**读的时候**决定怎么用它：禁用 → 不发给模型、也不生成；
+    /// 仅自己可见 → 只在界面上显示；启用 → 发给模型。
+    /// 三种状态都不删这个字段——用户关掉之后，已经写好的描述还在。
+    pub note: Option<String>,
 }
 
 /// 一条消息。归属某个原子单元，`seq` 在会话内递增。
@@ -819,7 +843,7 @@ impl Message {
     /// **没变的行不返回**——`edits` 表里一条"改了但内容一样"的记录只会让人以为写错了。
     pub fn replace_tools(
         &mut self,
-        specs: &[(String, String, String)],
+        specs: &[(String, String, String, Option<String>)],
     ) -> Vec<(String, String, String)> {
         let old: Vec<ToolPart> = self
             .parts
@@ -836,7 +860,7 @@ impl Message {
 
         let mut rows: Vec<(String, String, String)> = Vec::new();
         let mut fresh: Vec<Part> = Vec::with_capacity(specs.len());
-        for (index, (name, arguments, output)) in specs.iter().enumerate() {
+        for (index, (name, arguments, output, note)) in specs.iter().enumerate() {
             match old.get(index) {
                 Some(was) => {
                     if was.name != *name {
@@ -871,6 +895,9 @@ impl Message {
                         } else {
                             ToolStatus::Ok
                         },
+                        // 调用方给了就用它的（界面整份提交时会给），
+                        // 没给就沿用旧的——"只改参数"那条路上不该把描述抹掉。
+                        note: note.clone().or_else(|| was.note.clone()),
                     }));
                 }
                 None => {
@@ -887,6 +914,7 @@ impl Message {
                         arguments: arguments.clone(),
                         output: output.clone(),
                         status: ToolStatus::Ok,
+                        note: None,
                     }));
                 }
             }
@@ -978,7 +1006,7 @@ impl Message {
     /// **还在的调用保留原来的 part id**（D257）：id 是编辑与审计的定位手段，
     /// 每次重建都换一遍号，等于"改完这一块，下一块变成了别人"。
     pub fn set_tool_calls(&mut self, calls: Vec<OutgoingToolCall>) {
-        let previous: Vec<(String, String, String, ToolStatus)> = self
+        let previous: Vec<(String, String, String, ToolStatus, Option<String>)> = self
             .parts
             .iter()
             .filter_map(|part| match part {
@@ -987,6 +1015,7 @@ impl Message {
                     tool.part.clone(),
                     tool.output.clone(),
                     tool.status,
+                    tool.note.clone(),
                 )),
                 _ => None,
             })
@@ -995,9 +1024,9 @@ impl Message {
         for call in calls {
             let previous = previous
                 .iter()
-                .find(|(call_id, _, _, _)| *call_id == call.id);
+                .find(|(call_id, _, _, _, _)| *call_id == call.id);
             let part = previous
-                .map(|(_, part, _, _)| part.clone())
+                .map(|(_, part, _, _, _)| part.clone())
                 .unwrap_or_else(|| self.next_part_id());
             self.parts.push(Part::Tool(ToolPart {
                 part,
@@ -1005,11 +1034,14 @@ impl Message {
                 name: call.name,
                 arguments: call.arguments,
                 output: previous
-                    .map(|(_, _, output, _)| output.clone())
+                    .map(|(_, _, output, _, _)| output.clone())
                     .unwrap_or_default(),
                 status: previous
-                    .map(|(_, _, _, status)| *status)
+                    .map(|(_, _, _, status, _)| *status)
                     .unwrap_or(ToolStatus::Pending),
+                // 同一个 call_id 重建时，描述跟着走——它是"这次调用在做什么"，
+                // 不是"这一块的内容"。重建一次就丢一次的话，流式刷新会把描述抹掉。
+                note: previous.and_then(|(_, _, _, _, note)| note.clone()),
             }));
         }
     }
@@ -1028,6 +1060,23 @@ impl Message {
                 if tool.call_id == call_id {
                     tool.output = output.into();
                     tool.status = status;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 给某一块工具写描述（D577）。返回是否找到了那一块。
+    ///
+    /// `None` 或空串 = 清空描述。**不清除这一块**，只把 `note` 置空：
+    /// 与 `set_part_field` 同一条规矩——改的是字段，不是块的生死。
+    pub fn set_tool_note(&mut self, part_id: &str, note: Option<&str>) -> bool {
+        let clean = note.map(str::trim).filter(|text| !text.is_empty());
+        for part in &mut self.parts {
+            if let Part::Tool(tool) = part {
+                if tool.part == part_id {
+                    tool.note = clean.map(str::to_string);
                     return true;
                 }
             }

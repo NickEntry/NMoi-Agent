@@ -363,7 +363,12 @@ pub fn run_turn<T: Transport>(
                 Some(names) => registry.specs_named(names),
                 None => registry.specs_excluding(ctx.policy, ctx.tools_off),
             };
-            crate::tooldefs::apply(specs, ctx.tool_overrides)
+            let mut specs = crate::tooldefs::apply(specs, ctx.tool_overrides);
+            // 工具描述（D577）：三态里只有"启用"才把这个参数递给模型。
+            // 禁用 / 仅自己可见都不给——不递给它，它就不会写，也就不会有人以为
+            // "写了但没发出去"。
+            crate::tools::with_note_param(&mut specs, base.tool_notes);
+            specs
         };
         if let Some(tokens) = config.max_tokens {
             request.max_tokens = Some(tokens);
@@ -601,7 +606,7 @@ pub fn run_turn<T: Transport>(
             return Ok(report);
         }
 
-        let outgoing: Vec<OutgoingToolCall> = if completion.tool_calls.is_empty() {
+        let mut outgoing: Vec<OutgoingToolCall> = if completion.tool_calls.is_empty() {
             inline_calls
                 .iter()
                 .enumerate()
@@ -634,6 +639,24 @@ pub fn run_turn<T: Transport>(
                 .collect()
         };
 
+        // 工具描述（D577）：从参数里摘出来，单独存到块上。
+        //
+        // 为什么摘：`arguments` 是原样落库、原样发给上游的那一份。留着 `note`
+        // 会让上游看到一个它不认识的字段——多数端口忽略，但"多数"不是"全部"，
+        // 有的端口会严格校验 schema。描述进 `ToolPart.note`，参数里不留。
+        //
+        // 只摘**这一次新产生的**调用；历史里那些老调用的 arguments 早就干净了。
+        let notes: Vec<(String, String)> = outgoing
+            .iter_mut()
+            .filter_map(|call| {
+                let mut args: serde_json::Value = serde_json::from_str(&call.arguments).ok()?;
+                let note = crate::tools::take_note(&mut args)?;
+                // 摘完写回去：参数里那个键没了，其余一个字不动。
+                call.arguments = args.to_string();
+                Some((call.id.clone(), note))
+            })
+            .collect();
+
         let mut assistant = Message::tool_call_message(
             MessageId::new(session, seq),
             outgoing.clone(),
@@ -646,6 +669,21 @@ pub fn run_turn<T: Transport>(
         assistant.set_text(visible.clone());
         if !completion.reasoning.trim().is_empty() {
             assistant = assistant.with_reasoning(&completion.reasoning);
+        }
+        // 摘出来的描述写回各自那块（D577）。按 `call_id` 找——`part` 是
+        // `tool_call_message` 刚分配的，这一层还没有它的名字。
+        //
+        // 直接改 `assistant` 本身：它还没进 `messages`，这时候按索引找反而是绕远路。
+        for (call_id, note) in &notes {
+            let part = assistant.parts().iter().find_map(|part| match part {
+                crate::message::Part::Tool(tool) if tool.call_id == *call_id => {
+                    Some(tool.part.clone())
+                }
+                _ => None,
+            });
+            if let Some(part) = part {
+                assistant.set_tool_note(&part, Some(note));
+            }
         }
         let assistant_index = messages.len();
         messages.push(assistant);

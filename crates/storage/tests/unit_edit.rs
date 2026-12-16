@@ -455,11 +455,13 @@ fn a_tool_call_can_be_added() {
                     name: "System-Shell".into(),
                     arguments: "{\"command\":\"ls\"}".into(),
                     output: "a.txt".into(),
+                    note: None,
                 },
                 ToolSpec {
                     name: "Read-File".into(),
                     arguments: "{\"path\":\"b.txt\"}".into(),
                     output: "内容".into(),
+                    note: None,
                 },
             ]),
         }])
@@ -493,11 +495,13 @@ fn a_tool_call_can_be_removed() {
                     name: "System-Shell".into(),
                     arguments: "{}".into(),
                     output: "a".into(),
+                    note: None,
                 },
                 ToolSpec {
                     name: "Read-File".into(),
                     arguments: "{}".into(),
                     output: "b".into(),
+                    note: None,
                 },
             ]),
         }])
@@ -514,6 +518,7 @@ fn a_tool_call_can_be_removed() {
                 name: "Read-File".into(),
                 arguments: "{}".into(),
                 output: "b".into(),
+                note: None,
             }]),
         }])
         .unwrap();
@@ -550,6 +555,7 @@ fn a_tool_call_can_be_renamed() {
                 name: "Bash".into(),
                 arguments: "{\"command\":\"ls\"}".into(),
                 output: "a.txt".into(),
+                note: None,
             }]),
         }])
         .unwrap();
@@ -614,6 +620,7 @@ fn a_tool_rewrite_keeps_the_body_and_thinking() {
                 name: "System-Shell".into(),
                 arguments: "{\"command\":\"pwd\"}".into(),
                 output: "/root".into(),
+                note: None,
             }]),
         }])
         .unwrap();

@@ -407,6 +407,12 @@ internal object NativeBridge {
     /** 取走上下文 / 请求日志（D573）。**取走即清空**。 */
     external fun logDrainJson(): String
 
+    /** 给工具块补描述（D577）。手动触发、隔离请求。 */
+    external fun notesFillJson(config: String): String
+
+    /** 改一条工具块的描述（D577）。`note` 空串 = 清空。 */
+    external fun noteSetJson(config: String): String
+
     /**
      * 关掉一条正在跑的工具调用（0.15ak）：`{"session","call_id"}` → `{"cancelled","found"}`。
      * `found:false` = 已经结束了，不是错误。

@@ -1679,6 +1679,44 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_turnBusyJson<'local>(
     to_jstring(&mut env, text)
 }
 
+/// `NativeBridge.notesFillJson(config)`：给工具块补描述（D577）。
+///
+/// 手动触发、隔离请求。入参出参见 `crate::turn::nmoi_notes_fill_json` 的头上。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_notesFillJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    config: JString<'local>,
+) -> jstring {
+    let config = read_string(&mut env, &config);
+    let text = guarded(move || match config {
+        Some(config) => match c_string(config, "config") {
+            Ok(config) => take_json(crate::turn::nmoi_notes_fill_json(config.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
+/// `NativeBridge.noteSetJson(config)`：改一条工具块的描述（D577）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_noteSetJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    config: JString<'local>,
+) -> jstring {
+    let config = read_string(&mut env, &config);
+    let text = guarded(move || match config {
+        Some(config) => match c_string(config, "config") {
+            Ok(config) => take_json(crate::turn::nmoi_note_set_json(config.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
 /// `NativeBridge.logDrainJson()`：取走攒下来的上下文 / 请求日志（D573 / 审查第 7 条）。
 ///
 /// 没有入参。回 `{"ok":true,"rows":[...]}`，**取走即清空**。

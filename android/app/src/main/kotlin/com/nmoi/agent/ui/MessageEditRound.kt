@@ -68,6 +68,8 @@ internal fun buildEditDocument(message: ChatMessage): EditDocument {
             input = call.arguments,
             // 库里只有一份结果原文（D258），没有第二栏。
             stdout = call.output.ifEmpty { null },
+            // 描述（D577）：空串当"没写过"，与 `None` 对齐。
+            note = call.note.ifEmpty { null },
         )
     }
     return EditDocument(
@@ -127,7 +129,7 @@ internal fun opsBetween(before: EditDocument, after: EditDocument): List<EditOp>
 }
 
 /**
- * 工具清单要不要写回去：**整份**比（条数、名字、参数、结果、顺序）。
+ * 工具清单要不要写回去：**整份**比（条数、名字、参数、结果、描述、顺序）。
  *
  * 为什么单独一条路（2026-11-26）：块级动作只能"改第 i 个调用的参数/结果"，
  * 表达不了"多一条""少一条""换个名字"。而这三件事本来就是允许的——
@@ -138,7 +140,11 @@ internal fun opsBetween(before: EditDocument, after: EditDocument): List<EditOp>
 internal fun toolsBetween(before: EditDocument, after: EditDocument): List<EditToolBlock>? {
     if (before.tools.size == after.tools.size &&
         before.tools.zip(after.tools).all { (was, now) ->
-            was.name == now.name && was.input == now.input && was.result() == now.result()
+            was.name == now.name &&
+                was.input == now.input &&
+                was.result() == now.result() &&
+                // 描述也算"变了"（D577）：它可编辑，改了不改就是"点了保存没生效"。
+                was.note.orEmpty() == now.note.orEmpty()
         }
     ) {
         return null

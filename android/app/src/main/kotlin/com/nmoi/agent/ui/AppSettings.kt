@@ -31,6 +31,7 @@ internal object AppSettings {
     private const val KEY_ABSOLUTE = "context.absolute"
     private const val KEY_RESERVE = "context.reserve_output"
     private const val KEY_CONTEXT_MODE = "context.mode"
+    private const val KEY_NOTE_STATE = "context.note_state"
     private const val KEY_ROUTER_SMALL = "context.router.small"
     private const val KEY_ROUTER_LARGE = "context.router.large"
     private const val KEY_ROUTER_HUGE = "context.router.huge"
@@ -397,6 +398,28 @@ internal object AppSettings {
 
     fun setRouterValue(context: Context, key: String, value: Int) {
         prefs(context).edit().putInt(key, value.coerceIn(0, 1_000_000)).apply()
+    }
+
+    /**
+     * 工具描述三态（D577）：`off` 禁用 / `private` 仅自己可见 / `on` 启用。
+     *
+     * **默认 `private`**：用户 2026-12-15 明确要的——描述写出来自己先看得见，
+     * 但不会悄悄改变发给模型的内容。想让它进上下文，得自己开。
+     *
+     * 会话级覆盖在 [ConversationNoteState]。
+     */
+    const val DEFAULT_NOTE_STATE = NoteState.DEFAULT_WIRE
+    val NOTE_STATES = listOf("off", "private", "on")
+
+    fun noteState(context: Context): String {
+        val value = prefs(context).getString(KEY_NOTE_STATE, DEFAULT_NOTE_STATE).orEmpty()
+        return if (value in NOTE_STATES) value else DEFAULT_NOTE_STATE
+    }
+
+    fun setNoteState(context: Context, value: String) {
+        prefs(context).edit()
+            .putString(KEY_NOTE_STATE, if (value in NOTE_STATES) value else DEFAULT_NOTE_STATE)
+            .apply()
     }
 
     /**

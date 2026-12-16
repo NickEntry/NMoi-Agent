@@ -339,6 +339,19 @@ internal object NmoiFfi {
         call("log_drain") { NativeBridge.logDrainJson() }
 
     /**
+     * 补工具描述（D577）。
+     *
+     * `config` 里至少要有 `storage` / `session` / `note`（用哪个模型写）。
+     * 回 `{filled:[…], remaining, considered}`——界面据此说"补了 N 条、还剩 M 条"。
+     */
+    suspend fun notesFill(config: JSONObject): Result<JSONObject> =
+        call("notes_fill") { NativeBridge.notesFillJson(config.toString()) }
+
+    /** 改一条工具块的描述（D577）。`note` 空串 = 清空。 */
+    suspend fun noteSet(config: JSONObject): Result<JSONObject> =
+        call("note_set") { NativeBridge.noteSetJson(config.toString()) }
+
+    /**
      * 这一轮的上下文图片清单（D248）。
      *
      * 只有 `View-Media` 能往里加；界面只能看和移出——界面能加的话，模型就不知道

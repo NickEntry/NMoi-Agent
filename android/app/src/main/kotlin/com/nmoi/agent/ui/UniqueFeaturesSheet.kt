@@ -38,6 +38,8 @@ internal fun UniqueFeaturesSheet(
     onMode: (String?) -> Unit,
     /** 工具描述三态；`null` = 跟随全局。 */
     ownNote: String?,
+    /** 全局那一档（显示"跟随（…）"用）。 */
+    globalNote: String,
     onNote: (String?) -> Unit,
     /** 一键补描述：只补没有 note 的块，从新到旧，到上下文断点为止。 */
     onFillNotes: () -> Unit,
@@ -93,7 +95,10 @@ internal fun UniqueFeaturesSheet(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                SettingChip(label = "跟随", selected = ownNote == null) { onNote(null) }
+                SettingChip(
+                    label = "跟随（${NoteState.of(globalNote).label}）",
+                    selected = ownNote == null,
+                ) { onNote(null) }
                 for (state in NoteState.entries) {
                     SettingChip(label = state.label, selected = ownNote == state.wire) {
                         onNote(state.wire)
@@ -102,34 +107,32 @@ internal fun UniqueFeaturesSheet(
             }
 
             // 一键补描述：只补没有 note 的块，从新到旧，到上下文断点为止。
+            //
+            // **禁用态不生成**（用户 2026-12-15：「禁用的时候不会生成 note」）：
+            // 按钮灰着、点了不动。灰着而不是藏起来，是因为用户要能看出
+            // "有这个功能、现在被那一档关掉了"。
+            val effective = effectiveNoteState(ownNote, globalNote)
+            val canFill = generatesNote(effective) && filling == null
             Text(
-                text = filling ?: "补描述（只补还没有描述的块）",
+                text = when {
+                    filling != null -> filling
+                    !generatesNote(effective) -> "补描述（当前是禁用，不会生成）"
+                    else -> "补描述（只补还没有描述的块）"
+                },
                 style = MaterialTheme.typography.labelLarge,
-                color = if (filling != null) {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                } else {
-                    MaterialTheme.colorScheme.primary
+                color = when {
+                    !generatesNote(effective) -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    filling != null -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.primary
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = filling == null, onClick = onFillNotes)
+                    .clickable(enabled = canFill, onClick = onFillNotes)
                     .padding(horizontal = 20.dp, vertical = 14.dp),
             )
             Spacer(Modifier.height(4.dp))
         }
     }
-}
-
-/** 工具描述的三态（D577）。`wire` 是存进 settings 的那个词。 */
-internal enum class NoteState(val wire: String, val label: String) {
-    /** 禁用：不发、不生成。已有的仍显示。 */
-    Off("off", "禁用"),
-
-    /** 仅自己可见：只在界面上显示，不发给模型。 */
-    Private("private", "仅自己可见"),
-
-    /** 启用：发给模型，也生成。 */
-    On("on", "启用"),
 }
 
 internal fun modeLabel(mode: String): String = when (mode) {

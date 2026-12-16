@@ -403,6 +403,9 @@ pub struct ToolSpec {
     pub name: String,
     pub arguments: String,
     pub output: String,
+    /// 描述（D577）。`None` = 清空/没写过——**整份替换时它也是整份替换的**：
+    /// 界面提交的那一份里有什么就写什么，与其它字段同一条规矩。
+    pub note: Option<String>,
 }
 
 /// 一条消息上要写的东西：块级动作 +（可选）**整份**工具清单。
