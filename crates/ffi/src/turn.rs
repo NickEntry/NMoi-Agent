@@ -79,12 +79,19 @@ fn trigger(suggest: Option<f64>, absolute: Option<f64>) -> TriggerPolicy {
 // 取消登记表：按会话 id 存一个可被别的线程置位的标志
 // ---------------------------------------------------------------------------
 
-fn registry() -> &'static Mutex<BTreeMap<String, Arc<AtomicBool>>> {
-    static TABLE: OnceLock<Mutex<BTreeMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+/// 一轮的取消状态：`stop` = 停在这一次请求回来之后；`hard` = 急停（下一个事件就断，D588）。
+#[derive(Debug, Default)]
+struct CancelState {
+    stop: AtomicBool,
+    hard: AtomicBool,
+}
+
+fn registry() -> &'static Mutex<BTreeMap<String, Arc<CancelState>>> {
+    static TABLE: OnceLock<Mutex<BTreeMap<String, Arc<CancelState>>>> = OnceLock::new();
     TABLE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-fn registry_lock() -> MutexGuard<'static, BTreeMap<String, Arc<AtomicBool>>> {
+fn registry_lock() -> MutexGuard<'static, BTreeMap<String, Arc<CancelState>>> {
     registry()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -247,11 +254,15 @@ fn tail(text: &str) -> String {
 }
 
 #[derive(Debug)]
-struct CancelFlag(Arc<AtomicBool>);
+struct CancelFlag(Arc<CancelState>);
 
 impl Cancellation for CancelFlag {
     fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.0.stop.load(Ordering::SeqCst)
+    }
+
+    fn is_hard_cancelled(&self) -> bool {
+        self.0.hard.load(Ordering::SeqCst)
     }
 }
 
@@ -273,7 +284,7 @@ impl Registration {
                 format!("会话 {session} 已经有一轮在跑了"),
             ));
         }
-        let flag = Arc::new(AtomicBool::new(false));
+        let flag = Arc::new(CancelState::default());
         table.insert(session.to_string(), flag.clone());
         Ok((
             Registration {
@@ -2036,17 +2047,23 @@ pub extern "C" fn nmoi_turn_cancel_json(session: *const c_char) -> *mut c_char {
         let session = read_str(session, "session")?;
         let table = registry_lock();
         match table.get(session) {
-            Some(flag) => {
-                flag.store(true, Ordering::SeqCst);
+            Some(state) => {
+                // 第一次 = 停在这一次请求回来之后；第二次（已经请求过停止）= 急停（D588）。
+                let already = state.stop.swap(true, Ordering::SeqCst);
+                let hard = already;
+                if hard {
+                    state.hard.store(true, Ordering::SeqCst);
+                }
                 drop(table);
                 let calls = nmoi_core::kills::cancel_all(session);
                 Ok(json!({
                     "cancelled": true,
                     "running": true,
+                    "hard": hard,
                     "calls_cancelled": calls,
                 }))
             }
-            None => Ok(json!({ "cancelled": false, "running": false })),
+            None => Ok(json!({ "cancelled": false, "running": false, "hard": false })),
         }
     })
 }
@@ -2097,7 +2114,11 @@ pub extern "C" fn nmoi_turn_busy_json(session: *const c_char) -> *mut c_char {
         let running = table.contains_key(session);
         let cancelled = table
             .get(session)
-            .map(|flag| flag.load(Ordering::SeqCst))
+            .map(|state| state.stop.load(Ordering::SeqCst))
+            .unwrap_or(false);
+        let hard_cancelled = table
+            .get(session)
+            .map(|state| state.hard.load(Ordering::SeqCst))
             .unwrap_or(false);
         drop(table);
         // 增量（0.15n）：只给**尾部**（≤8 KiB）+ 总量，界面拿它逐字画。
@@ -2181,6 +2202,7 @@ pub extern "C" fn nmoi_turn_busy_json(session: *const c_char) -> *mut c_char {
             "session": session,
             "running": running,
             "cancelled": cancelled,
+            "hard_cancelled": hard_cancelled,
             "asks": asks,
             "round": round,
             "text": text,

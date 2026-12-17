@@ -1674,21 +1674,23 @@ internal fun ChatScreen(
                 result.fold(
                     onSuccess = { outcome ->
                         notice = (if (append) "续话：" else "重试：") + outcome.describe()
-                        // 停止（D273）：开着"允许生成新版本"就**不弹**——两版都在，跟这个设置一致；
-                        // 关着才问"留哪一版"，因为那种情况下默认会覆盖，而覆盖是用户看不见的丢东西。
-                        if (outcome.cancelled && !allowNewVersion && target != null) {
+                        // 停止（D273 / D588）：**一律问**"留哪一版"——用户按了停止，两版都在库里，
+                        // 留哪一版必须由他自己选（以前只在"允许生成新版本"关着时弹，开着时
+                        // 直接停在半截那一版，用户会觉得"我刚看到的正文怎么变回去了"）。
+                        val anchor = outcome.anchor ?: target
+                        if (outcome.cancelled && anchor != null) {
                             stopPrompt = StoppedTurn(
-                                messageId = target,
+                                messageId = anchor,
                                 length = outcome.assistant?.length ?: 0,
                             )
                         }
                         // 成功 + 设置是"覆盖"：把上一版删掉（D273 把覆盖从 core 挪到这儿，
                         // 因为停止时要先留着它）。版号现读，不猜。
-                        if (!outcome.cancelled && !allowNewVersion && target != null) {
-                            val info = ChatRepository.versions(databasePath, target).getOrNull()
+                        if (!outcome.cancelled && !allowNewVersion && anchor != null) {
+                            val info = ChatRepository.versions(databasePath, anchor).getOrNull()
                             val previous = ((info?.active ?: 1) - 1).toLong()
                             if (previous >= 1L) {
-                                ChatRepository.deleteVersion(databasePath, target, previous)
+                                ChatRepository.deleteVersion(databasePath, anchor, previous)
                                 reloadKey += 1
                             }
                         }
@@ -1707,6 +1709,7 @@ internal fun ChatScreen(
                                 text = partial,
                                 reasoning = partialReasoning,
                                 reason = reason,
+                                sessionId = sid,
                             )
                         } else {
                             notice = (if (append) "续话失败：" else "重试失败：") + reason
@@ -2589,12 +2592,17 @@ internal fun ChatScreen(
                             notice = "这一轮已经收尾了"
                         } else {
                             scope.launch {
+                                val hard = stopping
                                 TurnRepository.cancel(running).fold(
                                     onSuccess = { cancelled ->
                                         if (cancelled) {
-                                            // 灰掉那颗键，直到这一轮真的收尾——连点只会重复请求同一次取消。
+                                            // 第一次 = 停在这一次请求回来之后；再点一下 = 急停（D588）。
                                             stopping = true
-                                            notice = "已请求停止：当前这一次请求回来之后就不再往下走了"
+                                            notice = if (hard) {
+                                                "已急停：下一次读到事件就断（残文照常落库）"
+                                            } else {
+                                                "已请求停止：当前这一次请求回来之后就不再往下走了"
+                                            }
                                         } else {
                                             // 点晚了一拍：原生那边没有在跑的这一轮。别把界面留在"生成中"。
                                             clearStuckTurn()
@@ -3443,7 +3451,18 @@ internal fun ChatScreen(
         val keepPartial: (RegenFailure, Boolean) -> Unit = { failure, dropPrevious ->
             regenFailure = null
             scope.launch {
-                val saved = ChatRepository.saveVersion(databasePath, failure.messageId, failure.text)
+                var saved = ChatRepository.saveVersion(databasePath, failure.messageId, failure.text)
+                if (saved.isFailure) {
+                    // 重试/停止之后消息 id 可能已经重排（`replace_turn` 按新轮次重编号），
+                    // 旧 id 指向的那条不在了（D588）。退回"这一轮最后一条助手消息"再存一次。
+                    val fallback = ChatRepository.load(databasePath, failure.sessionId).page
+                        ?.units?.flatMap { it.messages }
+                        ?.lastOrNull { !it.isUser && !it.isThinking && !it.isToolCall && !it.isToolResult }
+                        ?.id
+                    if (fallback != null && fallback != failure.messageId) {
+                        saved = ChatRepository.saveVersion(databasePath, fallback, failure.text)
+                    }
+                }
                 if (saved.isFailure) {
                     notice = "存这一版失败：${saved.exceptionOrNull()?.message}"
                 } else {
@@ -4981,13 +5000,27 @@ private fun UnitBlock(
             // （用户 2026-11-29 的截图：工具卡下面一个、正文下面又一个）。
             val last = unit.messages.lastOrNull()
             if (slice == UnitSlice.ToolsOnly && last != null && unitBodyText(unit).isBlank()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    // `VersionControl` 自己会判断"只有一版且没被改过"就不画。
-                    VersionControl(message = last) { no, view -> onVersionMessage(last.id, no, view) }
-                }
+                // 纯工具那一轮也要有「更多」（D588）：续话 / 重试 / 编辑整条都挂在那个面板里，
+                // 以前这里只有版本控件，用户没法对着一条只有工具的消息点续话。
+                MessageActionRow(
+                    mine = false,
+                    usage = last.usage,
+                    showUsage = last.turnEnd,
+                    onCopy = onCopied,
+                    onShare = { onShareMessage(last.id) },
+                    onSelect = { onLongPressMessage(last.id) },
+                    onMore = { onMoreMessage(last.id) },
+                    onRetry = if (retryEnabled && last.canRetry) {
+                        { onRetryMessage(last.id) }
+                    } else {
+                        null
+                    },
+                    retryNote = "重试这一轮",
+                    onTranslate = onTranslateMessage?.let { translate -> { translate(last.id) } },
+                    translateNote = "翻译这条",
+                    onSpeak = null,
+                    versionControl = { VersionControl(message = last) { no, view -> onVersionMessage(last.id, no, view) } },
+                )
             }
         } else {
             unit.messages.forEach { message ->
@@ -5483,13 +5516,20 @@ private fun UserMessage(
                             modifier = Modifier.padding(bottom = 4.dp),
                         )
                     }
-                    Text(
-                        text = message.content.ifEmpty { "（空消息）" },
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
+                    if (message.content.isEmpty()) {
+                        Text(
+                            text = "（空消息）",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    } else {
+                        MarkdownBody(
+                            text = message.content,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
                     if (message.incomplete) {
                         Text(
                             text = "未完成 · 这一轮被中断",
@@ -5831,6 +5871,7 @@ private data class RegenFailure(
     val text: String,
     val reasoning: String,
     val reason: String,
+    val sessionId: String,
 )
 
 /** 失败三选一里选中的那一项。 */
@@ -6494,14 +6535,22 @@ private fun ThinkingBlock(message: ChatMessage) {
                         modifier = Modifier.padding(start = 6.dp),
                     )
                 }
-                Text(
-                    text = message.content,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (expanded) Int.MAX_VALUE else 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
+                if (expanded) {
+                    MarkdownBody(
+                        text = message.content,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                } else {
+                    Text(
+                        text = message.content.trimEnd().lines().takeLast(2).joinToString("\n"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
             }
         }
     }
@@ -6737,9 +6786,8 @@ private fun ThinkingProcessRow(message: ChatMessage, expanded: Boolean, onToggle
             )
         }
         if (expanded) {
-            Text(
+            MarkdownBody(
                 text = body,
-                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 24.dp, bottom = 6.dp),
             )
@@ -7487,7 +7535,7 @@ private fun SendStopButton(
     // 已经请求停止：灰着，直到这一轮真的收尾（`busy` 变 false）。
     // 停止是"停在这一轮之后"，不是立刻断——这段窗口里再点几下都只是重复请求同一次取消。
     val background = when {
-        stopping -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.30f)
+        stopping -> MaterialTheme.colorScheme.error
         active || busy -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.30f)
     }
@@ -7500,7 +7548,6 @@ private fun SendStopButton(
                     detectTapGestures(
                         onTap = {
                             when {
-                                stopping -> Unit
                                 busy -> onStop()
                                 active -> onSend()
                             }
@@ -7517,7 +7564,7 @@ private fun SendStopButton(
                     Icon(
                         imageVector = if (busy) ActionIcons.Square else ActionIcons.ArrowUp,
                         contentDescription = when {
-                            stopping -> "正在停止"
+                            stopping -> "急停"
                             busy -> "停止"
                             else -> "发送"
                         },
@@ -8180,9 +8227,8 @@ private fun ReasoningShell(
                 )
             }
             if (expanded) {
-                Text(
+                MarkdownBody(
                     text = text,
-                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp),
                 )
@@ -8345,6 +8391,17 @@ private fun LiveProcessCard(
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
             var index = 0
+            // 正在写的这一轮：**上一轮跑完的工具在上、这一轮的思考在下**（D588）。
+            // 以前思考永远排最前，于是「还在写」的思考卡挂在上一轮的工具块上面，
+            // 看着像这一轮还没调工具就先想了——实际是上一轮的工具刚收尾、这一轮刚开口。
+            if (live) {
+                done.forEach { call ->
+                    ProcessNode(index = index, last = index == total - 1) {
+                        DoneCallRow(call = call, onOpen = { onOpenDone(call) })
+                    }
+                    index += 1
+                }
+            }
             if (reasoning.isNotBlank()) {
                 ProcessNode(index = index, last = index == total - 1) {
                     LiveThinkingRow(
@@ -8356,11 +8413,13 @@ private fun LiveProcessCard(
                 }
                 index += 1
             }
-            done.forEach { call ->
-                ProcessNode(index = index, last = index == total - 1) {
-                    DoneCallRow(call = call, onOpen = { onOpenDone(call) })
+            if (!live) {
+                done.forEach { call ->
+                    ProcessNode(index = index, last = index == total - 1) {
+                        DoneCallRow(call = call, onOpen = { onOpenDone(call) })
+                    }
+                    index += 1
                 }
-                index += 1
             }
             calls.forEach { call ->
                 ProcessNode(index = index, last = index == total - 1) {
@@ -8410,12 +8469,24 @@ private fun LiveThinkingRow(
             )
         }
         if (expanded) {
-            Text(
+            MarkdownBody(
                 text = text,
-                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 24.dp, bottom = 8.dp),
             )
+        } else if (live) {
+            // 正在写的思考：折叠时只露**最新三行**（D588），让人看见它在动。
+            val tail = text.trimEnd().lines().takeLast(3).joinToString("\n")
+            if (tail.isNotBlank()) {
+                Text(
+                    text = tail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 24.dp, bottom = 8.dp),
+                )
+            }
         }
     }
 }

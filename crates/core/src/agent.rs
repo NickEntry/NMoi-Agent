@@ -112,6 +112,10 @@ impl ImageMode {
 /// 测试里给一个"第 N 次问就说取消"的实现，就能把边界行为钉死，不用起线程。
 pub trait Cancellation: Send + Sync {
     fn is_cancelled(&self) -> bool;
+    /// 急停（第二次点停止）：不等当前请求回来，读到下一个事件就断开（D588）。
+    fn is_hard_cancelled(&self) -> bool {
+        false
+    }
 }
 
 /// 永不取消。默认路径用它，调用方不必为了"我不想取消"写闭包。
@@ -428,11 +432,14 @@ pub fn run_turn<T: Transport>(
                     // 而"收到过字"正是判断这一轮该不该按断流收尾的唯一依据。
                     let mut seen_text = String::new();
                     let mut seen_reasoning = String::new();
-                    let collected = stream.collect_all(|text, reasoning| {
-                        seen_text.push_str(text);
-                        seen_reasoning.push_str(reasoning);
-                        crate::progress::emit(text, reasoning);
-                    });
+                    let collected = stream.collect_all_cancellable(
+                        |text, reasoning| {
+                            seen_text.push_str(text);
+                            seen_reasoning.push_str(reasoning);
+                            crate::progress::emit(text, reasoning);
+                        },
+                        cancel,
+                    );
                     let collected = match collected {
                         Ok(collected) => collected,
                         // 收到过字：按断流收尾，残文留着（D194 的同一条规矩——丢掉才是失败）。
@@ -463,6 +470,7 @@ pub fn run_turn<T: Transport>(
                     // 只有**一个字都没有**才退回：已经收到过正文的话，重发会把两段拼成一条不存在的回答（D40）。
                     if collected.interrupted.is_some()
                         && collected.completion.text.trim().is_empty()
+                        && !cancel.is_cancelled()
                     {
                         let mut plain = request.clone();
                         plain.stream = false;
@@ -589,6 +597,11 @@ pub fn run_turn<T: Transport>(
             report.finished = false;
             report.truncated = true;
             report.cut = cut_reason.clone();
+            // 急停（D588）：用户第二次按停止，流在下一个事件处断开——收尾按"被停"算，
+            // 界面据此弹「留哪一版」，而不是当成断流失败。
+            if cancel.is_hard_cancelled() {
+                report.cancelled = true;
+            }
             return Ok(report);
         }
 

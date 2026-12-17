@@ -179,15 +179,18 @@ internal fun advanceLive(reply: LiveReply, poll: LivePoll, snapshot: BusySnapsho
         // 换轮：native 那边缓冲清了、原正文会再垫一次（0.15av），
         // 所以这里也回到 prefix——不然续话的正文会从"续文"重新开始。
         snapshot.round != reply.round -> reply.copy(
+            // 用**这一拍的** `snapshot.done` 收尾上一轮（D588）：上一轮最后跑完的那条调用
+            // 常常和换轮落在同一拍里，用旧的 `reply.done` 会把它留到下一轮卡片里——
+            // 屏幕上就是"新思考挂在上一条工具下面"。
             finished = reply.finished + FinishedRound(
                 reply.text,
                 reply.reasoning,
-                reply.done.drop(reply.doneCount),
+                snapshot.done,
             ),
             text = reply.prefix,
             reasoning = "",
             round = snapshot.round,
-            doneCount = reply.done.size,
+            doneCount = snapshot.done.size,
         )
         // native 的缓冲有上限（50 KB，超了砍头）。这时总量比界面手里的还少，
         // 再按差值算就永远"没有新字"——屏幕上会卡住不动。从尾部重来，不假装完整。

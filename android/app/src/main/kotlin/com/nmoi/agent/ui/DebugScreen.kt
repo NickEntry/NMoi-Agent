@@ -50,8 +50,6 @@ internal fun DebugScreen(
     onOpenIssues: () -> Unit = {},
     /** 进「开源许可」（D475：原来在「关于」那一页）。 */
     onOpenLicenses: () -> Unit = {},
-    /** 进「公式排版探针」（D586：阶段 4 接入前的真机验证）。 */
-    onOpenMathProbe: () -> Unit = {},
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -85,33 +83,6 @@ internal fun DebugScreen(
                         )
                         Text(
                             text = logSummary,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                    Text(
-                        text = "›",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onOpenMathProbe)
-                        .padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "公式排版探针",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "placeholders / inlineContent",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp),

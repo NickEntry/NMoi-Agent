@@ -12637,3 +12637,39 @@ core 新增 9 条 note 单测
   暂时仍走 `inlineMarkdown`（公式按等宽原样），下一步再接。
 - `pxToSp` 提到 `MarkdownRichText.kt` 共用；`MathProbeScreen` 删掉自己的副本。
 - **验证**：交 CI `android-check`；真机看消息里公式渲染。
+
+## D588 停止语义、留版本弹窗、用户/思考 Markdown、纯工具消息菜单、思考预览（2026-12-17）
+
+用户真机截图报了六件事，逐条：
+
+1. **停止后输入框把已发出的字又倒回来**：`TurnRepository.wasUserTextSaved` 读一页只看
+   **最后一条消息**，而一轮跑起来后最后一条是助手/工具——拿它和用户那句话比永远不等，
+   于是停止时 `if (!event.textSaved) draft = event.text` 把字塞回输入框。
+   改成找**最后一条用户消息**（`limit = 16`）；被停掉的那一轮直接 `saved = true`（不查库）。
+2. **停止语义**：第一次点 = 停在当前请求回来之后（原有）；**再点一下 = 急停**：
+   FFI 取消表从 `AtomicBool` 改成 `CancelState { stop, hard }`，第二次 `turn_cancel`
+   置 `hard` 并回 `hard: true`；`Cancellation` 加 `is_hard_cancelled()`；
+   `ChatStream::collect_all_cancellable` 每读到一个事件前检查，急停就 `break` 并把
+   `interrupted = "用户急停"`；`run_turn` 收到后 `report.cancelled = true`。
+   界面：`stopping` 时按钮变红（error 色）、可再点，提示行写「已急停…」。
+3. **重试/停止后正文变回旧版、没让我选**：停止（`outcome.cancelled`）原来只在
+   `allowNewVersion == false` 时弹「留哪一版」；改成**一律弹**（`outcome.anchor ?: target`）。
+   `TurnOutcome` 加 `anchor`（`turn_regen` 的 `target`）。
+   「存这一版失败：消息 … 不存在」：`replace_turn` 会按新轮次重编号，`RegenFailure.messageId`
+   可能已失效——`keepPartial` 存失败时退回「这一轮最后一条助手消息」再存一次
+   （`RegenFailure` 加 `sessionId`）。
+4. **只有工具块的消息没有菜单（没法点续话）**：
+   - `ChatUnits.canRetry` 放行工具调用/工具结果消息（原来排除 `isToolCall/isToolResult`）；
+   - `UnitBlock` 的 `ToolsOnly` 分支从「只有 VersionControl」改成完整 `MessageActionRow`
+     （复制/重试/朗读/翻译/更多/版本）。
+5. **正在写的思考挂在上一轮工具上面**：
+   - `LiveStream.advanceLive` 换轮收尾时用**这一拍的** `snapshot.done`（原来用旧的
+     `reply.done`，上一轮最后跑完的调用会漏到下一轮卡片里）；
+   - `LiveProcessCard(live=true)` 顺序改为 done → reasoning → calls。
+6. **思考块预览与 Markdown**：
+   - `LiveThinkingRow` 折叠时显示**最新三行**（`lines().takeLast(3)`）；展开走 `MarkdownBody`；
+   - `ReasoningShell` / `ThinkingProcessRow` 展开走 `MarkdownBody`；
+   - `ThinkingBlock` 折叠显示最新两行、展开走 `MarkdownBody`。
+7. **用户消息也做 Markdown 渲染**：`UserMessage` 正文改 `MarkdownBody(color = onPrimaryContainer)`；
+   `MarkdownBody` 加可选 `color` 参数（默认 `Unspecified` → `onSurface`）。
+8. **公式排版探针去掉**：删 `MathProbeScreen.kt`、`Route.MathProbe`、`DebugScreen` 入口。

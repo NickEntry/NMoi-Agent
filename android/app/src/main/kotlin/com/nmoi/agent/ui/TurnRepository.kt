@@ -811,11 +811,14 @@ internal object TurnRepository {
         sessionId: String,
         text: String,
     ): Boolean = withContext(Dispatchers.IO) {
-        val snapshot = ChatRepository.load(databasePath, sessionId, limit = 1L)
-        val last = snapshot.page?.units
+        val snapshot = ChatRepository.load(databasePath, sessionId, limit = 16L)
+        // 这一句已经进库：找**最后一条用户消息**，不是最后一条消息——
+        // 一轮跑起来之后最后一条是助手的（或工具卡），拿它比永远不相等，
+        // 于是停止时会把已经发出去的字又塞回输入框（D588）。
+        val lastUser = snapshot.page?.units
             ?.flatMap { unit -> unit.messages }
-            ?.lastOrNull()
-        last != null && last.isUser && last.content == text
+            ?.lastOrNull { it.isUser }
+        lastUser != null && lastUser.content == text
     }
 
     /**
@@ -836,6 +839,7 @@ internal object TurnRepository {
             assistant = envelope.optString("text", "").takeIf { it.isNotEmpty() },
             rounds = envelope.optInt("rounds", 0),
             toolCalls = envelope.optInt("tool_calls", 0),
+            anchor = landed.ifEmpty { null },
             // 这两个字段以前没读：`finished=false` 一律被读成"到了轮数上限"，
             // 于是"用户点了停止"也会报成"到了上限"（2026-11-04 真机就是这么报的）。
             cancelled = envelope.optBoolean("cancelled", false),

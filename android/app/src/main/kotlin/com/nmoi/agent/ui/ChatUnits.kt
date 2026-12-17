@@ -89,7 +89,7 @@ internal data class ChatMessage(
      * 而且会把新版本落到一条不该有版本的记录上。
      */
     val canRetry: Boolean
-        get() = isUser || (!isThinking && !isToolCall && !isToolResult && !isBrokenBlock)
+        get() = isUser || (!isThinking && !isBrokenBlock)
 }
 
 /**

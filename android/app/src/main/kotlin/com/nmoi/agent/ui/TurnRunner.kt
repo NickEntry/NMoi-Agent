@@ -196,7 +196,9 @@ internal object TurnRunner {
         // "失败也接着花他的钱"。所以走"仅保存为用户消息"那条路——他自己看得到、
         // 自己决定什么时候发。
         drainQueueAsDrafts(context, databasePath, sessionId)
-        val saved = withRunCatchingFalse {
+        // 被停掉的那一轮**不用**再查"字存了没有"：用户已经看到它发出去了（D588）。
+        // 查也查得对（现在看的是最后一条用户消息），但这里省掉一次读库。
+        val saved = if (outcome != null) true else withRunCatchingFalse {
             TurnRepository.wasUserTextSaved(databasePath, sessionId, text)
         }
         val message = when {

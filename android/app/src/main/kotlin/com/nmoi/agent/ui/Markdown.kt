@@ -433,14 +433,18 @@ private fun AnnotatedString.Builder.appendNodes(
  * 每个块之间 6dp；代码块和引用有自己的容器，别让它们和正文黏在一起。
  */
 @Composable
-internal fun MarkdownBody(text: String, modifier: Modifier = Modifier) {
+internal fun MarkdownBody(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = Color.Unspecified,
+) {
     val blocks = remember(text) { parseMarkdown(text) }
     val codeBackground = MaterialTheme.colorScheme.surfaceContainer
     // 行内代码的底色**要淡得多**：块级代码是一整块面，行内只是一两个词。
     // 用同一个色会变成"荧光笔划在字上"，一换行就是两截色块（2026-10-27 真机看着像鬼画符）。
     val inlineCodeBackground = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)
     val linkColor = MaterialTheme.colorScheme.primary
-    val inlineColor = MaterialTheme.colorScheme.onSurface
+    val inlineColor = if (color == Color.Unspecified) MaterialTheme.colorScheme.onSurface else color
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         MarkdownBlocks(

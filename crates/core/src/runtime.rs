@@ -850,7 +850,22 @@ impl ChatStream {
     ///
     /// 流内报错（`ProviderError`）返回 [`ChatError::Provider`]：那一段正文也丢了，
     /// 因为这一层说不清"上游说到哪儿算数"——上层要留残文就自己接 `on_delta`。
-    pub fn collect_all<F>(&mut self, mut on_delta: F) -> Result<Collected, ChatError>
+    pub fn collect_all<F>(&mut self, on_delta: F) -> Result<Collected, ChatError>
+    where
+        F: FnMut(&str, &str),
+    {
+        self.collect_all_cancellable(on_delta, &crate::agent::NeverCancel)
+    }
+
+    /// 同 [`ChatStream::collect_all`]，但每收到一个事件前检查一次急停（D588）。
+    ///
+    /// 只认 `is_hard_cancelled`：普通停止是"等这一次请求回来"，急停是"下一个事件就断"。
+    /// 已经收到的正文照常留在 `completion` 里，由上层按断流收尾。
+    pub fn collect_all_cancellable<F>(
+        &mut self,
+        mut on_delta: F,
+        cancel: &dyn crate::agent::Cancellation,
+    ) -> Result<Collected, ChatError>
     where
         F: FnMut(&str, &str),
     {
@@ -866,6 +881,10 @@ impl ChatStream {
             std::collections::BTreeMap::new();
 
         while let Some(event) = self.next_event()? {
+            if cancel.is_hard_cancelled() {
+                interrupted = Some("用户急停".to_string());
+                break;
+            }
             match event {
                 StreamEvent::Meta {
                     id: meta_id,
