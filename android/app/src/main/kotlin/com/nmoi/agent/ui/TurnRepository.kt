@@ -56,6 +56,8 @@ internal data class TurnOutcome(
     val presetsLine: String,
     /** 超窗时撤回的那一份（D336 / D342）：一条工具输出，或者清单里几张图。 */
     val shrunk: ShrunkRow? = null,
+    /** 这一轮落库后的锚点消息 id（`turn_regen` 的 `target`）：停止后问「留哪一版」要用它。 */
+    val anchor: String? = null,
     /**
      * 这一轮改过的文件（D372）。**按路径 A–Z，core 已经排好**——这里不再排一次。
      *
