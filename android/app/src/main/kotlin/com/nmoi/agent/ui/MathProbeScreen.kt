@@ -27,7 +27,6 @@ import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -189,6 +188,3 @@ internal fun MathProbeScreen(onBack: () -> Unit) {
         }
     }
 }
-
-private fun pxToSp(d: Density, px: Float): androidx.compose.ui.unit.TextUnit =
-    (px / (d.density * d.fontScale)).sp

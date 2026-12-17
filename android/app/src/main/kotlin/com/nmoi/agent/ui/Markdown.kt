@@ -482,14 +482,6 @@ private fun MarkdownBlock(
     linkColor: Color,
     inlineColor: Color,
 ) {
-    val styled: AnnotatedString = if (block.kind == MdKind.Code || block.kind == MdKind.Rule) {
-        AnnotatedString(block.text)
-    } else {
-        remember(block.text, inlineCodeBackground, linkColor) {
-            inlineMarkdown(block.text, inlineCodeBackground, linkColor)
-        }
-    }
-
     when (block.kind) {
         MdKind.Rule -> HorizontalDivider(
             color = MaterialTheme.colorScheme.outlineVariant,
@@ -510,18 +502,21 @@ private fun MarkdownBlock(
             )
         }
 
-        MdKind.Heading -> Text(
-            text = styled,
-            style = MaterialTheme.typography.bodyMedium,
-            fontSize = when (block.level) {
-                1 -> 20.sp
-                2 -> 18.sp
-                3 -> 16.sp
-                else -> 15.sp
-            },
-            lineHeight = 26.sp,
-            fontWeight = FontWeight.SemiBold,
+        MdKind.Heading -> MarkdownRichText(
+            text = block.text,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = when (block.level) {
+                    1 -> 20.sp
+                    2 -> 18.sp
+                    3 -> 16.sp
+                    else -> 15.sp
+                },
+                lineHeight = 26.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
             color = inlineColor,
+            inlineCodeBackground = inlineCodeBackground,
+            linkColor = linkColor,
             modifier = Modifier.padding(top = 2.dp),
         )
 
@@ -534,12 +529,12 @@ private fun MarkdownBlock(
             )
             Column(modifier = Modifier.weight(1f)) {
                 if (block.text.isNotEmpty()) {
-                    Text(
-                        text = styled,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
+                    MarkdownRichText(
+                        text = block.text,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 22.sp),
                         color = inlineColor,
+                        inlineCodeBackground = inlineCodeBackground,
+                        linkColor = linkColor,
                     )
                 }
                 if (block.children.isNotEmpty()) {
@@ -565,12 +560,12 @@ private fun MarkdownBlock(
             )
             Column(modifier = Modifier.weight(1f)) {
                 if (block.text.isNotEmpty()) {
-                    Text(
-                        text = styled,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
+                    MarkdownRichText(
+                        text = block.text,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 22.sp),
                         color = inlineColor,
+                        inlineCodeBackground = inlineCodeBackground,
+                        linkColor = linkColor,
                     )
                 }
                 if (block.children.isNotEmpty()) {
@@ -598,12 +593,12 @@ private fun MarkdownBlock(
             )
             Column(modifier = Modifier.padding(start = 10.dp)) {
                 if (block.text.isNotBlank()) {
-                    Text(
-                        text = styled,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
+                    MarkdownRichText(
+                        text = block.text,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 22.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        inlineCodeBackground = inlineCodeBackground,
+                        linkColor = linkColor,
                     )
                 }
                 if (block.children.isNotEmpty()) {
@@ -620,12 +615,12 @@ private fun MarkdownBlock(
 
         MdKind.Paragraph -> {
             if (block.text.isNotEmpty()) {
-                Text(
-                    text = styled,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontSize = 15.sp,
-                    lineHeight = 22.sp,
+                MarkdownRichText(
+                    text = block.text,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 22.sp),
                     color = inlineColor,
+                    inlineCodeBackground = inlineCodeBackground,
+                    linkColor = linkColor,
                 )
             }
             if (block.children.isNotEmpty()) {

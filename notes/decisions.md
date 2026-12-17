@@ -12622,3 +12622,18 @@ core 新增 9 条 note 单测
   让公式基线落在文字基线上；占位符宽高由 `MathLayout` 的 px 换算成 sp。
 - 路由 `Route.MathProbe`（MainActivity），入口在 `DebugScreen`。
 - **真机要看的**：公式是否在行内、基线与中文对不对齐、行高有没有被撑坏、B 能不能选中复制。
+
+## D587 公式接进 Markdown 渲染：走 BasicText + inlineContent（2026-12-17）
+
+探针（D586）真机结果：B 路（`BasicText` + `inlineContent`）公式在行内、基线与中文对齐、
+行高正常、可选中；A 路（placeholders + Canvas）文字有洞但自绘位置不对（探针里用
+`getBoundingBox(index)` 当占位符索引，实际那是字符偏移，所以公式全堆在左边）。
+选 B 路接入。
+
+- 新建 `MarkdownRichText.kt`：`inlineMarkdown` 的节点树 → `AnnotatedString` +
+  `InlineTextContent`（数学节点占位，内部 `Canvas` 调 `drawMath`）；占位符
+  `PlaceholderVerticalAlign.AboveBaseline`，绘制下移 `box.descent` 对齐基线。
+- `Markdown.kt` 里段落 / 标题 / 列表项 / 引用改用 `MarkdownRichText`；表格单元格
+  暂时仍走 `inlineMarkdown`（公式按等宽原样），下一步再接。
+- `pxToSp` 提到 `MarkdownRichText.kt` 共用；`MathProbeScreen` 删掉自己的副本。
+- **验证**：交 CI `android-check`；真机看消息里公式渲染。
