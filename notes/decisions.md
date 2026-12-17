@@ -12673,3 +12673,20 @@ core 新增 9 条 note 单测
 7. **用户消息也做 Markdown 渲染**：`UserMessage` 正文改 `MarkdownBody(color = onPrimaryContainer)`；
    `MarkdownBody` 加可选 `color` 参数（默认 `Unspecified` → `onSurface`）。
 8. **公式排版探针去掉**：删 `MathProbeScreen.kt`、`Route.MathProbe`、`DebugScreen` 入口。
+
+## D589 全界面 HTML 预览（2026-12-17）
+
+产物：`/chat/outputs/nmoi-ui-preview.html`（仓库里留一份 `docs/ui/preview/nmoi-ui-preview.html`）。
+
+- 单文件、无外部依赖；左侧 13 个界面切换：对话页 / 生成中 / 停止·急停 / 空会话 /
+  会话抽屉 / 多选 / 独特功能 / 工具详情 / 消息更多 / 停止留哪版 / 设置根页 / 外观 /
+  调试&关于；右上角切深·浅主题与六档主色，整份预览跟着变。
+- 配色取 `theme/Theme.kt` 的 `DarkColors` / `LightColors` 字面值（不是另调一套）；
+  组件只做 `Surface` 圆角 + 1px 描边 + 色阶分层，没有毛玻璃、重阴影、渐变卡——
+  Compose Material3 里能直接做出来。
+- **工具块美化方案**（待用户确认后落 Compose）：去节点竖线/圆点 → 圆角卡；
+  左 28dp 图标底块 + 中间「note 标题 / 等宽副行」+ 右「chip + chevron」；
+  失败才染 errorContainer；正在跑左侧圆点呼吸 + 耗时 chip。
+- 其余屏按现状画：思考卡折叠三行预览、表格三图标在右上、代码块两图标、
+  输入岛 24dp 圆角、设置根页 52dp 行高、面板 20dp 顶圆角。
+- 记录进 `NMoi-Notes/ui-taste.md`（2026-12-17 一节）。
