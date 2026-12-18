@@ -62,7 +62,7 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;}
 .swatch{width:18px;height:18px;border-radius:50%;border:2px solid transparent;cursor:pointer;}
 .swatch.on{border-color:#fff;}
 .stage{flex:1;overflow:auto;display:flex;align-items:flex-start;justify-content:center;
-  padding:28px 20px 60px;background:
+  padding:28px 20px 240px;background:
   radial-gradient(900px 500px at 50% 0%,#15151D 0%,#0B0B0F 70%);}
 
 /* 手机框 */
@@ -113,10 +113,9 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;}
 .think .head svg{width:16px;height:16px;color:var(--on-surface-variant);flex:none;}
 .think .head .t{flex:1;font-size:13px;font-weight:500;}
 .think .head .chev{width:16px;height:16px;color:var(--on-surface-variant);}
-.think .preview{padding:0 12px 10px 36px;font-size:12px;line-height:18px;color:var(--on-surface-variant);
-  position:relative;white-space:pre-line;}
-.think .preview::after{content:"";position:absolute;left:0;right:0;bottom:0;height:18px;
-  background:linear-gradient(transparent,var(--sc));pointer-events:none;}
+.think .live{padding:0 12px 0 36px;margin-bottom:10px;font-size:12px;line-height:18px;color:var(--on-surface-variant);
+  max-height:54px;overflow-y:auto;scrollbar-width:none;white-space:pre-line;}
+.think .live::-webkit-scrollbar{display:none;}
 .think .body{padding:2px 12px 12px 36px;font-size:12px;line-height:19px;color:var(--on-surface-variant);}
 
 /* 工具块（美化后） */
@@ -142,6 +141,31 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;}
 .tool .dot{width:6px;height:6px;border-radius:50%;background:var(--primary);flex:none;margin-top:5px;}
 .tool.running .dot{animation:pulse 1s infinite;}
 @keyframes pulse{0%,100%{opacity:.35}50%{opacity:1}}
+
+/* 过程合并块（ProcessGroupRow）：思考 + 工具一张卡，左侧圆点节点串 */
+.pgroup{background:var(--sc);border-radius:12px;margin-top:8px;overflow:hidden;border:1px solid transparent;position:relative;}
+.pgroup:active::after{content:"";position:absolute;inset:0;background:var(--primary-container);opacity:.22;pointer-events:none;}
+.pgroup .ghead{font-size:11px;color:var(--primary);padding:8px 12px 2px 28px;cursor:pointer;}
+.pgroup .gitem{display:flex;align-items:stretch;padding-left:10px;position:relative;}
+.pgroup .gnode{width:18px;flex:none;position:relative;}
+.pgroup .gnode::before{content:"";position:absolute;left:50%;top:14px;width:5px;height:5px;margin-left:-2.5px;border-radius:50%;background:var(--outline);}
+.pgroup .gnode::after{content:"";position:absolute;left:50%;top:0;bottom:0;width:1px;margin-left:-.5px;background:var(--outline);}
+.pgroup .gitem.first .gnode::after{top:14px;}
+.pgroup .gitem.last .gnode::after{bottom:auto;height:14px;}
+.pgroup .gbody{flex:1;min-width:0;padding:8px 12px 8px 0;}
+.pgroup .prow{display:flex;align-items:center;gap:8px;cursor:pointer;}
+.pgroup .prow svg{width:16px;height:16px;color:var(--on-surface-variant);flex:none;}
+.pgroup .prow .pt{flex:1;font-size:13px;font-weight:500;color:var(--on-surface);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.pgroup .prow .ps{font-size:11px;color:var(--on-surface-variant);white-space:nowrap;}
+.pgroup .psub{font-size:11px;color:var(--on-surface-variant);font-family:ui-monospace,Menlo,Consolas,monospace;padding-left:24px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+
+/* 多选高亮：盖住整块（含左侧节点列） */
+.sel{position:relative;border-radius:12px;overflow:hidden;}
+.sel::after{content:"";position:absolute;inset:0;background:var(--primary-container);opacity:.22;pointer-events:none;}
+
+/* 按住时的阴影：整块（含左侧节点列）一起亮，不是只亮内容那一截 */
+.tool:active::after,.think:active::after{content:"";position:absolute;inset:0;background:var(--primary-container);opacity:.22;pointer-events:none;}
+.tool,.think{position:relative;}
 
 /* 正文 markdown */
 .md{font-size:15px;line-height:22px;color:var(--on-surface);padding-top:6px;}
@@ -382,9 +406,6 @@ th:last-child,td:last-child{border-right:0;}
                   <span class="t">深度思考 · 4176 字</span>
                   <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
                 </div>
-                <div class="preview">先确认表格的列对齐规则：`---:` 右对齐、`:---:` 居中。
-代码块要带语言标记，复制时不带围栏。
-最后把公式和中文混排一行，看基线对不对。</div>
               </div>
 
               <div class="tool">
@@ -397,6 +418,32 @@ th:last-child,td:last-child{border-right:0;}
                   <div class="tmeta">
                     <span class="chip ok">exit 0 · 120ms</span>
                     <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg>
+                  </div>
+                </div>
+              </div>
+
+              <div class="pgroup">
+                <div class="ghead">展开更多 1 步</div>
+                <div class="gitem first">
+                  <div class="gnode"></div>
+                  <div class="gbody">
+                    <div class="prow">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+                      <span class="pt">深度思考 · 2140 字</span>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
+                    </div>
+                  </div>
+                </div>
+                <div class="gitem last">
+                  <div class="gnode"></div>
+                  <div class="gbody">
+                    <div class="prow">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg>
+                      <span class="pt">读取配置文件</span>
+                      <span class="ps">exit 0 · 120ms</span>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg>
+                    </div>
+                    <div class="psub">read_file · {"path":"a.txt"}</div>
                   </div>
                 </div>
               </div>
@@ -500,9 +547,11 @@ th:last-child,td:last-child{border-right:0;}
                   <span class="t">深度思考 · 328 字（还在写）</span>
                   <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
                 </div>
-                <div class="preview">现在要确认工具块的高度和间距。
-标题用 note，工具名压到第二行。
-状态摘要放右边，失败才染红。</div>
+                <div class="live">先看上一轮那几条工具：exit 0 的摘要够不够短。
+再确认思考块折叠时的行高——三行，末行被截掉一半也没关系，能看出它在长。
+工具块换成圆角卡之后，左侧节点列还要不要留？
+正在跑的调用要能看出耗时在涨，不能只是一行静态的字。
+这一块的内部滚动只在正在生成时出现，而且没有滚动条。</div>
               </div>
 
               <div class="tool running">
@@ -557,9 +606,11 @@ th:last-child,td:last-child{border-right:0;}
                   <span class="t">深度思考 · 328 字（还在写）</span>
                   <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
                 </div>
-                <div class="preview">现在要确认工具块的高度和间距。
-标题用 note，工具名压到第二行。
-状态摘要放右边，失败才染红。</div>
+                <div class="live">先看上一轮那几条工具：exit 0 的摘要够不够短。
+再确认思考块折叠时的行高——三行，末行被截掉一半也没关系，能看出它在长。
+工具块换成圆角卡之后，左侧节点列还要不要留？
+正在跑的调用要能看出耗时在涨，不能只是一行静态的字。
+这一块的内部滚动只在正在生成时出现，而且没有滚动条。</div>
               </div>
               <div class="md"><p>这一轮已经写到一半，先停一下看看。</p></div>
             </div>
@@ -654,13 +705,40 @@ th:last-child,td:last-child{border-right:0;}
           </div>
           <div class="scroll" style="padding-top:8px">
             <div class="msg">
-              <div style="display:flex;gap:10px;align-items:flex-start;background:var(--primary-container);border-radius:12px;padding:10px;margin-bottom:8px">
+              <div class="sel" style="display:flex;gap:10px;align-items:flex-start;padding:10px 10px 10px 4px;margin-bottom:8px">
                 <div style="width:18px;height:18px;border-radius:5px;background:var(--primary);color:var(--on-primary);display:grid;place-items:center;font-size:11px;flex:none;margin-top:2px">✓</div>
                 <div class="bubble" style="background:transparent;padding:0;color:var(--on-primary-container)">看一下 **表格** 和 `代码块` 的渲染</div>
               </div>
-              <div style="display:flex;gap:10px;align-items:flex-start;background:var(--primary-container);border-radius:12px;padding:10px">
+              <div class="sel" style="display:flex;gap:10px;align-items:flex-start;padding:10px 10px 10px 4px;margin-bottom:8px">
                 <div style="width:18px;height:18px;border-radius:5px;background:var(--primary);color:var(--on-primary);display:grid;place-items:center;font-size:11px;flex:none;margin-top:2px">✓</div>
                 <div class="md" style="padding:0;color:var(--on-primary-container)"><p>这是助手那一条，整块泛着选中底色。</p></div>
+              </div>
+              <div class="sel" style="display:flex;gap:10px;align-items:flex-start;padding:10px 10px 10px 4px">
+                <div style="width:18px;height:18px;border-radius:5px;background:var(--primary);color:var(--on-primary);display:grid;place-items:center;font-size:11px;flex:none;margin-top:12px">✓</div>
+                <div class="pgroup" style="flex:1;min-width:0;margin-top:0">
+                  <div class="gitem first">
+                    <div class="gnode"></div>
+                    <div class="gbody">
+                      <div class="prow">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+                        <span class="pt">深度思考 · 2140 字</span>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="gitem last">
+                    <div class="gnode"></div>
+                    <div class="gbody">
+                      <div class="prow">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg>
+                        <span class="pt">读取配置文件</span>
+                        <span class="ps">exit 0 · 120ms</span>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg>
+                      </div>
+                      <div class="psub">read_file · {"path":"a.txt"}</div>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -914,7 +992,8 @@ const notes = {
     h: '对话页（美化重点）',
     ul: [
       '<span class="tag">工具块</span>去掉左侧节点竖线与圆点，换成「图标底块 + 标题 / 副行 + 右侧摘要 chip + chevron」三段式；标题用 note（有描述时），副行是 <code>工具名 · 参数预览</code> 等宽小字。',
-      '<span class="tag">思考卡</span>折叠时露最新三行，底部用渐变淡出；标题行保留仪表盘图标、字数与 chevron。',
+      '<span class="tag">合并块</span>≥3 项才折：头部「展开更多 N 步」，折起来保留最新两项，左侧圆点节点串（<code>ProcessGroupRow</code>）。按住时高亮盖住整块（含左侧节点列）。',
+      '<span class="tag">思考卡</span>已收口的历史思考块<strong>完全折叠</strong>，不露预览；只有正在生成的那一块才显示最新三行（见「生成中」）。',
       '<span class="tag">表格</span>右上角三颗图标（复制原始 / 截图 PNG / 导出 md）放在表格上方右对齐，不挤占正文行；单元格是真 Text，可选中复制。',
       '<span class="tag">代码块</span>右上角两颗（复制 / 导出 md），语言标记在左。',
       '<span class="tag">动作行</span>图标 34dp 热区、视觉 16dp；版本与 tokens 靠右。',
@@ -926,7 +1005,7 @@ const notes = {
     ul: [
       '换轮时用这一拍的 <code>done</code> 收尾上一轮，工具行不会漏到下一轮卡片里。',
       '正在跑的工具行显示耗时 chip，左侧圆点呼吸；点开是半屏详情。',
-      '思考卡标题写「还在写」，折叠显示最新三行。',
+      '思考卡标题写「还在写」，折叠显示最新三行；这一块内部可滑动翻看上面的内容，不显示滚动条，滑到最底才把外层页面带回底部。',
       '停止键变方块；第一次点 = 等当前请求回来。'
     ]
   },
@@ -948,7 +1027,7 @@ const notes = {
   },
   selecting: {
     h: '多选模式',
-    ul: ['顶栏收成 取消 / 已选 N 条 / 更多 / 删除 四格；复制一族进「更多」面板。', '选中行整块泛主色容器底色，行首是勾选框；输入区隐藏。']
+    ul: ['顶栏收成 取消 / 已选 N 条 / 更多 / 删除 四格；复制一族进「更多」面板。', '选中高亮盖住<strong>整块</strong>（含左侧节点圆点列），行首是勾选框；输入区隐藏。']
   },
   unique: {
     h: '独特功能（底部面板）',
@@ -989,6 +1068,7 @@ function renderCaption(id){
 function show(id){
   document.querySelectorAll('.navbtn').forEach(b=>b.classList.toggle('on', b.dataset.screen===id));
   document.querySelectorAll('.screen').forEach(s=>{ s.hidden = s.dataset.view!==id; });
+  document.querySelectorAll('.think .live').forEach(el=>{ el.scrollTop = el.scrollHeight; });
   renderCaption(id);
 }
 document.querySelectorAll('.navbtn').forEach(b=>b.addEventListener('click',()=>show(b.dataset.screen)));

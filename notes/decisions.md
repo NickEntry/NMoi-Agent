@@ -12690,3 +12690,25 @@ core 新增 9 条 note 单测
 - 其余屏按现状画：思考卡折叠三行预览、表格三图标在右上、代码块两图标、
   输入岛 24dp 圆角、设置根页 52dp 行高、面板 20dp 顶圆角。
 - 记录进 `NMoi-Notes/ui-taste.md`（2026-12-17 一节）。
+
+## D590 预览按 2026-12-18 反馈改（2026-12-18）
+
+只改 `docs/ui/preview/nmoi-ui-preview.html`，六条逐条落：
+
+1. **历史思考块完全折叠**：对话页那张 `.think` 去掉 `.preview` 三行预览；
+   只有「生成中 / 停止」两块（`.live`）显示最新三行。CSS 删掉 `.think .preview` 与底部渐变。
+2. **生成中的思考块内部可滚**：`.live` 定高 `max-height:54px`（3 行 × 18px 行高）、
+   `overflow-y:auto`；不加 `overscroll-behavior:contain`——滑到最底由浏览器自然把外层带走。
+   `show()` 时每块 `.live` 的 `scrollTop` 设到 `scrollHeight`（默认看最新）。
+3. **无滚动条**：`scrollbar-width:none` + `.live::-webkit-scrollbar{display:none}`。
+4. **按住 / 选中高亮盖整块**：`.sel::after`、`.pgroup:active::after`、`.tool:active::after`、
+   `.think:active::after` 都是 `inset:0` 的 `primaryContainer @ 0.22` 覆盖层（盖住左侧节点列）；
+   多选屏补了一个**被选中的合并块**（勾选框 + `.pgroup`），原来只有两条消息。
+5. **补 `ProcessGroupRow` 合并块**（`.pgroup`）：≥3 项才折、折起来保留最新两项、
+   头部「展开更多 N 步」、左侧 18dp 圆点节点串（首项线从 14px 起、末项止于 14px）。
+   对话页与多选屏各摆一块。
+6. **页底留白**：`.stage` 的 `padding-bottom` 60 → 240px。
+
+验证：结构校验过（CSS 括号 214/214、div/span/button/svg/table/pre 配平、
+13 屏 × nav × notes 一一对应、`.preview` 无残留）；**没截到图**（Chromium GPU 进程崩，
+headless shell 也出不了图）。
