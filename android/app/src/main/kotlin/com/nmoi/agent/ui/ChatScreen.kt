@@ -468,8 +468,13 @@ internal fun ChatScreen(
         val sid = sessionId ?: return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
             // 启动时先对账（D542）：盘上留着 `in_flight` 就是"上一轮没走完"。
-            // 这一步每次进会话都跑，因为"上一次是不是崩溃退出"只有盘上那个标记说得清。
-            WatchRepo.reconcileInFlight(databasePath, sid)
+            // 但**正在跑**的那一轮本来就有这个标记（D624）：刷新 / 切回来时不能把它
+            // 当成"上一轮崩了"清掉，只读状态、不动它。
+            if (GeneratingTracker.isRunning(sid)) {
+                WatchRepo.load(databasePath, sid)
+            } else {
+                WatchRepo.reconcileInFlight(databasePath, sid)
+            }
         }
         watch = loaded
         watchPending = withContext(Dispatchers.IO) { TodoRepo.pending(databasePath, sid) }
@@ -1789,7 +1794,10 @@ internal fun ChatScreen(
     val retryTurn: (ChatMessage) -> Unit = { message ->
         val sid = sessionId
         val index = allMessages.indexOfFirst { it.id == message.id }
-        val hasLaterTurn = allMessages.drop(index + 1).any { it.isUser }
+        // 分页只读了一部分时，`allMessages` 只是**这一页**（D624）：下面还有更新的
+        // （`hasNewer`）就不能当成"后面没有轮次"，否则整轮替换会把没读进来的话删掉。
+        val hasLaterTurn = snapshot?.page?.hasNewer == true ||
+            allMessages.drop(index + 1).any { it.isUser }
         val truncate = AppSettings.regenOldMessage(context) == AppSettings.REGEN_OLD_TRUNCATE
         when {
             busy -> notice = "上一轮还没结束（要打断就先点停止）"
@@ -2188,6 +2196,12 @@ internal fun ChatScreen(
             notice = next.notice
             if (next.reload) reloadKey += 1
             next.restoreDraft?.let { draft = it }
+            if (next.restoreImages.isNotEmpty() && pendingImages.isEmpty()) {
+                pendingImages = next.restoreImages
+            }
+            if (next.restoreFiles.isNotEmpty() && pendingFiles.isEmpty()) {
+                pendingFiles = next.restoreFiles
+            }
         }
     }
 

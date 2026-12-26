@@ -47,8 +47,11 @@ use crate::validate::SemanticReport;
 /// 同步配置按**库路径**记（D624）：设置页拿一个句柄调 `set_sync_dir` / `set_sync_on`，
 /// 而真正写消息的是 `Storage::attach` 开出来的另一条连接——不共享的话，
 /// 同步页显示"开着"，实际写进去的 op 一条都没有。
-fn sync_registry() -> &'static Mutex<HashMap<PathBuf, (bool, Option<PathBuf>)>> {
-    static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, (bool, Option<PathBuf>)>>> = OnceLock::new();
+type SyncEntry = (bool, Option<PathBuf>);
+type SyncRegistry = Mutex<HashMap<PathBuf, SyncEntry>>;
+
+fn sync_registry() -> &'static SyncRegistry {
+    static REGISTRY: OnceLock<SyncRegistry> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 

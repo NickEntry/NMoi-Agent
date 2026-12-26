@@ -34,6 +34,9 @@ internal sealed interface TurnEvent {
         /** 用户那句话有没有进库（进了就别把草稿还回去了）。 */
         val textSaved: Boolean,
         val message: String,
+        /** 随这一条发的图（D624）：没存进去就跟正文一起还回输入框，别吞掉。 */
+        val images: List<PendingImage> = emptyList(),
+        val files: List<PendingFile> = emptyList(),
     ) : TurnEvent
 }
 
@@ -57,7 +60,11 @@ internal sealed interface TurnEvent {
  */
 internal object TurnRunner {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val jobs = mutableMapOf<String, Job>()
+
+    /** 一次运行的身份（D624）：接力时 `release` 摘掉旧的、`start` 挂上新的，旧的收尾不许删新的。 */
+    private class Running(val job: Job, val token: Any)
+
+    private val jobs = mutableMapOf<String, Running>()
 
     private val _events = MutableSharedFlow<TurnEvent>(extraBufferCapacity = 32)
     val events: SharedFlow<TurnEvent> = _events
@@ -109,13 +116,14 @@ internal object TurnRunner {
     ): Boolean {
         synchronized(jobs) {
             if (jobs.containsKey(sessionId)) return false
+            val token = Any()
             val job = scope.launch {
                 run(
                     context, databasePath, sessionId, text, images, files, meterKey, watchToken,
-                    programmatic,
+                    programmatic, token,
                 )
             }
-            jobs[sessionId] = job
+            jobs[sessionId] = Running(job, token)
             mark(sessionId, true)
         }
         return true
@@ -158,6 +166,7 @@ internal object TurnRunner {
         meterKey: String = "",
         watchToken: String = "",
         programmatic: Boolean = false,
+        owner: Any = Any(),
     ) {
         _events.emit(TurnEvent.Started(sessionId, text, images.size))
         val result = runCatching {
@@ -182,7 +191,7 @@ internal object TurnRunner {
             try {
                 AfterTurn.after(context, databasePath, sessionId, outcome, meterKey)
             } finally {
-                finish(sessionId)
+                finish(sessionId, owner)
             }
             return
         }
@@ -208,14 +217,15 @@ internal object TurnRunner {
                 append("。队列已暂停")
             }
         }
-        remember(TurnEvent.Failed(sessionId, text, saved, message))
-        _events.emit(TurnEvent.Failed(sessionId, text, saved, message))
+        val failed = TurnEvent.Failed(sessionId, text, saved, message, images, files)
+        remember(failed)
+        _events.emit(failed)
         // 失败那条也要先让 `AfterTurn` 判一次托管（它会把意外中断标成暂停，D542），
         // 判完再摘在跑标记——理由同上。
         try {
             AfterTurn.after(context, databasePath, sessionId, null, meterKey)
         } finally {
-            finish(sessionId)
+            finish(sessionId, owner)
         }
     }
 
@@ -268,8 +278,11 @@ internal object TurnRunner {
         synchronized(recent) { recent[event.sessionId] = event }
     }
 
-    private fun finish(sessionId: String) {
+    private fun finish(sessionId: String, owner: Any) {
         synchronized(jobs) {
+            // 只摘**自己**那一项（D624）：接力时 `AfterTurn` 已经挂上了新的一轮，
+            // 旧的那一轮收尾不能把新的那个从在跑集合里删掉。
+            if (jobs[sessionId]?.token !== owner) return
             jobs.remove(sessionId)
             mark(sessionId, false)
         }

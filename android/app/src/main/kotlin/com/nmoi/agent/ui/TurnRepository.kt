@@ -179,7 +179,7 @@ private suspend fun skillsBlock(context: android.content.Context): String? {
     )
         .onFailure { NLog.w("Skills", "技能块拼不出来：${it.message}") }
         .getOrNull()
-        ?.optString("text")
+        ?.text("text")
         ?.takeIf { it.isNotBlank() }
 }
 
@@ -834,15 +834,15 @@ internal object TurnRepository {
      * 所以不能共用 [parse]——硬套会得到"回了 0 字、0 轮"这种一声不响的错。
      */
     private fun parseRegen(envelope: JSONObject): TurnOutcome {
-        val landed = envelope.optString("target", "")
-        val appended = envelope.optString("appended", "")
+        val landed = envelope.text("target")
+        val appended = envelope.text("appended")
         NLog.i(
             "Turn",
             "前缀重发完成：rounds=${envelope.optInt("rounds", 0)} " +
                 "落版本=${landed.ifEmpty { "没给 target" }} 新增=${appended.ifEmpty { "无" }}",
         )
         return TurnOutcome(
-            assistant = envelope.optString("text", "").takeIf { it.isNotEmpty() },
+            assistant = envelope.text("text").takeIf { it.isNotEmpty() },
             rounds = envelope.optInt("rounds", 0),
             toolCalls = envelope.optInt("tool_calls", 0),
             anchor = landed.ifEmpty { null },
@@ -855,16 +855,16 @@ internal object TurnRepository {
             exhausted = envelope.optBoolean("exhausted", false),
             todoTouched = envelope.optBoolean("todo_touched", false),
             watchStop = envelope.optBoolean("watch_stop", false),
-            watchToken = envelope.optString("watch_token", ""),
+            watchToken = envelope.text("watch_token"),
             tokens = envelope.optJSONObject("usage")?.optLong("total", 0) ?: 0,
             // 断流那一版（D327）：`cut` 只在断流时非空，别的收尾原因不借这个字段。
-            cut = envelope.optString("cut", "").takeIf { it.isNotEmpty() },
+            cut = envelope.text("cut").takeIf { it.isNotEmpty() },
             shrunk = envelope.optJSONObject("shrunk")?.let { row ->
                 ShrunkRow(
                     kind = row.optString("kind", "tool_output"),
                     bytes = row.optLong("bytes", 0),
                     tokens = row.optInt("tokens", 0),
-                    path = row.optString("path", "").takeIf { it.isNotEmpty() },
+                    path = row.text("path").takeIf { it.isNotEmpty() },
                     name = row.optString("name", ""),
                 )
             },
@@ -877,7 +877,7 @@ internal object TurnRepository {
 
     private fun parse(envelope: JSONObject): TurnOutcome {
         val report = envelope.optJSONObject("report")
-        val assistant = envelope.optJSONObject("assistant")?.optString("content", "")
+        val assistant = envelope.optJSONObject("assistant")?.text("content")
         // 模型改消息（D177 / 0.14y）：`edits` 是这一轮收尾时真落库的那几块。
         // 成功与失败分开数——"模型说改好了"和"库里真的变了"是两件事。
         val edits = envelope.optJSONArray("edits")
@@ -925,9 +925,9 @@ internal object TurnRepository {
             exhausted = report?.optBoolean("exhausted", false) ?: false,
             todoTouched = envelope.optBoolean("todo_touched", false),
             watchStop = envelope.optBoolean("watch_stop", false),
-            watchToken = envelope.optString("watch_token", ""),
+            watchToken = envelope.text("watch_token"),
             tokens = envelope.optJSONObject("usage")?.optLong("total", 0) ?: 0,
-            cut = report?.optString("cut", "")?.takeIf { it.isNotEmpty() },
+            cut = report?.text("cut")?.takeIf { it.isNotEmpty() },
             compression = envelope.optJSONObject("compression")?.let { signal ->
                 val trigger = signal.optJSONObject("trigger")?.optString("kind", "") ?: ""
                 val action = signal.optString("action", "")
@@ -955,14 +955,14 @@ internal object TurnRepository {
         val rows = ArrayList<ChangeRow>(array.length())
         for (index in 0 until array.length()) {
             val row = array.optJSONObject(index) ?: continue
-            val path = row.optString("path", "")
+            val path = row.text("path")
             if (path.isEmpty()) continue
             rows += ChangeRow(
                 path = path,
                 created = row.optString("kind", "") == "created",
                 added = row.optInt("added", 0),
                 removed = row.optInt("removed", 0),
-                diff = row.optString("diff", "").takeIf { it.isNotEmpty() },
+                diff = row.text("diff").takeIf { it.isNotEmpty() },
             )
         }
         return rows

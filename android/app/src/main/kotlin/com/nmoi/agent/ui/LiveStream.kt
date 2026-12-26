@@ -185,7 +185,9 @@ internal fun advanceLive(reply: LiveReply, poll: LivePoll, snapshot: BusySnapsho
             finished = reply.finished + FinishedRound(
                 reply.text,
                 reply.reasoning,
-                snapshot.done,
+                // `done` 是整次生成累计的（D624）：只收**这一轮**新跑完的那几条，
+                // 否则第二轮会把第一轮的工具再收一遍，屏幕上重复两行。
+                snapshot.done.drop(reply.doneCount),
             ),
             text = reply.prefix,
             reasoning = "",

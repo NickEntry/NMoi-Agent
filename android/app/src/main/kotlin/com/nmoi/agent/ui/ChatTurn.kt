@@ -20,6 +20,9 @@ internal data class ChatTurnState(
     val reload: Boolean = false,
     /** 非 null = 把这句话还回输入框（失败且没存进库）。 */
     val restoreDraft: String? = null,
+    /** 失败且没存进库时，随这一条发的图 / 文件也还回去（D624）。 */
+    val restoreImages: List<PendingImage> = emptyList(),
+    val restoreFiles: List<PendingFile> = emptyList(),
 )
 
 /**
@@ -103,6 +106,8 @@ internal object ChatTurn {
                     reload = true,
                     // 没存进去就把字还回输入框：宁可让他看到重复的一句，也不要静默丢字。
                     restoreDraft = if (event.textSaved) null else event.text,
+                    restoreImages = if (event.textSaved) emptyList() else event.images,
+                    restoreFiles = if (event.textSaved) emptyList() else event.files,
                     notice = event.message,
                 )
             }

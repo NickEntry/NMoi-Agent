@@ -88,6 +88,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.rotate
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
@@ -368,7 +369,8 @@ internal fun MessageArea(
     val liveState = remember { mutableStateOf<LiveReply?>(null) }
     SideEffect { liveState.value = live }
     val hasLive = live != null
-    val liveItem = if (hasLive) 1 else 0
+    // 原地重试时 live 画在目标那一行上，底部不再多一项（D624）。
+    val liveItem = if (hasLive && !inPlaceRegen) 1 else 0
     // 末尾那几条分界线也是列表项：不算进去的话滚到底会停在最后一个气泡上，
     // 而线正好在它下面一格——用户看不见"已经清了"。
     val trailItem = dividerPlan.trailing.size
@@ -380,7 +382,8 @@ internal fun MessageArea(
             onScrollToTop()
             return@LaunchedEffect
         }
-        val target = headerCount + rows.size + trailItem + if (pending != null) 1 else 0 + liveItem
+        val target = headerCount + rows.size + trailItem +
+            (if (pending != null) 1 else 0) + liveItem
         // 到底用大偏移：`scrollToItem(last, 0)` 是**这一条的开头**，长消息（比一屏高）会被拉回顶部。
         if (target - 1 >= 0) listState.scrollToItem(target - 1, RAIL_BOTTOM_OFFSET_PX)
     }
@@ -390,7 +393,8 @@ internal fun MessageArea(
     LaunchedEffect(live?.text?.length ?: 0, live?.reasoning?.length ?: 0) {
         if (live == null) return@LaunchedEffect
         if (listState.canScrollForward) return@LaunchedEffect
-        val target = headerCount + rows.size + trailItem + if (pending != null) 1 else 0 + liveItem
+        val target = headerCount + rows.size + trailItem +
+            (if (pending != null) 1 else 0) + liveItem
         if (target - 1 >= 0) listState.scrollToItem(target - 1, RAIL_BOTTOM_OFFSET_PX)
     }
 
@@ -645,6 +649,36 @@ internal class CappedFlingBehavior(
 
 
 /**
+ * 一行会呼吸的字（D624）。
+ *
+ * 动画的读取放在 `graphicsLayer` 的 lambda 里（绘制阶段读），**不进组合**——
+ * 以前 `val alpha by transition.animateFloat(...)` 写在入口，生成期间每帧把整块
+ * 正文（含 Markdown）重组一遍。
+ */
+@Composable
+private fun PulsingText(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+    textAlign: TextAlign? = null,
+) {
+    val transition = rememberInfiniteTransition(label = "pulse")
+    val alpha = transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.9f,
+        animationSpec = infiniteRepeatable(tween(durationMillis = 900), RepeatMode.Reverse),
+        label = "pulse-alpha",
+    )
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = color,
+        textAlign = textAlign,
+        modifier = modifier.graphicsLayer { this.alpha = alpha.value },
+    )
+}
+
+/**
  * 这一轮正在长出来的回复（0.15ah）。
  *
  * 三件事必须**同时**成立，否则真机上看着就像坏了：
@@ -666,13 +700,6 @@ internal fun LiveReplyRow(
     finishedThinkingOpen: (Int) -> Boolean = { false },
     onToggleFinishedThinking: (Int) -> Unit = {},
 ) {
-    val transition = rememberInfiniteTransition(label = "live")
-    val alpha by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(durationMillis = 900), RepeatMode.Reverse),
-        label = "live-alpha",
-    )
     Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
         // 抬头没有时间：这一条还没落库，写一个假时间比空着更糟。
         AssistantHeader(createdAt = 0L)
@@ -729,18 +756,19 @@ internal fun LiveReplyRow(
             reply.text.isBlank() && reply.reasoning.isBlank() -> "正在生成…"
             else -> "正在生成…（停止键随时可用）"
         }
-        Text(
-            text = note,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (reply.cut) {
-                MaterialTheme.colorScheme.error
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha)
-            },
-            modifier = Modifier
-                .padding(top = 6.dp)
-                .then(if (reply.cut) Modifier.clickable(onClick = onDismissCut) else Modifier),
-        )
+        if (reply.cut) {
+            Text(
+                text = note,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier
+                    .padding(top = 6.dp)
+                    .clickable(onClick = onDismissCut),
+            )
+        } else {
+            // 呼吸只影响这一个字（D624）：以前在入口处读 alpha，整块正文每帧重组。
+            PulsingText(note, MaterialTheme.colorScheme.onSurfaceVariant, Modifier.padding(top = 6.dp))
+        }
     }
 }
 
@@ -881,11 +909,12 @@ internal fun ToolCard(unit: ChatUnit, onOpen: (ToolCallArg) -> Unit) {
                             modifier = Modifier.padding(start = 50.dp),
                         )
                     }
-                    val summary = toolSummaryOf(call)
+                    val summary = remember(call.status, call.output) { toolSummaryOf(call) }
+                    val preview = remember(call.arguments) { toolArgumentPreview(call.arguments) }
                     ToolPlateRow(
                         name = call.name.takeIf { it.isNotBlank() }?.let { toolDisplayName(it) } ?: "工具调用",
                         summary = summary,
-                        preview = toolArgumentPreview(call.arguments),
+                        preview = preview,
                         icon = toolIcon(call.name),
                         note = call.note,
                         onClick = { onOpen(call) },
@@ -1212,14 +1241,6 @@ internal fun UserMessage(
 ) {
     val context = LocalContext.current
     val stamp = stampOf(context, message.createdAt)
-    // 「发送中」的呼吸：它是"还在路上"的唯一信号，静态一行字看着像已经存好了。
-    val pulse = rememberInfiniteTransition(label = "sending")
-    val sendingAlpha by pulse.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.9f,
-        animationSpec = infiniteRepeatable(tween(durationMillis = 900), RepeatMode.Reverse),
-        label = "sending-alpha",
-    )
     val tint = if (selecting && isSelected) {
         Modifier
             .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
@@ -1327,10 +1348,9 @@ internal fun UserMessage(
                     if (sending) {
                         // 「发送中」属于**这条消息**，所以画在气泡里、跟着气泡右对齐，
                         // 不是气泡外面飘一行灰字（用户 2026-11-04：「这个"发送中"谁教你的，渲染出来啊」）。
-                        Text(
+                        PulsingText(
                             text = "发送中…",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = sendingAlpha),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 4.dp),
@@ -1892,11 +1912,12 @@ internal fun ToolProcessRow(
                         modifier = Modifier.padding(start = 24.dp, top = 2.dp, bottom = 2.dp),
                     )
                 }
-                val summary = toolSummaryOf(call)
+                val summary = remember(call.status, call.output) { toolSummaryOf(call) }
+                val preview = remember(call.arguments) { toolArgumentPreview(call.arguments) }
                 ToolCallLine(
                     name = call.name.takeIf { it.isNotBlank() }?.let { toolDisplayName(it) } ?: "工具调用",
                     summary = summary.text,
-                    preview = toolArgumentPreview(call.arguments),
+                    preview = preview,
                     icon = toolIcon(call.name),
                     failed = summary.failed,
                     note = call.note,
@@ -1918,19 +1939,26 @@ internal data class ToolSummary(val text: String, val failed: Boolean)
  * 这样比较直观能看出来哪个是正常退出"）。注意它跟 `status` 不是一回事——shell 跑完就是 `ok`，
  * 退出码 1 只是命令自己这么退的；那一行照样该红，因为用户要一眼分出正常/不正常。
  */
+// 正则提到文件级（D624）：以前每次摘要都新建四条，滚动时一行工具卡就要重来一遍。
+private val RE_EXIT_CODE = Regex("\"exit_code\"\\s*:\\s*(-?\\d+)")
+private val RE_DURATION_MS = Regex("\"duration_ms\"\\s*:\\s*(\\d+)")
+private val RE_IN_CONTEXT = Regex("\"in_context\"\\s*:\\s*(\\d+)")
+private val RE_LIMIT = Regex("\"limit\"\\s*:\\s*(\\d+)")
+private val RE_EXIT_SUMMARY = Regex("exit (-?\\d+)")
+
 internal fun toolSummaryOf(call: ToolCallArg): ToolSummary {
     if (call.status == "pending") return ToolSummary("还没结果", false)
     if (call.status == "killed") return ToolSummary("没跑", true)
     val text = call.output.trim()
     if (text.isEmpty()) return ToolSummary("（空）", false)
-    val exit = Regex("\"exit_code\"\\s*:\\s*(-?\\d+)").find(text)?.groupValues?.get(1)
-    val millis = Regex("\"duration_ms\"\\s*:\\s*(\\d+)").find(text)?.groupValues?.get(1)
+    val exit = RE_EXIT_CODE.find(text)?.groupValues?.get(1)
+    val millis = RE_DURATION_MS.find(text)?.groupValues?.get(1)
     val failed = call.status == "error" || (exit != null && exit != "0")
     if (exit != null && millis != null) return ToolSummary("exit $exit · ${millis}ms", failed)
     if (exit != null) return ToolSummary("exit $exit", failed)
     // 查看媒体：它没有退出码，写"N 字"等于什么都没说（2026-11-06 用户提的）。
-    val at = Regex("\"in_context\"\\s*:\\s*(\\d+)").find(text)?.groupValues?.get(1)
-    val limit = Regex("\"limit\"\\s*:\\s*(\\d+)").find(text)?.groupValues?.get(1)
+    val at = RE_IN_CONTEXT.find(text)?.groupValues?.get(1)
+    val limit = RE_LIMIT.find(text)?.groupValues?.get(1)
     if (at != null && limit != null) return ToolSummary("第 $at/$limit 张", false)
     return ToolSummary("${text.length} 字", failed)
 }
@@ -2425,7 +2453,7 @@ internal fun DoneCallRow(
         )
         if (call.summary.isNotEmpty()) {
             // 跑完还没落库的这一行：摘要里的退出码非 0 也标红（与库里那份同一套判据）。
-            val exit = Regex("exit (-?\\d+)").find(call.summary)?.groupValues?.get(1)
+            val exit = RE_EXIT_SUMMARY.find(call.summary)?.groupValues?.get(1)
             val failed = !call.ok || (exit != null && exit != "0")
             Text(
                 text = call.summary,

@@ -1,6 +1,8 @@
 package com.nmoi.agent.ui
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -37,37 +39,51 @@ private object PageCache {
     private const val MAX = 5
     private data class Entry(val generation: Int, val snapshot: ChatSnapshot)
 
+    // D624：读页、预载、清缓存分属不同协程，访问顺序的 LinkedHashMap 连 get 都会改内部链表。
+    private val lock = Any()
     private var generation = 0
     private val entries = object : LinkedHashMap<String, Entry>(8, 0.75f, true) {}
 
-    fun get(key: String): ChatSnapshot? =
-        entries[key]?.takeIf { it.generation == generation }?.snapshot
+    fun generation(): Int = synchronized(lock) { generation }
 
-    fun put(key: String, snapshot: ChatSnapshot) {
-        entries[key] = Entry(generation, snapshot)
-        while (entries.size > MAX) {
-            val oldest = entries.keys.firstOrNull() ?: break
-            entries.remove(oldest)
+    fun get(key: String): ChatSnapshot? = synchronized(lock) {
+        entries[key]?.takeIf { it.generation == generation }?.snapshot
+    }
+
+    /** 只有这一份结果是在**这个代数**里查出来的才收（清过缓存的旧结果不许写回去）。 */
+    fun put(key: String, snapshot: ChatSnapshot, generation: Int) {
+        synchronized(lock) {
+            if (generation != this.generation) return
+            entries[key] = Entry(generation, snapshot)
+            while (entries.size > MAX) {
+                val oldest = entries.keys.firstOrNull() ?: break
+                entries.remove(oldest)
+            }
         }
     }
 
     /** 库动过：换代 + 清空。旧的那几页即使晚一步被写进来，也读不到了。 */
     fun forget() {
-        generation += 1
-        entries.clear()
+        synchronized(lock) {
+            generation += 1
+            entries.clear()
+        }
     }
 
-    fun size(): Int = entries.size
+    fun size(): Int = synchronized(lock) { entries.size }
 
     fun key(session: String, what: String): String = "$session|$what"
 }
 
 internal object ChatRepository {
-    suspend fun load(databasePath: String, sessionId: String, limit: Long = 80L): ChatSnapshot = try {
-        loadInner(databasePath, sessionId, limit)
-    } catch (failure: Throwable) {
-        empty("读会话时出错：${failure.javaClass.simpleName}: ${failure.message}")
-    }
+    suspend fun load(databasePath: String, sessionId: String, limit: Long = 80L): ChatSnapshot =
+        withContext(Dispatchers.IO) {
+            try {
+                loadInner(databasePath, sessionId, limit)
+            } catch (failure: Throwable) {
+                empty("读会话时出错：${failure.javaClass.simpleName}: ${failure.message}")
+            }
+        }
 
     /**
      * 一页多少单元（D355 → D366 放大到 200）。
@@ -92,10 +108,12 @@ internal object ChatRepository {
         sessionId: String,
         before: Long? = null,
         limit: Long = PAGE_SIZE,
-    ): ChatSnapshot = try {
-        loadPageInner(databasePath, sessionId, before, limit)
-    } catch (failure: Throwable) {
-        empty("读会话时出错：${failure.javaClass.simpleName}: ${failure.message}")
+    ): ChatSnapshot = withContext(Dispatchers.IO) {
+        try {
+            loadPageInner(databasePath, sessionId, before, limit)
+        } catch (failure: Throwable) {
+            empty("读会话时出错：${failure.javaClass.simpleName}: ${failure.message}")
+        }
     }
 
     /**
@@ -109,39 +127,43 @@ internal object ChatRepository {
         sessionId: String,
         after: Long? = null,
         limit: Long = PAGE_SIZE,
-    ): ChatSnapshot {
-        return try {
-        if (!NativeBridge.loaded) return empty("原生层没加载（${NativeBridge.failureMessage ?: "未知原因"}）")
-        val handle = openOrExplain(databasePath) ?: return empty(lastOpenIssue)
-        val cacheKey = PageCache.key(sessionId, after?.let { "after:$it" } ?: "head")
-        PageCache.get(cacheKey)?.let { return it }
+    ): ChatSnapshot = withContext(Dispatchers.IO) {
         try {
-            val envelope = JSONObject(
-                NativeBridge.loadUnitsAfterJson(handle, sessionId, after ?: 0L, limit),
-            )
-            if (!envelope.ok()) {
-                empty("读消息失败：${envelope.errorText()}")
-            } else {
-                val page = parseUnits(envelope)
-                NLog.i(
-                    "Chat",
-                    "会话 $sessionId 读到 ${page.units.size}/${page.total} 个单元" +
-                        (if (after == null) "（从头一页）" else "（往下翻，游标 $after）"),
-                )
-                val snapshot = ChatSnapshot(
-                    page = page,
-                    source = RowSource.Native,
-                    note = if (page.isEmpty) "这个会话还一条消息都没有" else null,
-                )
-                if (!page.isEmpty) PageCache.put(cacheKey, snapshot)
-                snapshot
+            // 先查缓存再开库（D624）：以前是先开句柄、命中缓存直接 return，句柄就漏了。
+            val cacheKey = PageCache.key(sessionId, after?.let { "after:$it" } ?: "head")
+            PageCache.get(cacheKey)?.let { return@withContext it }
+            if (!NativeBridge.loaded) {
+                return@withContext empty("原生层没加载（${NativeBridge.failureMessage ?: "未知原因"}）")
             }
-        } finally {
-            runCatching { NativeBridge.closeStorageJson(handle) }
+            val generation = PageCache.generation()
+            val handle = openOrExplain(databasePath) ?: return@withContext empty(lastOpenIssue)
+            try {
+                val envelope = JSONObject(
+                    NativeBridge.loadUnitsAfterJson(handle, sessionId, after ?: 0L, limit),
+                )
+                if (!envelope.ok()) {
+                    empty("读消息失败：${envelope.errorText()}")
+                } else {
+                    val page = parseUnits(envelope)
+                    NLog.i(
+                        "Chat",
+                        "会话 $sessionId 读到 ${page.units.size}/${page.total} 个单元" +
+                            (if (after == null) "（从头一页）" else "（往下翻，游标 $after）"),
+                    )
+                    val snapshot = ChatSnapshot(
+                        page = page,
+                        source = RowSource.Native,
+                        note = if (page.isEmpty) "这个会话还一条消息都没有" else null,
+                    )
+                    if (!page.isEmpty) PageCache.put(cacheKey, snapshot, generation)
+                    snapshot
+                }
+            } finally {
+                runCatching { NativeBridge.closeStorageJson(handle) }
+            }
+        } catch (failure: Throwable) {
+            empty("读会话时出错：${failure.javaClass.simpleName}: ${failure.message}")
         }
-    } catch (failure: Throwable) {
-        empty("读会话时出错：${failure.javaClass.simpleName}: ${failure.message}")
-    }
     }
 
     /**
@@ -262,6 +284,7 @@ internal object ChatRepository {
         val cacheKey = PageCache.key(sessionId, before?.let { "before:$it" } ?: "tail")
         PageCache.get(cacheKey)?.let { return it }
         if (!NativeBridge.loaded) return empty("原生层没加载（${NativeBridge.failureMessage ?: "未知原因"}）")
+        val generation = PageCache.generation()
         val handle = openOrExplain(databasePath) ?: return empty(lastOpenIssue)
         return try {
             val envelope = JSONObject(
@@ -279,7 +302,7 @@ internal object ChatRepository {
                 source = RowSource.Native,
                 note = if (page.isEmpty) "这个会话还一条消息都没有" else null,
             )
-            if (!page.isEmpty) PageCache.put(cacheKey, snapshot)
+            if (!page.isEmpty) PageCache.put(cacheKey, snapshot, generation)
             snapshot
         } catch (failure: UnsatisfiedLinkError) {
             empty("原生层已加载，但 JNI 符号对不上（logcat 搜 No implementation found）")
