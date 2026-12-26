@@ -13463,3 +13463,81 @@ GitHub issue #3 的第一步（补行为测试 + 收草稿组件）。生成任�
   `ci` 52002324832 绿。第一次 `verify` 红：两处 `fs::read_dir(&PathBuf)` 的 clippy `needless_borrows_for_generic_args`。
 - 历史合并：按用户要求，两边的提交历史压成**一个 commit**：`version 1.0`（`git push -f`）。
   压之前的最后一条是 `ae2b9a6`。
+
+## D624 外部审查（2026-12-27）的处置：数据丢失与掉帧（2026-12-27）
+
+> 来源：另一模型对 `a53697b`（version 1.0）的只读 review。逐条在代码里核过，
+> 以下都是**确认属实**的；没改完的大件列在最后。
+
+### 先修数据（P0/P1）
+
+- **历史版本切换会删掉后面的轮次**：`restore_turn_rows` 按"最后一条用户消息之后"删（`seq > start`），
+  切一条**历史**消息的版本时 `start` 是它前面那条用户消息——后面所有轮次一起没。
+  两刀：① `restore_turn_rows` 加守卫——后面还有用户轮次就报「属于历史轮次」拒绝（止损）；
+  ② `replace_message` 的版本快照改成**单条**（`version_of_message`，`parts_json` 存普通块清单，
+  走 `parts::restore` 那条路只换这一条），切版本不再进整轮删除。
+  测试：`switching_a_version_of_an_older_message_keeps_the_later_turns`、
+  `a_whole_turn_retry_refuses_when_later_turns_exist`、
+  `switching_an_older_turn_version_is_refused_instead_of_deleting_later_turns`（`tests/turn_replace.rs`）。
+- **分页下重试/续话会误删没加载的历史**：`hasLaterTurn` 只看当前页。
+  Kotlin 改成 `snapshot?.page?.hasNewer == true || …`；Rust `replace_turn` 加守卫——
+  `after` 之后还有 `role='user'` 就拒绝。
+- **发送队列接力把新任务从在跑集合里删掉**：`AfterTurn` 里 `release`+`start` 之后，
+  旧那一轮的 `finally { finish(sessionId) }` 把新任务删了。`jobs` 改成 `Running(job, token)`，
+  `finish(sessionId, owner)` 只摘自己那一项。
+- **发送失败附件丢失**：`TurnEvent.Failed` 带上 `images/files`；`ChatTurnState` 加
+  `restoreImages/restoreFiles`；`textSaved == false` 时连图带文件还回输入框。
+- **缓存命中泄漏数据库句柄**：`loadAfter` 以前先 `openOrExplain` 再查 `PageCache`，
+  命中直接 return 不关。改成先查缓存再开库。
+- **JSON null 被当成字符串 `"null"`**：`cut` / `target` / `appended` / `watch_token` / `path` /
+  `diff` / 技能块 `text` 改用 `ChatUnits.kt` 的 `JSONObject.text()`（它认 `isNull`）。
+- **PageCache**：`get/put/forget` 全加锁；`put` 带**代次**（清过缓存的旧结果不许写回）；
+  `loadPage/loadAfter/load` 与预载统一 `withContext(Dispatchers.IO)`。
+- **托管 reconcile**：进会话/刷新时如果 `GeneratingTracker.isRunning(sid)` 只读 `WatchRepo.load`，
+  不再把正在跑的那一轮当成"上一轮崩了"清掉 `in_flight`。
+- **同步配置没传到独立连接**：`sync_on/sync_dir` 以前只挂在设置页那个句柄上，`Storage::attach`
+  开的连接（真正写消息的那条）是 `false/None`。改成按**库路径**记一张表
+  （`lib.rs` 的 `remember_sync` / `sync_for`），`attach` / `open` / `accept` 都从表里取；
+  `set_sync_dir` / `set_sync_on` 写表。
+- **流式正文 50 KB 后卡住**：`partial_append` 按**字节**砍头，`text_len` 却是缓冲区的字符数——
+  ASCII 到 50 000 字、中文到约 16 700 字就不再涨。`PartialText` 加 `text_total/reasoning_total`
+  按字符累计，砍头不动总量；测试 `the_total_keeps_counting_after_the_buffer_is_trimmed`。
+- **忙的时候被 reset 清掉缓冲**：`Registration::new` 的 `partial_reset` 挪到忙判断之后。
+- **多轮工具调用重复显示历史工具**：`LiveStream` 换轮时 `snapshot.done` 是累计的，
+  改成 `snapshot.done.drop(reply.doneCount)`。
+
+### 掉帧（先做便宜的）
+
+- **每次开库都跑 quick_check**：`nmoi_storage_open_json` 以前先 `Storage::open`（完整校验）
+  再 `insert_storage_counted` 查复用——复用发生在最贵的那一步之后。新增
+  `handles::reuse_storage_by_path`，**先查已有句柄**，命中直接 +1 返回。
+- **分页后又全量读会话**：`dividers_of` 先 `load_units(session)` 整条读一遍（哪怕没有分界线）。
+  改成先 `load_dividers`，空就直接返回；非空用新 SQL `Storage::count_units_upto`（按 `unit_id`
+  分组取 `MAX(seq)`）数覆盖单元。
+- **主线程开库/解析**：`loadPage` / `loadAfter` / `load` 加 `withContext(Dispatchers.IO)`，
+  预载跟着走 IO。
+- **动画每帧重组整块正文**：`LiveReplyRow` / `UserMessage` 的无限动画以前在入口读 `alpha`
+  （组合里读 → 每帧重组整块 Markdown）。抽出 `PulsingText`，alpha 在
+  `Modifier.graphicsLayer { alpha = alpha.value }` 里读（绘制阶段）。
+- **自动滚动目标算错**：`if (pending != null) 1 else 0 + liveItem` 少了括号（`pending` 与 `live`
+  同时在时少算一项）；`liveItem` 改成 `if (hasLive && !inPlaceRegen) 1 else 0`。
+- **工具摘要每次重组新建四条正则**：提到文件级常量（`RE_EXIT_CODE` 等），
+  两处调用加 `remember(call.status, call.output)` / `remember(call.arguments)`。
+- **几处接线**：`UnitBlock` 补传 `onTranslateMessage`（翻译图标以前落空）；`SendQueueSheet`
+  一次 `takeNext` 不再 peek+take；手动发队首 `TurnRunner.start` 失败把消息放回队列；
+  删掉重复的 `regenInPlace = false`。
+
+### 没做（大件，按 review 的顺序）
+
+- 流式 Markdown 增量解析（现在每个 token 仍整篇 `parseMarkdown`）；
+- JNI 轮询改成增量（`turn_delta` + 工具输出按需取）；
+- 聊天页状态域拆分（`ChatScreen` 3808 行，`live`/`draft` 按值传导致上层重组）；
+- 长消息块级虚拟化（一条 2 万字回答内部不虚拟化）；
+- 日志异步落盘（`NLog` 现在同步写盘）；
+- 图片缓存按字节预算、待发图解码离开主线程；
+- Release / benchmark 构建（CI 出的还是 debug APK，R8 没开）；
+- 备份覆盖恢复的顺序（先清后写）、自动压缩读 UI 缓存、发送成功按内容判断等。
+
+CI：`verify` 52026379157 绿、`ci` 52026379178 绿、`android-check` 52025765814 绿（Kotlin 编译过）。
+APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949bc5**，
+七样在包里、`cmp` 一致、JNI 120 全在（`notes/build.md` §6 已更新）。
