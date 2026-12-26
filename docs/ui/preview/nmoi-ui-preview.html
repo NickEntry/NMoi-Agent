@@ -1,0 +1,1089 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NMoi Agent · 界面预览</title>
+<style>
+:root{
+  --bg:#101014; --surface:#14141A; --on-surface:#E6E6EA; --on-surface-variant:#9AA0A6;
+  --sc-low:#17171D; --sc:#1C1C23; --sc-high:#22222A; --sc-highest:#282831;
+  --outline:#33333D; --primary:#8AB4F8; --on-primary:#101014;
+  --primary-container:#2A3A55; --on-primary-container:#D7E3FF;
+  --error:#F2B8B5; --error-container:#5C1A20; --on-error-container:#FFD9D6;
+  --tertiary:#8AB4F8;
+}
+[data-theme="light"]{
+  --bg:#F7F7FA; --surface:#FFFFFF; --on-surface:#1A1A1F; --on-surface-variant:#5A5F66;
+  --sc-low:#F1F1F6; --sc:#EAEAF0; --sc-high:#E4E4EB; --sc-highest:#DDDDE5;
+  --outline:#DCDCE3; --primary:#2F5BD0; --on-primary:#FFFFFF;
+  --primary-container:#D8E2FF; --on-primary-container:#001945;
+  --error:#B3261E; --error-container:#FFDAD6; --on-error-container:#410002;
+  --tertiary:#2F5BD0;
+}
+[data-accent="teal"]{ --primary:#14B8A6; --on-primary:#101014; --primary-container:#1E3A38; --on-primary-container:#B8F0E8; --tertiary:#14B8A6; }
+[data-theme="light"][data-accent="teal"]{ --primary:#0E8A7D; --on-primary:#FFFFFF; --primary-container:#C9F2EC; --on-primary-container:#00201C; }
+[data-accent="violet"]{ --primary:#8B5CF6; --on-primary:#101014; --primary-container:#332A55; --on-primary-container:#E4DBFF; --tertiary:#8B5CF6; }
+[data-theme="light"][data-accent="violet"]{ --primary:#6D3FD1; --on-primary:#FFFFFF; --primary-container:#E7DEFF; --on-primary-container:#1A0B3D; }
+[data-accent="amber"]{ --primary:#F59E0B; --on-primary:#101014; --primary-container:#4A3A1A; --on-primary-container:#FFE7B8; --tertiary:#F59E0B; }
+[data-theme="light"][data-accent="amber"]{ --primary:#B26B00; --on-primary:#FFFFFF; --primary-container:#FFE9C2; --on-primary-container:#2B1A00; }
+[data-accent="rose"]{ --primary:#F43F5E; --on-primary:#101014; --primary-container:#4C2330; --on-primary-container:#FFD9DF; --tertiary:#F43F5E; }
+[data-theme="light"][data-accent="rose"]{ --primary:#C81E45; --on-primary:#FFFFFF; --primary-container:#FFDCE2; --on-primary-container:#3B0011; }
+[data-accent="forest"]{ --primary:#22C55E; --on-primary:#101014; --primary-container:#1E3B2A; --on-primary-container:#C8F5D8; --tertiary:#22C55E; }
+[data-theme="light"][data-accent="forest"]{ --primary:#15803D; --on-primary:#FFFFFF; --primary-container:#D2F5DF; --on-primary-container:#00210F; }
+
+*{box-sizing:border-box;}
+html,body{margin:0;height:100%;background:#0B0B0F;color:#E6E6EA;
+  font-family:system-ui,-apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;}
+body{display:flex;height:100vh;overflow:hidden;}
+
+/* 左侧导航 */
+aside{width:232px;flex:none;background:#121218;border-right:1px solid #23232C;
+  display:flex;flex-direction:column;padding:16px 12px;gap:2px;overflow:auto;}
+aside h1{font-size:14px;font-weight:600;margin:0 6px 2px;letter-spacing:.2px;}
+aside p{font-size:11px;color:#8A8F98;margin:0 6px 12px;line-height:1.5;}
+.navbtn{appearance:none;border:0;background:transparent;color:#B9BDC6;text-align:left;
+  font:inherit;font-size:13px;padding:8px 10px;border-radius:8px;cursor:pointer;display:flex;
+  align-items:center;gap:8px;}
+.navbtn:hover{background:#1B1B23;color:#E6E6EA;}
+.navbtn.on{background:#23232E;color:#fff;}
+.navbtn small{color:#6F747D;font-size:10px;margin-left:auto;}
+.navsec{font-size:10px;color:#5F646D;margin:14px 10px 4px;letter-spacing:.6px;}
+
+/* 右侧舞台 */
+main{flex:1;display:flex;flex-direction:column;min-width:0;}
+.toolbar{height:52px;flex:none;display:flex;align-items:center;gap:10px;padding:0 20px;
+  border-bottom:1px solid #1E1E26;background:#0E0E13;}
+.toolbar .sp{flex:1;}
+.seg{display:flex;background:#1A1A22;border-radius:999px;padding:3px;gap:2px;}
+.seg button{appearance:none;border:0;background:transparent;color:#9AA0A6;font:inherit;font-size:12px;
+  padding:5px 12px;border-radius:999px;cursor:pointer;}
+.seg button.on{background:#2A2A36;color:#fff;}
+.swatch{width:18px;height:18px;border-radius:50%;border:2px solid transparent;cursor:pointer;}
+.swatch.on{border-color:#fff;}
+.stage{flex:1;overflow:auto;display:flex;align-items:flex-start;justify-content:center;
+  padding:28px 20px 240px;background:
+  radial-gradient(900px 500px at 50% 0%,#15151D 0%,#0B0B0F 70%);}
+
+/* 手机框 */
+.phone{width:390px;flex:none;background:var(--bg);color:var(--on-surface);border-radius:34px;
+  border:1px solid #2A2A33;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.55);
+  display:flex;flex-direction:column;height:844px;position:relative;font-size:14px;}
+.statusbar{height:34px;flex:none;display:flex;align-items:center;justify-content:space-between;
+  padding:0 20px;font-size:11px;color:var(--on-surface);opacity:.85;}
+.statusbar .r{display:flex;gap:6px;align-items:center;}
+.screen{flex:1;min-height:0;display:flex;flex-direction:column;position:relative;}
+.screen[hidden]{display:none !important;}
+.scroll{flex:1;min-height:0;overflow:auto;padding:0 18px 12px;}
+.scroll::-webkit-scrollbar{width:0;}
+
+/* 顶部栏 */
+.topbar{flex:none;display:flex;align-items:center;gap:4px;padding:6px 6px 2px 4px;}
+.iconbtn{width:40px;height:40px;flex:none;display:grid;place-items:center;border-radius:50%;
+  border:0;background:transparent;color:var(--on-surface-variant);cursor:pointer;}
+.iconbtn:hover{background:var(--sc);}
+.iconbtn.sm{width:34px;height:34px;}
+.iconbtn svg{width:20px;height:20px;}
+.topbar .title{flex:1;font-size:15px;font-weight:500;padding-left:4px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;}
+.modelbar{flex:none;display:flex;align-items:center;gap:6px;padding:2px 14px 6px 60px;
+  font-size:11px;color:var(--on-surface-variant);}
+.modelbar .grow{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.modelbar .pct{font-variant-numeric:tabular-nums;}
+.modelbar svg{width:12px;height:12px;}
+
+/* 消息区 */
+.msg{display:flex;flex-direction:column;gap:4px;padding-top:10px;}
+.row{display:flex;}
+.row.right{justify-content:flex-end;}
+.bubble{max-width:78%;background:var(--primary-container);color:var(--on-primary-container);
+  border-radius:16px;padding:9px 12px;font-size:15px;line-height:22px;}
+.bubble code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;
+  background:rgba(0,0,0,.06);border-radius:4px;padding:0 3px;}
+[data-theme="dark"] .bubble code{background:rgba(255,255,255,.08);}
+.ahead{display:flex;gap:10px;align-items:flex-start;padding-top:6px;}
+.avatar{width:32px;height:32px;border-radius:50%;flex:none;display:grid;place-items:center;
+  font-size:13px;background:var(--sc-high);color:var(--on-surface);}
+.ahead .name{font-size:13px;font-weight:500;}
+.ahead .time{font-size:11px;color:var(--on-surface-variant);opacity:.8;margin-top:1px;}
+
+/* 思考卡 */
+.think{background:var(--sc);border-radius:12px;padding:0;margin-top:6px;overflow:hidden;}
+.think .head{display:flex;align-items:center;gap:8px;padding:10px 12px;cursor:pointer;}
+.think .head svg{width:16px;height:16px;color:var(--on-surface-variant);flex:none;}
+.think .head .t{flex:1;font-size:13px;font-weight:500;}
+.think .head .chev{width:16px;height:16px;color:var(--on-surface-variant);}
+.think .live{padding:0 12px 0 36px;margin-bottom:10px;font-size:12px;line-height:18px;color:var(--on-surface-variant);
+  max-height:54px;overflow-y:auto;scrollbar-width:none;white-space:pre-line;}
+.think .live::-webkit-scrollbar{display:none;}
+.think .body{padding:2px 12px 12px 36px;font-size:12px;line-height:19px;color:var(--on-surface-variant);}
+
+/* 工具块（美化后） */
+.tool{background:var(--sc);border-radius:12px;margin-top:8px;overflow:hidden;
+  border:1px solid transparent;}
+.tool:hover{border-color:var(--outline);}
+.tool .trow{display:flex;align-items:center;gap:10px;padding:11px 12px;cursor:pointer;}
+.tool .ticon{width:28px;height:28px;border-radius:8px;flex:none;display:grid;place-items:center;
+  background:var(--sc-highest);color:var(--on-surface-variant);}
+.tool .ticon svg{width:15px;height:15px;}
+.tool .tmain{flex:1;min-width:0;}
+.tool .tname{font-size:14px;font-weight:500;color:var(--on-surface);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;}
+.tool .tsub{font-size:11px;color:var(--on-surface-variant);font-family:ui-monospace,Menlo,Consolas,monospace;
+  margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.tool .tmeta{display:flex;align-items:center;gap:8px;flex:none;}
+.tool .chip{font-size:11px;padding:2px 7px;border-radius:999px;background:var(--sc-highest);
+  color:var(--on-surface-variant);white-space:nowrap;font-variant-numeric:tabular-nums;}
+.tool .chip.ok{color:var(--primary);}
+.tool .chip.bad{background:var(--error-container);color:var(--on-error-container);}
+.tool .chev{width:16px;height:16px;color:var(--on-surface-variant);}
+.tool .tfoot{display:flex;gap:8px;padding:0 12px 10px 50px;font-size:11px;color:var(--on-surface-variant);}
+.tool .dot{width:6px;height:6px;border-radius:50%;background:var(--primary);flex:none;margin-top:5px;}
+.tool.running .dot{animation:pulse 1s infinite;}
+@keyframes pulse{0%,100%{opacity:.35}50%{opacity:1}}
+
+/* 过程合并块（ProcessGroupRow）：思考 + 工具一张卡，左侧圆点节点串 */
+.pgroup{background:var(--sc);border-radius:12px;margin-top:8px;overflow:hidden;border:1px solid transparent;position:relative;}
+.pgroup:active::after{content:"";position:absolute;inset:0;background:var(--primary-container);opacity:.22;pointer-events:none;}
+.pgroup .ghead{font-size:11px;color:var(--primary);padding:8px 12px 2px 28px;cursor:pointer;}
+.pgroup .gitem{display:flex;align-items:stretch;padding-left:10px;position:relative;}
+.pgroup .gnode{width:18px;flex:none;position:relative;}
+.pgroup .gnode::before{content:"";position:absolute;left:50%;top:14px;width:5px;height:5px;margin-left:-2.5px;border-radius:50%;background:var(--outline);}
+.pgroup .gnode::after{content:"";position:absolute;left:50%;top:0;bottom:0;width:1px;margin-left:-.5px;background:var(--outline);}
+.pgroup .gitem.first .gnode::after{top:14px;}
+.pgroup .gitem.last .gnode::after{bottom:auto;height:14px;}
+.pgroup .gbody{flex:1;min-width:0;padding:8px 12px 8px 0;}
+.pgroup .prow{display:flex;align-items:center;gap:8px;cursor:pointer;}
+.pgroup .prow svg{width:16px;height:16px;color:var(--on-surface-variant);flex:none;}
+.pgroup .prow .pt{flex:1;font-size:13px;font-weight:500;color:var(--on-surface);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.pgroup .prow .ps{font-size:11px;color:var(--on-surface-variant);white-space:nowrap;}
+.pgroup .psub{font-size:11px;color:var(--on-surface-variant);font-family:ui-monospace,Menlo,Consolas,monospace;padding-left:24px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+
+/* 多选高亮：盖住整块（含左侧节点列） */
+.sel{position:relative;border-radius:12px;overflow:hidden;}
+.sel::after{content:"";position:absolute;inset:0;background:var(--primary-container);opacity:.22;pointer-events:none;}
+
+/* 按住时的阴影：整块（含左侧节点列）一起亮，不是只亮内容那一截 */
+.tool:active::after,.think:active::after{content:"";position:absolute;inset:0;background:var(--primary-container);opacity:.22;pointer-events:none;}
+.tool,.think{position:relative;}
+
+/* 正文 markdown */
+.md{font-size:15px;line-height:22px;color:var(--on-surface);padding-top:6px;}
+.md h3{font-size:17px;margin:10px 0 6px;font-weight:600;}
+.md p{margin:4px 0;}
+.md ul{margin:4px 0;padding-left:18px;}
+.md li{margin:2px 0;}
+.md code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;
+  background:rgba(128,128,128,.14);border-radius:4px;padding:0 4px;}
+.md .math{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;
+  background:rgba(128,128,128,.14);border-radius:4px;padding:0 4px;}
+
+/* 代码块 */
+.code{background:var(--sc);border-radius:10px;margin-top:8px;overflow:hidden;}
+.code .chead{display:flex;align-items:center;padding:4px 4px 0 12px;min-height:34px;}
+.code .lang{flex:1;font-size:11px;color:var(--on-surface-variant);}
+.code .acts{display:flex;}
+.code pre{margin:0;padding:2px 12px 10px;font-family:ui-monospace,Menlo,Consolas,monospace;
+  font-size:12px;line-height:17px;color:var(--on-surface);overflow:auto;}
+
+/* 表格 */
+.tblwrap{margin-top:8px;}
+.tblacts{display:flex;justify-content:flex-end;gap:2px;}
+.tblbox{border:1px solid var(--outline);border-radius:8px;overflow:auto;}
+table{border-collapse:collapse;width:100%;font-size:13px;}
+th,td{padding:7px 8px;border-bottom:1px solid var(--outline);border-right:1px solid var(--outline);
+  text-align:left;white-space:nowrap;}
+th{background:var(--sc);font-weight:600;}
+tr:last-child td{border-bottom:0;}
+th:last-child,td:last-child{border-right:0;}
+
+/* 动作行 */
+.actions{display:flex;align-items:center;gap:2px;padding-top:6px;}
+.actions .grow{flex:1;}
+.actions .ver{font-size:12px;color:var(--on-surface-variant);padding:0 4px;}
+.actions .tok{font-size:11px;color:var(--on-surface-variant);opacity:.75;padding-left:6px;
+  font-variant-numeric:tabular-nums;}
+
+/* 输入岛 */
+.composer{flex:none;padding:0 16px 10px;}
+.notice{font-size:11px;color:var(--on-surface-variant);padding:0 4px 4px;}
+.island{background:var(--sc-high);border-radius:24px;padding:8px 0 6px;}
+.island .hint{padding:6px 16px 8px;font-size:15px;color:var(--on-surface-variant);opacity:.75;}
+.island .tools{display:flex;align-items:center;padding:0 6px;gap:0;}
+.island .tools .grow{flex:1;}
+.send{width:36px;height:36px;border-radius:50%;border:0;background:var(--primary);
+  color:var(--on-primary);display:grid;place-items:center;cursor:pointer;margin:0 4px;}
+.send svg{width:18px;height:18px;}
+.send.stop{background:var(--error);color:var(--on-error-container);}
+.send.idle{background:var(--sc-highest);color:var(--on-surface-variant);}
+.composerhint{font-size:11px;color:var(--on-surface-variant);padding:6px 4px 0;line-height:1.5;}
+
+/* 抽屉 */
+.drawer{position:absolute;inset:0;display:flex;}
+.drawer .panel{width:82%;background:var(--surface);height:100%;display:flex;flex-direction:column;
+  border-right:1px solid var(--outline);}
+.drawer .scrim{flex:1;background:rgba(0,0,0,.55);}
+.dhead{padding:14px 16px 8px;display:flex;align-items:center;gap:10px;}
+.dsearch{margin:0 12px 8px;background:var(--sc);border-radius:10px;padding:9px 12px;
+  font-size:13px;color:var(--on-surface-variant);display:flex;gap:8px;align-items:center;}
+.dlist{flex:1;overflow:auto;padding:0 8px 12px;}
+.drow{padding:10px 10px;border-radius:10px;cursor:pointer;}
+.drow:hover{background:var(--sc);}
+.drow.on{background:var(--sc-high);}
+.drow .dt{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.drow .ds{font-size:11px;color:var(--on-surface-variant);margin-top:2px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;}
+.drow .dm{font-size:10px;color:var(--on-surface-variant);opacity:.7;margin-top:2px;}
+.dfoot{border-top:1px solid var(--outline);padding:10px 14px;display:flex;align-items:center;gap:10px;}
+
+/* 设置页 */
+.sethead{display:flex;align-items:center;gap:4px;padding:6px 6px 2px 4px;}
+.sethead .t{font-size:20px;font-weight:600;flex:1;padding-left:4px;}
+.searchbox{margin:8px 6px;background:var(--sc);border-radius:10px;padding:10px 12px;
+  font-size:13px;color:var(--on-surface-variant);}
+.group{background:var(--sc-low);border-radius:16px;margin:0 6px;overflow:hidden;}
+.grow2{display:flex;align-items:center;min-height:52px;padding:10px 10px 10px 16px;cursor:pointer;}
+.grow2:hover{background:var(--sc);}
+.grow2 .gt{flex:1;font-size:15px;font-weight:500;}
+.grow2 .gc{color:var(--on-surface-variant);font-size:18px;}
+.divider{height:1px;background:var(--outline);margin-left:16px;}
+
+/* 通用设置行 */
+.srow{display:flex;align-items:center;gap:12px;padding:12px 16px;}
+.srow .sname{flex:1;font-size:14px;}
+.srow .sdesc{font-size:11px;color:var(--on-surface-variant);margin-top:2px;line-height:1.45;}
+.switch{width:40px;height:22px;border-radius:999px;background:var(--sc-highest);position:relative;flex:none;}
+.switch.on{background:var(--primary);}
+.switch i{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--surface);}
+.switch.on i{left:21px;background:var(--on-primary);}
+.chips{display:flex;gap:8px;flex-wrap:wrap;padding:0 16px 12px;}
+.chip2{padding:7px 12px;border-radius:999px;font-size:12px;background:var(--sc);color:var(--on-surface);cursor:pointer;}
+.chip2.on{background:var(--primary-container);color:var(--on-primary-container);}
+
+/* 底部面板 */
+.sheet{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:flex-end;}
+.sheet .scrim2{flex:1;background:rgba(0,0,0,.55);}
+.sheet .panel2{background:var(--sc-high);border-radius:20px 20px 0 0;max-height:78%;
+  display:flex;flex-direction:column;overflow:hidden;}
+.sheet .grab{width:32px;height:4px;border-radius:999px;background:var(--outline);margin:8px auto 2px;}
+.sheet .stitle{font-size:15px;font-weight:600;padding:8px 20px 4px;}
+.sheet .ssub{font-size:11px;color:var(--on-surface-variant);padding:0 20px 8px;line-height:1.5;}
+.sheet .slist{overflow:auto;padding:0 8px 14px;}
+.sitem{display:flex;align-items:center;gap:12px;padding:12px 12px;border-radius:10px;cursor:pointer;font-size:14px;}
+.sitem:hover{background:var(--sc-highest);}
+.sitem svg{width:18px;height:18px;color:var(--on-surface-variant);}
+.sitem.danger{color:var(--error);}
+.sitem.danger svg{color:var(--error);}
+.sitem .note{margin-left:auto;font-size:11px;color:var(--on-surface-variant);}
+
+/* 弹窗 */
+.dialog{position:absolute;inset:0;display:grid;place-items:center;background:rgba(0,0,0,.55);padding:24px;}
+.dialog .card{width:100%;background:var(--sc-high);border-radius:18px;padding:16px;}
+.dialog .dt2{font-size:14px;font-weight:600;}
+.dialog .dd{font-size:11px;color:var(--on-surface-variant);margin-top:4px;line-height:1.5;}
+.choice{display:flex;gap:10px;padding:10px 0;cursor:pointer;}
+.choice .radio{width:18px;height:18px;border-radius:50%;border:2px solid var(--outline);flex:none;margin-top:1px;}
+.choice.on .radio{border-color:var(--primary);background:radial-gradient(var(--primary) 0 4px,transparent 5px);}
+.choice .ct{font-size:13px;}
+.choice .cn{font-size:11px;color:var(--on-surface-variant);margin-top:2px;line-height:1.45;}
+.dialog .dact{display:flex;justify-content:flex-end;padding-top:8px;}
+.btn{appearance:none;border:0;border-radius:999px;padding:8px 16px;font:inherit;font-size:13px;
+  background:var(--primary);color:var(--on-primary);cursor:pointer;}
+.btn.ghost{background:transparent;color:var(--primary);}
+
+/* 空态 */
+.empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;
+  color:var(--on-surface-variant);text-align:center;padding:24px;}
+.empty .e1{font-size:14px;}
+.empty .e2{font-size:11px;opacity:.85;line-height:1.5;}
+
+/* 标注 */
+.caption{width:390px;margin-left:24px;font-size:12px;color:#8A8F98;line-height:1.7;flex:none;}
+.caption h3{font-size:13px;color:#D5D8DE;margin:0 0 6px;}
+.caption ul{margin:0;padding-left:16px;}
+.caption li{margin:4px 0;}
+.caption .tag{display:inline-block;font-size:10px;padding:1px 6px;border-radius:999px;
+  background:#1E2A3A;color:#8AB4F8;margin-right:4px;}
+.stagewrap{display:flex;align-items:flex-start;}
+@media (max-width:1100px){
+  aside{width:180px;}
+  .caption{display:none;}
+}
+@media (max-width:820px){
+  body{flex-direction:column;}
+  aside{width:100%;height:auto;flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid #23232C;
+    padding:8px;}
+  aside h1,aside p,.navsec,aside .navbtn small{display:none;}
+  .navbtn{white-space:nowrap;}
+}
+</style>
+</head>
+<body>
+<aside>
+  <h1>NMoi Agent · 界面预览</h1>
+  <p>照着 Compose/M3 实际能做的效果画：色调分层 + 1px 描边，不用毛玻璃和重阴影。</p>
+  <div class="navsec">聊天</div>
+  <button class="navbtn on" data-screen="chat">对话页 <small>chat</small></button>
+  <button class="navbtn" data-screen="live">生成中 <small>live</small></button>
+  <button class="navbtn" data-screen="stopping">停止 / 急停 <small>stop</small></button>
+  <button class="navbtn" data-screen="blank">空会话 <small>blank</small></button>
+  <button class="navbtn" data-screen="drawer">会话抽屉 <small>drawer</small></button>
+  <button class="navbtn" data-screen="selecting">多选模式 <small>select</small></button>
+  <div class="navsec">面板与弹窗</div>
+  <button class="navbtn" data-screen="unique">独特功能 <small>sheet</small></button>
+  <button class="navbtn" data-screen="toolsheet">工具详情 <small>sheet</small></button>
+  <button class="navbtn" data-screen="msgmenu">消息更多 <small>sheet</small></button>
+  <button class="navbtn" data-screen="stopdialog">停止留哪版 <small>dialog</small></button>
+  <div class="navsec">设置</div>
+  <button class="navbtn" data-screen="settings">设置根页 <small>index</small></button>
+  <button class="navbtn" data-screen="appearance">外观 <small>theme</small></button>
+  <button class="navbtn" data-screen="debug">调试&amp;关于 <small>debug</small></button>
+</aside>
+
+<main>
+  <div class="toolbar">
+    <span style="font-size:12px;color:#7C818A">主题</span>
+    <div class="seg" id="themeSeg">
+      <button class="on" data-theme="dark">深色</button>
+      <button data-theme="light">浅色</button>
+    </div>
+    <span style="font-size:12px;color:#7C818A;margin-left:8px">主色</span>
+    <div class="seg" id="accentSeg" style="gap:6px;padding:5px 8px">
+      <span class="swatch on" data-accent="default" style="background:#8AB4F8"></span>
+      <span class="swatch" data-accent="teal" style="background:#14B8A6"></span>
+      <span class="swatch" data-accent="violet" style="background:#8B5CF6"></span>
+      <span class="swatch" data-accent="amber" style="background:#F59E0B"></span>
+      <span class="swatch" data-accent="rose" style="background:#F43F5E"></span>
+      <span class="swatch" data-accent="forest" style="background:#22C55E"></span>
+    </div>
+    <span class="sp"></span>
+    <span style="font-size:11px;color:#6F747D">390 × 844 · Compose Material3</span>
+  </div>
+
+  <div class="stage">
+    <div class="stagewrap">
+      <div class="phone" id="phone">
+        <div class="statusbar">
+          <span>03:44</span>
+          <span class="r">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M2 20h.01M7 20v-4M12 20v-8M17 20V8M22 4v16"/></svg>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/></svg>
+            <svg width="18" height="12" viewBox="0 0 24 14" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1" y="1" width="19" height="12" rx="3"/><rect x="3" y="3" width="13" height="8" rx="1.5" fill="currentColor"/><path d="M22 5v4"/></svg>
+          </span>
+        </div>
+
+        <!-- 对话页 -->
+        <div class="screen" data-view="chat">
+          <div class="topbar">
+            <button class="iconbtn" aria-label="抽屉"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button>
+            <div class="title">Markdown 渲染测试与工具调用</div>
+            <button class="iconbtn" aria-label="新建会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+          </div>
+          <div class="modelbar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
+            <span class="grow">DeepSeek-V4.1-Flash</span>
+            <span class="pct">35%</span>
+            <button class="iconbtn sm" aria-label="作者注释"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
+          </div>
+
+          <div class="scroll">
+            <div class="msg">
+              <div class="row right">
+                <div class="bubble">看一下 **表格** 和 `代码块` 的渲染，顺便测下 <span class="math">$x^2+y^2=r^2$</span></div>
+              </div>
+
+              <div class="ahead">
+                <div class="avatar">助</div>
+                <div>
+                  <div class="name">助手</div>
+                  <div class="time">03:41</div>
+                </div>
+              </div>
+
+              <div class="think">
+                <div class="head">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+                  <span class="t">深度思考 · 4176 字</span>
+                  <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
+                </div>
+              </div>
+
+              <div class="tool">
+                <div class="trow">
+                  <div class="ticon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg></div>
+                  <div class="tmain">
+                    <div class="tname">读取配置文件</div>
+                    <div class="tsub">read_file · {"path":"a.txt"}</div>
+                  </div>
+                  <div class="tmeta">
+                    <span class="chip ok">exit 0 · 120ms</span>
+                    <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg>
+                  </div>
+                </div>
+              </div>
+
+              <div class="pgroup">
+                <div class="ghead">展开更多 1 步</div>
+                <div class="gitem first">
+                  <div class="gnode"></div>
+                  <div class="gbody">
+                    <div class="prow">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+                      <span class="pt">深度思考 · 2140 字</span>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
+                    </div>
+                  </div>
+                </div>
+                <div class="gitem last">
+                  <div class="gnode"></div>
+                  <div class="gbody">
+                    <div class="prow">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg>
+                      <span class="pt">读取配置文件</span>
+                      <span class="ps">exit 0 · 120ms</span>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg>
+                    </div>
+                    <div class="psub">read_file · {"path":"a.txt"}</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="md">
+                <h3>Markdown 渲染测试</h3>
+                <p>这是一段带 <strong>粗体</strong>、<em>斜体</em> 和 <code>行内代码</code> 的正文，公式 <span class="math">x² + y² = r²</span> 与中文同排。</p>
+                <ul><li>列表里的 <code>代码</code> 正常</li><li>引用里的列表按层级缩进</li></ul>
+
+                <div class="tblwrap">
+                  <div class="tblacts">
+                    <button class="iconbtn sm" aria-label="复制表格原始 Markdown"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg></button>
+                    <button class="iconbtn sm" aria-label="把表格截图导出"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg></button>
+                    <button class="iconbtn sm" aria-label="导出表格为 md 文件"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></svg></button>
+                  </div>
+                  <div class="tblbox">
+                    <table>
+                      <thead><tr><th>名字</th><th style="text-align:right">数量</th><th style="text-align:center">备注</th><th>默认</th></tr></thead>
+                      <tbody>
+                        <tr><td>甲</td><td style="text-align:right">3</td><td style="text-align:center">好</td><td>x</td></tr>
+                        <tr><td>乙</td><td style="text-align:right">12</td><td style="text-align:center">一般</td><td>y</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div class="code">
+                  <div class="chead">
+                    <span class="lang">kotlin</span>
+                    <div class="acts">
+                      <button class="iconbtn sm" aria-label="复制代码"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg></button>
+                      <button class="iconbtn sm" aria-label="导出代码为 md 文件"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></svg></button>
+                    </div>
+                  </div>
+                  <pre>fun parseInline(text: String): List&lt;InlineNode&gt; {
+    val out = mutableListOf&lt;InlineNode&gt;()
+    // …
+}</pre>
+                </div>
+              </div>
+
+              <div class="actions">
+                <button class="iconbtn sm" aria-label="复制"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg></button>
+                <button class="iconbtn sm" aria-label="重试"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg></button>
+                <button class="iconbtn sm" aria-label="朗读"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg></button>
+                <button class="iconbtn sm" aria-label="翻译"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg></button>
+                <button class="iconbtn sm" aria-label="更多"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
+                <span class="grow"></span>
+                <span class="ver">‹ 1/2 ›</span>
+                <span class="tok">12,345 tokens</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="composer">
+            <div class="island">
+              <div class="hint">说点什么…</div>
+              <div class="tools">
+                <button class="iconbtn" aria-label="模型"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></button>
+                <button class="iconbtn" aria-label="网络搜索" style="color:var(--primary)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></button>
+                <button class="iconbtn" aria-label="思考强度"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg></button>
+                <span class="grow"></span>
+                <button class="iconbtn" aria-label="更多"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+                <button class="iconbtn" aria-label="语音"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3"/></svg></button>
+                <button class="send idle" aria-label="发送"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7M12 19V5"/></svg></button>
+              </div>
+            </div>
+            <div class="composerhint">点 ↑ 发请求；生成中再点一下是停止（停在这一次请求回来之后）。长按 ↑ 可以只保存、不发送。</div>
+          </div>
+        </div>
+
+        <!-- 生成中 -->
+        <div class="screen" data-view="live" hidden>
+          <div class="topbar">
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button>
+            <div class="title">Markdown 渲染测试</div>
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+          </div>
+          <div class="modelbar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
+            <span class="grow">DeepSeek-V4.1-Flash</span>
+            <span class="pct">38%</span>
+          </div>
+          <div class="scroll">
+            <div class="msg">
+              <div class="row right"><div class="bubble">再看一眼工具调用和思考块</div></div>
+              <div class="ahead"><div class="avatar">助</div><div><div class="name">助手</div><div class="time">03:44</div></div></div>
+
+              <!-- 上一轮的工具在上、这一轮的思考在下 -->
+              <div class="tool">
+                <div class="trow">
+                  <div class="ticon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg></div>
+                  <div class="tmain"><div class="tname">列出工作区文件</div><div class="tsub">list_dir · {"path":"."}</div></div>
+                  <div class="tmeta"><span class="chip ok">exit 0 · 8ms</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg></div>
+                </div>
+              </div>
+
+              <div class="think">
+                <div class="head">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+                  <span class="t">深度思考 · 328 字（还在写）</span>
+                  <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
+                </div>
+                <div class="live">先看上一轮那几条工具：exit 0 的摘要够不够短。
+再确认思考块折叠时的行高——三行，末行被截掉一半也没关系，能看出它在长。
+工具块换成圆角卡之后，左侧节点列还要不要留？
+正在跑的调用要能看出耗时在涨，不能只是一行静态的字。
+这一块的内部滚动只在正在生成时出现，而且没有滚动条。</div>
+              </div>
+
+              <div class="tool running">
+                <div class="trow">
+                  <div class="ticon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 17l6-6-6-6M12 19h8"/></svg></div>
+                  <div class="tmain"><div class="tname">运行测试</div><div class="tsub">System-Shell · {"command":"cargo test"}</div></div>
+                  <div class="tmeta"><span class="chip">12s</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg></div>
+                </div>
+              </div>
+
+              <div class="md" style="color:var(--on-surface-variant)">
+                <p>正在生成…（停止键随时可用）</p>
+              </div>
+            </div>
+          </div>
+          <div class="composer">
+            <div class="island">
+              <div class="hint" style="opacity:.5">说点什么…</div>
+              <div class="tools">
+                <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></button>
+                <button class="iconbtn" style="color:var(--primary)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></button>
+                <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg></button>
+                <span class="grow"></span>
+                <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+                <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3"/></svg></button>
+                <button class="send stop" aria-label="停止"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
+              </div>
+            </div>
+            <div class="composerhint">已请求停止：当前这一次请求回来之后就不再往下走了</div>
+          </div>
+        </div>
+
+        <!-- 停止 / 急停 -->
+        <div class="screen" data-view="stopping" hidden>
+          <div class="topbar">
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button>
+            <div class="title">Markdown 渲染测试</div>
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+          </div>
+          <div class="modelbar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
+            <span class="grow">DeepSeek-V4.1-Flash</span>
+            <span class="pct">38%</span>
+          </div>
+          <div class="scroll">
+            <div class="msg">
+              <div class="row right"><div class="bubble">再看一眼工具调用和思考块</div></div>
+              <div class="ahead"><div class="avatar">助</div><div><div class="name">助手</div><div class="time">03:44</div></div></div>
+              <div class="think">
+                <div class="head">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+                  <span class="t">深度思考 · 328 字（还在写）</span>
+                  <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
+                </div>
+                <div class="live">先看上一轮那几条工具：exit 0 的摘要够不够短。
+再确认思考块折叠时的行高——三行，末行被截掉一半也没关系，能看出它在长。
+工具块换成圆角卡之后，左侧节点列还要不要留？
+正在跑的调用要能看出耗时在涨，不能只是一行静态的字。
+这一块的内部滚动只在正在生成时出现，而且没有滚动条。</div>
+              </div>
+              <div class="md"><p>这一轮已经写到一半，先停一下看看。</p></div>
+            </div>
+          </div>
+          <div class="composer">
+            <div class="island">
+              <div class="hint" style="opacity:.5">说点什么…</div>
+              <div class="tools">
+                <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></button>
+                <button class="iconbtn" style="color:var(--primary)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></button>
+                <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg></button>
+                <span class="grow"></span>
+                <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+                <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3"/></svg></button>
+                <button class="send stop" aria-label="急停"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
+              </div>
+            </div>
+            <div class="composerhint" style="color:var(--error)">已急停：下一次读到事件就断（残文照常落库）</div>
+          </div>
+        </div>
+
+        <!-- 空会话 -->
+        <div class="screen" data-view="blank" hidden>
+          <div class="topbar">
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button>
+            <div class="title">新会话</div>
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+          </div>
+          <div class="modelbar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
+            <span class="grow">DeepSeek-V4.1-Flash</span>
+            <span class="pct">0%</span>
+          </div>
+          <div class="empty">
+            <div class="e1">还没有消息</div>
+            <div class="e2">写第一句存下去，会话就在那一刻建立。</div>
+          </div>
+          <div class="composer">
+            <div class="island">
+              <div class="hint">说点什么…</div>
+              <div class="tools">
+                <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></button>
+                <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></button>
+                <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg></button>
+                <span class="grow"></span>
+                <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+                <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3"/></svg></button>
+                <button class="send idle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7M12 19V5"/></svg></button>
+              </div>
+            </div>
+            <div class="composerhint">这是还没落库的新会话：第一条消息发出去时才建会话。</div>
+          </div>
+        </div>
+
+        <!-- 抽屉 -->
+        <div class="screen" data-view="drawer" hidden>
+          <div class="drawer">
+            <div class="panel">
+              <div class="dhead">
+                <div class="avatar" style="width:30px;height:30px">我</div>
+                <div style="flex:1"><div style="font-size:14px;font-weight:500">默认用户</div><div style="font-size:11px;color:var(--on-surface-variant)">默认助手 · 22 条会话</div></div>
+                <button class="iconbtn sm"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+              </div>
+              <div class="dsearch">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+                搜索会话
+              </div>
+              <div class="dlist">
+                <div class="drow on"><div class="dt">Markdown 渲染测试与工具调用</div><div class="ds">表格和代码块的渲染…</div><div class="dm">03:41 · DeepSeek-V4.1-Flash</div></div>
+                <div class="drow"><div class="dt">上下文管理档位讨论</div><div class="ds">F1 的情况下它的上下文管理跟普通 AI 客户端一样…</div><div class="dm">昨天</div></div>
+                <div class="drow"><div class="dt">备份加密与导入</div><div class="ds">导出加密包，头 8 字节是 NMOIENC1…</div><div class="dm">12-15</div></div>
+                <div class="drow"><div class="dt">工具描述 note 三态</div><div class="ds">禁用 / 仅自己可见 / 启用</div><div class="dm">12-15</div></div>
+                <div class="drow"><div class="dt">无标题会话</div><div class="ds">（空）</div><div class="dm">12-14</div></div>
+              </div>
+              <div class="dfoot">
+                <div class="avatar" style="width:28px;height:28px">助</div>
+                <div style="flex:1;font-size:13px">默认助手</div>
+                <button class="iconbtn sm" aria-label="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg></button>
+              </div>
+            </div>
+            <div class="scrim"></div>
+          </div>
+        </div>
+
+        <!-- 多选 -->
+        <div class="screen" data-view="selecting" hidden>
+          <div class="topbar" style="background:var(--sc);gap:0;padding:6px 4px">
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+            <div class="title" style="font-size:14px">已选 2 条</div>
+            <button class="iconbtn" aria-label="更多"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
+            <button class="iconbtn" style="color:var(--error)" aria-label="删除"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg></button>
+          </div>
+          <div class="scroll" style="padding-top:8px">
+            <div class="msg">
+              <div class="sel" style="display:flex;gap:10px;align-items:flex-start;padding:10px 10px 10px 4px;margin-bottom:8px">
+                <div style="width:18px;height:18px;border-radius:5px;background:var(--primary);color:var(--on-primary);display:grid;place-items:center;font-size:11px;flex:none;margin-top:2px">✓</div>
+                <div class="bubble" style="background:transparent;padding:0;color:var(--on-primary-container)">看一下 **表格** 和 `代码块` 的渲染</div>
+              </div>
+              <div class="sel" style="display:flex;gap:10px;align-items:flex-start;padding:10px 10px 10px 4px;margin-bottom:8px">
+                <div style="width:18px;height:18px;border-radius:5px;background:var(--primary);color:var(--on-primary);display:grid;place-items:center;font-size:11px;flex:none;margin-top:2px">✓</div>
+                <div class="md" style="padding:0;color:var(--on-primary-container)"><p>这是助手那一条，整块泛着选中底色。</p></div>
+              </div>
+              <div class="sel" style="display:flex;gap:10px;align-items:flex-start;padding:10px 10px 10px 4px">
+                <div style="width:18px;height:18px;border-radius:5px;background:var(--primary);color:var(--on-primary);display:grid;place-items:center;font-size:11px;flex:none;margin-top:12px">✓</div>
+                <div class="pgroup" style="flex:1;min-width:0;margin-top:0">
+                  <div class="gitem first">
+                    <div class="gnode"></div>
+                    <div class="gbody">
+                      <div class="prow">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+                        <span class="pt">深度思考 · 2140 字</span>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="gitem last">
+                    <div class="gnode"></div>
+                    <div class="gbody">
+                      <div class="prow">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg>
+                        <span class="pt">读取配置文件</span>
+                        <span class="ps">exit 0 · 120ms</span>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg>
+                      </div>
+                      <div class="psub">read_file · {"path":"a.txt"}</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="composer" style="padding-bottom:16px">
+            <div class="island" style="padding:10px 14px"><div style="font-size:12px;color:var(--on-surface-variant)">选择模式下输入区是藏起来的，这里放提示行。</div></div>
+          </div>
+        </div>
+
+        <!-- 独特功能 -->
+        <div class="screen" data-view="unique" hidden>
+          <div class="topbar">
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button>
+            <div class="title">Markdown 渲染测试</div>
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+          </div>
+          <div class="scroll" style="opacity:.35">
+            <div class="msg">
+              <div class="row right"><div class="bubble">看一下表格和代码块</div></div>
+              <div class="ahead"><div class="avatar">助</div><div><div class="name">助手</div><div class="time">03:41</div></div></div>
+            </div>
+          </div>
+          <div class="sheet">
+            <div class="scrim2"></div>
+            <div class="panel2">
+              <div class="grab"></div>
+              <div class="stitle">独特功能</div>
+              <div class="ssub">这一页的改动跟随会话生效，只影响当前这一条会话；全局默认在「设置 → 应用设置」里改。</div>
+              <div class="slist">
+                <div style="padding:10px 12px 4px;font-size:12px;color:var(--on-surface-variant)">上下文管理档位</div>
+                <div class="chips" style="padding:0 12px 10px">
+                  <span class="chip2">跟随（模式一）</span>
+                  <span class="chip2 on">模式一</span>
+                  <span class="chip2">模式二</span>
+                  <span class="chip2">模式三</span>
+                  <span class="chip2">模式四</span>
+                </div>
+                <div style="padding:10px 12px 4px;font-size:12px;color:var(--on-surface-variant)">工具描述</div>
+                <div class="chips" style="padding:0 12px 10px">
+                  <span class="chip2">跟随（仅自己可见）</span>
+                  <span class="chip2">禁用</span>
+                  <span class="chip2 on">仅自己可见</span>
+                  <span class="chip2">启用</span>
+                </div>
+                <div class="srow" style="padding:8px 12px">
+                  <div style="flex:1"><div class="sname">补描述</div><div class="sdesc">从最新的工具调用往回补，一次补多个，补到上下文断点。</div></div>
+                  <button class="btn ghost" style="border:1px solid var(--outline)">补描述</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 工具详情 -->
+        <div class="screen" data-view="toolsheet" hidden>
+          <div class="topbar">
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button>
+            <div class="title">Markdown 渲染测试</div>
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+          </div>
+          <div class="scroll" style="opacity:.35">
+            <div class="msg">
+              <div class="row right"><div class="bubble">看一下表格和代码块</div></div>
+              <div class="ahead"><div class="avatar">助</div><div><div class="name">助手</div><div class="time">03:41</div></div></div>
+            </div>
+          </div>
+          <div class="sheet">
+            <div class="scrim2"></div>
+            <div class="panel2" style="max-height:82%">
+              <div class="grab"></div>
+              <div class="stitle">读取配置文件</div>
+              <div class="ssub">read_file · exit 0 · 120ms</div>
+              <div class="slist">
+                <div style="padding:0 12px 8px;font-size:11px;color:var(--on-surface-variant)">参数</div>
+                <pre style="margin:0 12px 12px;background:var(--sc);border-radius:10px;padding:10px;font-size:12px;line-height:17px;overflow:auto;color:var(--on-surface)">{"path":"a.txt"}</pre>
+                <div style="padding:0 12px 8px;font-size:11px;color:var(--on-surface-variant)">结果</div>
+                <pre style="margin:0 12px 14px;background:var(--sc);border-radius:10px;padding:10px;font-size:12px;line-height:17px;overflow:auto;color:var(--on-surface)">第一行内容
+第二行内容
+第三行内容</pre>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 消息更多 -->
+        <div class="screen" data-view="msgmenu" hidden>
+          <div class="topbar">
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button>
+            <div class="title">Markdown 渲染测试</div>
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+          </div>
+          <div class="scroll" style="opacity:.35">
+            <div class="msg">
+              <div class="row right"><div class="bubble">看一下表格和代码块</div></div>
+              <div class="ahead"><div class="avatar">助</div><div><div class="name">助手</div><div class="time">03:41</div></div></div>
+            </div>
+          </div>
+          <div class="sheet">
+            <div class="scrim2"></div>
+            <div class="panel2">
+              <div class="grab"></div>
+              <div class="stitle">这条助手消息</div>
+              <div class="slist">
+                <div class="sitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>翻译这条</div>
+                <div class="sitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>重试这一轮</div>
+                <div class="sitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>续话</div>
+                <div class="sitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>编辑正文</div>
+                <div class="sitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 8h10M7 12h10M7 16h6"/></svg>编辑整条消息</div>
+                <div class="sitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>复制</div>
+                <div class="sitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M16 6l-4-4-4 4M12 2v13"/></svg>分享</div>
+                <div class="sitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M6 3v12a3 3 0 0 0 3 3h6M18 12l-3-3M18 12l-3 3"/></svg>创建分支</div>
+                <div class="sitem danger"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg>删除这条消息（含所有版本）</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 停止留哪版 -->
+        <div class="screen" data-view="stopdialog" hidden>
+          <div class="topbar">
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button>
+            <div class="title">Markdown 渲染测试</div>
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+          </div>
+          <div class="scroll" style="opacity:.35">
+            <div class="msg">
+              <div class="row right"><div class="bubble">看一下表格和代码块</div></div>
+              <div class="ahead"><div class="avatar">助</div><div><div class="name">助手</div><div class="time">03:41</div></div></div>
+            </div>
+          </div>
+          <div class="dialog">
+            <div class="card">
+              <div class="dt2">已停止</div>
+              <div class="dd">你按了停止，这一轮写到一半就收了尾。</div>
+              <div class="dd">这一版已经存进库里（正文 128 字，工具与思考也一起），上一版还在。</div>
+              <div style="height:10px"></div>
+              <div class="choice on"><div class="radio"></div><div><div class="ct">保留上一版</div><div class="cn">回到停止之前那一版，这次写到的内容不留。</div></div></div>
+              <div class="choice"><div class="radio"></div><div><div class="ct">保留这一版</div><div class="cn">只留这次写到的（128 字正文，工具与思考也在里面），上一版删掉。</div></div></div>
+              <div class="choice"><div class="radio"></div><div><div class="ct">都保留</div><div class="cn">两版都留着，当前显示这一版，可以切回上一版。</div></div></div>
+              <div class="dact"><button class="btn">确定</button></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 设置根页 -->
+        <div class="screen" data-view="settings" hidden>
+          <div class="sethead">
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg></button>
+            <div class="t">设置</div>
+          </div>
+          <div class="scroll">
+            <div class="searchbox">搜索设置项</div>
+            <div class="group">
+              <div class="grow2"><div class="gt">默认模型&amp;提示词</div><div class="gc">›</div></div>
+              <div class="divider"></div>
+              <div class="grow2"><div class="gt">供应商</div><div class="gc">›</div></div>
+              <div class="divider"></div>
+              <div class="grow2"><div class="gt">外观</div><div class="gc">›</div></div>
+              <div class="divider"></div>
+              <div class="grow2"><div class="gt">应用设置</div><div class="gc">›</div></div>
+              <div class="divider"></div>
+              <div class="grow2"><div class="gt">助手</div><div class="gc">›</div></div>
+              <div class="divider"></div>
+              <div class="grow2"><div class="gt">世界书</div><div class="gc">›</div></div>
+              <div class="divider"></div>
+              <div class="grow2"><div class="gt">工具与工作区</div><div class="gc">›</div></div>
+              <div class="divider"></div>
+              <div class="grow2"><div class="gt">安全</div><div class="gc">›</div></div>
+              <div class="divider"></div>
+              <div class="grow2"><div class="gt">存储</div><div class="gc">›</div></div>
+              <div class="divider"></div>
+              <div class="grow2"><div class="gt">网络代理</div><div class="gc">›</div></div>
+              <div class="divider"></div>
+              <div class="grow2"><div class="gt">备份&amp;恢复</div><div class="gc">›</div></div>
+              <div class="divider"></div>
+              <div class="grow2"><div class="gt">调试&amp;关于</div><div class="gc">›</div></div>
+            </div>
+            <div style="height:20px"></div>
+          </div>
+        </div>
+
+        <!-- 外观 -->
+        <div class="screen" data-view="appearance" hidden>
+          <div class="sethead">
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg></button>
+            <div class="t">外观</div>
+          </div>
+          <div class="scroll">
+            <div style="font-size:11px;color:var(--on-surface-variant);padding:10px 16px 4px">主题模式</div>
+            <div class="chips">
+              <span class="chip2">跟随系统</span>
+              <span class="chip2 on">深色</span>
+              <span class="chip2">浅色</span>
+            </div>
+            <div style="font-size:11px;color:var(--on-surface-variant);padding:10px 16px 4px">主题色</div>
+            <div class="chips">
+              <span class="chip2 on">默认</span><span class="chip2">青</span><span class="chip2">紫</span>
+              <span class="chip2">琥珀</span><span class="chip2">玫瑰</span><span class="chip2">森林</span>
+            </div>
+            <div class="group" style="margin-top:12px">
+              <div class="srow">
+                <div style="flex:1"><div class="sname">深色不是把浅色调暗</div><div class="sdesc">背景取很深的灰紫，卡片比背景抬一档，正文不用纯白。</div></div>
+              </div>
+            </div>
+            <div style="font-size:11px;color:var(--on-surface-variant);padding:14px 16px 4px">预览</div>
+            <div style="margin:0 16px;border-radius:14px;background:var(--sc-low);padding:12px;border:1px solid var(--outline)">
+              <div style="display:flex;gap:8px;align-items:center">
+                <div class="avatar" style="width:26px;height:26px;font-size:11px">助</div>
+                <div style="font-size:12px">助手 · 14:05</div>
+              </div>
+              <div style="margin-top:8px;font-size:13px;line-height:19px">这是正文颜色 <span style="color:var(--on-surface-variant)">这是次要文字</span></div>
+              <div style="margin-top:8px;display:flex;gap:8px">
+                <span class="chip2 on">主色按钮</span>
+                <span class="chip2">次要按钮</span>
+              </div>
+            </div>
+            <div style="height:20px"></div>
+          </div>
+        </div>
+
+        <!-- 调试&关于 -->
+        <div class="screen" data-view="debug" hidden>
+          <div class="sethead">
+            <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg></button>
+            <div class="t">调试&amp;关于</div>
+          </div>
+          <div class="scroll">
+            <div class="group">
+              <div class="grow2"><div class="gt">日志</div><div class="gc">›</div></div>
+              <div class="divider"></div>
+              <div class="grow2"><div class="gt">库体检</div><div class="gc">›</div></div>
+              <div class="divider"></div>
+              <div class="grow2"><div class="gt">开源许可</div><div class="gc">›</div></div>
+            </div>
+            <div style="font-size:11px;color:var(--primary);padding:16px 16px 4px">原生层</div>
+            <div style="padding:0 24px;font-size:12px;color:var(--on-surface-variant)">已加载 · 112 个符号对得上</div>
+            <div style="padding:4px 24px 0;font-size:11px;color:var(--on-surface-variant);opacity:.8">.so 已加载、符号对得上。列表与设置都走这一层。</div>
+            <div style="font-size:11px;color:var(--primary);padding:16px 16px 4px">版本</div>
+            <div style="padding:0 24px;font-size:12px;color:var(--on-surface-variant)">NMoi Agent 1.0 · schema v24 · JNI 112</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="caption" id="caption"></div>
+    </div>
+  </div>
+</main>
+
+<script>
+const notes = {
+  chat: {
+    h: '对话页（美化重点）',
+    ul: [
+      '<span class="tag">工具块</span>去掉左侧节点竖线与圆点，换成「图标底块 + 标题 / 副行 + 右侧摘要 chip + chevron」三段式；标题用 note（有描述时），副行是 <code>工具名 · 参数预览</code> 等宽小字。',
+      '<span class="tag">合并块</span>≥3 项才折：头部「展开更多 N 步」，折起来保留最新两项，左侧圆点节点串（<code>ProcessGroupRow</code>）。按住时高亮盖住整块（含左侧节点列）。',
+      '<span class="tag">思考卡</span>已收口的历史思考块<strong>完全折叠</strong>，不露预览；只有正在生成的那一块才显示最新三行（见「生成中」）。',
+      '<span class="tag">表格</span>右上角三颗图标（复制原始 / 截图 PNG / 导出 md）放在表格上方右对齐，不挤占正文行；单元格是真 Text，可选中复制。',
+      '<span class="tag">代码块</span>右上角两颗（复制 / 导出 md），语言标记在左。',
+      '<span class="tag">动作行</span>图标 34dp 热区、视觉 16dp；版本与 tokens 靠右。',
+      '<span class="tag">输入岛</span>24dp 圆角容器，底行五颗图标 + 发送键；生成中同一位置换停止键。'
+    ]
+  },
+  live: {
+    h: '生成中：上一轮工具在上、这一轮思考在下',
+    ul: [
+      '换轮时用这一拍的 <code>done</code> 收尾上一轮，工具行不会漏到下一轮卡片里。',
+      '正在跑的工具行显示耗时 chip，左侧圆点呼吸；点开是半屏详情。',
+      '思考卡标题写「还在写」，折叠显示最新三行；这一块内部可滑动翻看上面的内容，不显示滚动条，滑到最底才把外层页面带回底部。',
+      '停止键变方块；第一次点 = 等当前请求回来。'
+    ]
+  },
+  stopping: {
+    h: '停止 / 急停',
+    ul: [
+      '已经请求停止后，停止键染成 error 色、仍可再点：第二次 = 急停（下一个事件就断）。',
+      '提示行分开写：「已请求停止…」与「已急停：下一次读到事件就断（残文照常落库）」。',
+      '停止收尾后弹「留哪一版」三选一（见停止留哪版）。'
+    ]
+  },
+  blank: {
+    h: '空会话',
+    ul: ['不摆假的欢迎卡，只说接下来会发生什么：写第一句存下去，会话就在那一刻建立。', '模型条显示 0% 占用。']
+  },
+  drawer: {
+    h: '会话抽屉',
+    ul: ['顶部用户块 + 搜索 + 会话列表（标题 / 预览 / 时间与模型）+ 底部助手切换与设置。', '选中行用 <code>surfaceContainerHigh</code>，悬停用 <code>surfaceContainer</code>。']
+  },
+  selecting: {
+    h: '多选模式',
+    ul: ['顶栏收成 取消 / 已选 N 条 / 更多 / 删除 四格；复制一族进「更多」面板。', '选中高亮盖住<strong>整块</strong>（含左侧节点圆点列），行首是勾选框；输入区隐藏。']
+  },
+  unique: {
+    h: '独特功能（底部面板）',
+    ul: ['顶部声明「这一页的改动跟随会话生效」必须在最上面。', '上下文档位与工具描述三态都用 chip；「补描述」是行内按钮。', '面板圆角 20 顶、<code>surfaceContainerHigh</code> 底，Compose 的 <code>ModalBottomSheet</code> 可直接实现。']
+  },
+  toolsheet: {
+    h: '工具详情（半屏弹窗）',
+    ul: ['标题用 note，副行是工具名 + 摘要；参数与结果各一块等宽 <code>surfaceContainer</code>。', '弹窗自己滚动，不把正文顶下去。']
+  },
+  msgmenu: {
+    h: '消息「更多」面板',
+    ul: ['翻译 / 重试 / 续话 / 编辑正文 / 编辑整条 / 复制 / 分享 / 创建分支 / 删除。', '破坏性动作压到最后、染 error 色。', '纯工具消息也有这一整排（D588），续话入口在这里。']
+  },
+  stopdialog: {
+    h: '停止后「留哪一版」',
+    ul: ['三选一：保留上一版 / 保留这一版 / 都保留；默认停在上一版。', '必须处理：点外面与返回键都不关。', '停止后一律弹（D588），不再只在关掉「允许生成新版本」时才问。']
+  },
+  settings: {
+    h: '设置根页',
+    ul: ['搜索在根页；每行只有标题 + chevron，不挂摘要（D485）。', '行高 52dp，圆角 16 的分组容器。']
+  },
+  appearance: {
+    h: '外观',
+    ul: ['主题三态（跟随系统 / 深色 / 浅色）+ 六档主色，只换主色、中性色不动。', '右上角工具栏可以切深浅与主色，整份预览会跟着变。']
+  },
+  debug: {
+    h: '调试&关于',
+    ul: ['日志 / 库体检 / 开源许可三行入口 + 原生层与版本只读信息。', '公式排版探针已删（D588）。']
+  }
+};
+
+const caption = document.getElementById('caption');
+function renderCaption(id){
+  const n = notes[id] || {h:'', ul:[]};
+  caption.innerHTML = '<h3>'+n.h+'</h3><ul>'+n.ul.map(x=>'<li>'+x+'</li>').join('')+'</ul>';
+}
+
+function show(id){
+  document.querySelectorAll('.navbtn').forEach(b=>b.classList.toggle('on', b.dataset.screen===id));
+  document.querySelectorAll('.screen').forEach(s=>{ s.hidden = s.dataset.view!==id; });
+  document.querySelectorAll('.think .live').forEach(el=>{ el.scrollTop = el.scrollHeight; });
+  renderCaption(id);
+}
+document.querySelectorAll('.navbtn').forEach(b=>b.addEventListener('click',()=>show(b.dataset.screen)));
+
+document.querySelectorAll('#themeSeg button').forEach(b=>b.addEventListener('click',()=>{
+  document.querySelectorAll('#themeSeg button').forEach(x=>x.classList.toggle('on',x===b));
+  document.documentElement.dataset.theme = b.dataset.theme;
+}));
+document.querySelectorAll('#accentSeg .swatch').forEach(s=>s.addEventListener('click',()=>{
+  document.querySelectorAll('#accentSeg .swatch').forEach(x=>x.classList.toggle('on',x===s));
+  if (s.dataset.accent==='default') delete document.documentElement.dataset.accent;
+  else document.documentElement.dataset.accent = s.dataset.accent;
+}));
+
+show('chat');
+</script>
+</body>
+</html>

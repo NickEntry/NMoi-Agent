@@ -1,0 +1,255 @@
+name: ci
+
+on:
+  # 文档进不了包（docs/notes/README 都是 .md），所以这类提交不重打 APK——
+  # APK 指纹那条提交正好是 `notes/build.md`，它本来也不该触发一次构建。
+  # **LICENSES/ 不能忽略**：它要进 assets/notices，缺了包就不合格。
+  push:
+    paths-ignore:
+      - '**.md'
+      - 'notes/**'
+      # 另两份 workflow 自己改自己，不该重打一次 APK。
+      # `scripts/**` **不忽略**：打包这一步就在跑其中几个（JNI 符号 / 7z / 图标 alias），
+      # 脚本坏了要在这里当场发现，而不是留到下一次"包看着正常、闸其实没跑"。
+      - '.github/workflows/verify.yml'
+      - '.github/workflows/android-check.yml'
+  pull_request:
+  workflow_dispatch:
+
+# 同一分支连着推几次时，旧的那一轮没有意义（它验的不是 HEAD）。取消掉既省分钟数，
+# 也让"最新那一次"更快拿到结论——本机不跑 cargo，结论速度就是全部。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  # 编译、clippy、 fmt、单元测试、内存回归、MSRV —— 全在 `verify.yml`（D497）。
+  #
+  # 为什么分开：本地设备不再跑 cargo（性能要给别的事用），所以"改完有没有编过"
+  # 这件事只在 CI 有答案。放一起会让"改 Rust → 等 8 分钟打 APK"变成唯一回路；
+  # 分开之后改 Rust 只跑 verify，改 Kotlin/资源才跑到这里。
+  #
+  # 这一份只留**出包**：编 .so、打 APK、把包里的东西逐样对账。
+  #
+  # 源码层面那些对账（图标 alias / 左滑顺序 / 页面底色 / 页边距 / ready 名单）与
+  # Kotlin 单测都在 `android-check.yml`（D499）——它们不该决定"这一个包能不能出"。
+  # Android：出 debug APK。debug 签名由构建机自己生成，不需要任何 secret；
+  # release 签名要 4 个 environment secret（见 notes/signing.md），那是下一步。
+  #
+  # 这个 job 里真正花时间的是三件事：用 cargo-ndk 编 arm64 的 .so、gradle 编 Kotlin、
+  # 再把包里的东西逐样对账（JNI 符号 / 声明 / 图标 alias / 四件运行时 / 包名）。
+  android:
+    name: android (debug apk)
+    runs-on: ubuntu-latest
+    # secrets 不能出现在 if 里，所以先映射成 env 再判空（D170）。
+    env:
+      KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      # 模型快照**每次构建现抓**（D525）：三个公开源合并 → 按 `data/model-rules.json`
+      # 修几条例外 → 打进 assets。为什么在构建期做而不是提交一份：
+      #   · 提交的那份永远是"上次谁手动跑了一次"的快照，过几天就旧；
+      #   · 谁也用不着记得去刷新它。
+      # 抓不到网**不失败**：退回仓库里那一份，`--keep-retired` 也用它，
+      # 所以已下架的老条目不会被一次抓取洗掉（快照只会长大）。
+      # 模型快照**每次构建现抓**（D525）：三个公开源合并 → 按 `data/model-rules.json`
+      # 修几条例外 → 打进 assets。为什么在构建期做而不是提交一份：
+      #   · 提交的那份永远是"上次谁手动跑了一次"的快照，过几天就旧；
+      #   · 谁也用不着记得去刷新它。
+      # 抓不到网**不失败**：退回仓库里那一份，`--keep-retired` 也用它，
+      # 所以已下架的老条目不会被一次抓取洗掉（快照只会长大）。
+      # 注意：**不用 heredoc**。`run: |` 里起 `python3 - <<'PY'` 会把块结构的缩进搅乱，
+      # 用 `python3 -c` 一行写完更稳。
+      - name: 抓模型快照（失败则用仓库里那一份）
+        run: |
+          set -euo pipefail
+          cp data/models.snapshot.json /tmp/previous.json
+          if python3 scripts/fetch_models.py --keep-retired /tmp/previous.json --out data/models.snapshot.json; then
+            echo "抓到了新的快照"
+          else
+            echo "::warning::抓模型快照失败，用仓库里那一份（它可能已经旧了）"
+            cp /tmp/previous.json data/models.snapshot.json
+          fi
+          python3 scripts/model_rules.py data/models.snapshot.json
+          python3 -c "import json;d=json.load(open('data/models.snapshot.json',encoding='utf-8'));print('快照',len(d['entries']),'条，fetched_at',d['provenance']['fetched_at'])"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          # 8.7 是 AGP 8.5.2 的下限；上限受 KGP 2.0.21（<=8.8）约束，两个都满足的只有 8.7/8.8。
+          gradle-version: '8.7'
+      # 原生层：用 cargo-ndk 编一份 arm64 的 .so 塞进 jniLibs。
+      # 只编 arm64-v8a：真机反馈之前多编一份（armv7/x86_64）只是让 job 慢一倍。
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: 装 cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: 编 .so（JNI 桥，arm64-v8a）
+        run: |
+          set -euo pipefail
+          # 两个环境变量必须是同一个 NDK：runner 上 HOME=30.x、ROOT=27.3，
+          # 不一致时 cargo-ndk 会先警告再按某个版本编，出了问题很难看出来用的是哪个。
+          NDK="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then NDK=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1); fi
+          export ANDROID_NDK_ROOT="$NDK"
+          export ANDROID_NDK_HOME="$NDK"
+          echo "NDK=$NDK"
+          # 注意：cargo-ndk 4.x 的 `-p` 是 cargo 的 --package，不是 platform。
+          # platform 只能写 `--platform`（写 `-p 26` 会变成"unknown package: 26"并 panic）。
+          cargo ndk -t arm64-v8a --platform 26 -o android/app/src/main/jniLibs \
+            build --release -p nmoi-ffi --features jni --locked
+          # 容器里的网络垫片（D226）：单独一个 .so，App 会把它复制进 rootfs。
+          cargo ndk -t arm64-v8a --platform 26 -o android/app/src/main/jniLibs \
+            build --release -p nmoi-netshim --locked
+          find android/app/src/main/jniLibs -type f -exec ls -l {} \;
+      # 符号对账：Kotlin 的 external fun 与 .so 里导出的 Java_* 必须一一对上。
+      # 这一步是"真实机上第一版就踩了"换来的——编译能过、装包能过，
+      # 只有点了按钮才报 No implementation found。
+      - name: JNI 符号对账
+        run: ./scripts/check_jni_symbols.sh android/app/src/main/jniLibs/arm64-v8a/libnmoi_ffi.so
+      # 先自述一遍环境：SDK 里到底装了哪些 platform / build-tools，
+      # 失败时不用靠猜是哪一件缺了。
+      - name: 环境自述
+        run: |
+          set -x
+          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<unset>}"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ls "$SDK/platforms" || true
+          ls "$SDK/build-tools" || true
+          gradle --version
+      # 固定签名（D170）：有 secret 就解到 $RUNNER_TEMP（不进工作树、不进 artifact），
+      # 没有就什么都不做——构建会退回 AGP 的 debug 签名，那种包只能本机随手试。
+      - name: 解出签名材料
+        if: env.KEYSTORE_B64 != ''
+        run: |
+          set -euo pipefail
+          umask 077
+          out="$RUNNER_TEMP/nmoi-release.jks"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$out"
+          test -s "$out"
+          {
+            echo "NMOI_KEYSTORE_PATH=$out"
+            echo "NMOI_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "NMOI_KEY_ALIAS=$KEY_ALIAS"
+            echo "NMOI_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+          # 只报"就位了"，不打印任何内容（口令由 Actions 自己打码，但别把机会留给它）。
+          echo "签名材料已就位：$out（$(stat -c%s "$out") 字节）"
+
+      - name: 打包 debug APK
+        run: gradle -p android :app:assembleDebug --no-daemon --stacktrace
+
+      # 签完必须**验**：这一步同时钉住"用的就是那把固定钥匙"。
+      # 指纹是证书的公钥摘要，不是秘密，写进仓库正好当闸。
+      - name: 验签（固定签名时）
+        run: |
+          set -euo pipefail
+          apk=$(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          want="1a29737e0241cba15f2e89d17731d22d176ecc32ef4250b77eafd249f80daaa4"
+          if [ -z "${NMOI_KEYSTORE_PATH:-}" ]; then
+            echo "没有签名材料：这个包是 debug 签名，装不上覆盖安装（预期之内）"
+            "$APKSIGNER" verify --print-certs "$apk" | grep -iE "DN:|SHA-256" || true
+            exit 0
+          fi
+          got=$("$APKSIGNER" verify --print-certs "$apk" \
+                | grep -i "certificate SHA-256 digest" | head -1 \
+                | sed 's/.*digest: *//' | tr -d ':' | tr 'A-Z' 'a-z')
+          echo "签名指纹：$got"
+          [ "$got" = "$want" ] \
+            || { echo "签名指纹不对：期望 $want。要么 secret 不是那把钥匙，要么它没被用上（D170）" >&2; exit 1; }
+          echo "固定签名 ✓"
+      - name: 产物清点
+        run: |
+          ls -l android/app/build/outputs/apk/debug/
+          count=$(find android/app/build/outputs/apk/debug -name '*.apk' | wc -l)
+          echo "APK 数量：$count"
+          [ "$count" -ge 1 ]
+      # D106：第三方声明必须随包走，而且必须在**签名之前**就在包里。
+      # 这条不做成"记得看一下"，做成闸：包里没有 assets/notices 就直接失败。
+      # 包名钉住（D116）：这一串事故的根就是"名字到底是什么"没人验。
+      # aapt2 直接读 APK 的 manifest，顺带确认启动入口是图标 alias 而不是 MainActivity。
+      # 包名钉住（D116）：这一串事故的根就是"名字到底是什么"没人验。
+      # 启动入口没法用 `dump badging` 验——aapt2 的 launchable-activity 只认 <activity>，
+      # 不认 <activity-alias>（我们正好全是 alias，输出是空的，被这道闸当场抓到过）。
+      # 所以直接读 APK 里的 manifest：alias 数量与名字。
+      - name: 包名与图标 alias 对账（D116 / D114）
+        run: |
+          set -euo pipefail
+          apk=$(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)
+          AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          echo "aapt2=$AAPT2"
+
+          pkg=$("$AAPT2" dump badging "$apk" | sed -nE "s/^package: name='([^']+)'.*/\1/p" | head -1)
+          echo "package=$pkg"
+          [ "$pkg" = "com.nmoi.agent" ] \
+            || { echo "APK 包名是 $pkg，应为 com.nmoi.agent（D116）" >&2; exit 1; }
+
+          tree=$("$AAPT2" dump xmltree --file AndroidManifest.xml "$apk")
+          aliases=$(printf '%s\n' "$tree" | grep -c 'E: activity-alias' || true)
+          echo "activity-alias 数量=$aliases"
+          [ "$aliases" -eq 8 ] \
+            || { echo "alias 应有 8 个（4 设计 × 黑白），实际 $aliases：桌面图标切换会失效" >&2; exit 1; }
+
+          for want in TerminalStarsDark WishingStarLight InfinityRingDark CodeStardustLight; do
+            printf '%s\n' "$tree" | grep -q "com.nmoi.agent.icon.$want" \
+              || { echo "APK 的 manifest 里找不到 alias $want" >&2; exit 1; }
+          done
+          echo "图标 alias 齐全 ✓"
+      - name: 声明进包对账（D106）
+        run: |
+          set -euo pipefail
+          apk=$(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)
+          echo "检查 $apk"
+          listing=$(unzip -l "$apk" | grep -E 'assets/notices/' || true)
+          printf '%s\n' "$listing"
+          missing=0
+          # 逐个**精确**比对最后一个字段（unzip 列表的末尾就是文件名）：
+          # 用 grep -F "assets/notices/LICENSE" 会同时命中 "assets/notices/LICENSES/…"，
+          # 于是 LICENSE 没进包也能通过——这正是这道闸最容易假绿的地方。
+          for want in LICENSE THIRD-PARTY-NOTICES.md LICENSES/ISC-lucide.txt LICENSES/MIT-lobe-icons.txt LICENSES/Apache-2.0.txt LICENSES/GPL-2.0.txt LICENSES/LGPL-3.0.txt LICENSES/BSD-3-Clause-libandroid-shmem.txt; do
+            printf '%s\n' "$listing" | awk -v w="assets/notices/$want" '$NF == w { found = 1 } END { exit !found }' \
+              || { echo "APK 里缺少 assets/notices/$want：第三方声明没进包（D106 / D127 / D128）" >&2; missing=1; }
+          done
+          if [ "$missing" -ne 0 ]; then
+            # 失败时把 assets 下到底有什么全打出来：上次就是因为文件放错了层级，
+            # 只看"缺哪个"不知道它其实在 assets/ 根上。
+            echo "--- APK 里 assets/ 的全部内容" >&2
+            unzip -l "$apk" | grep -E 'assets/' >&2 || echo "（assets 下一个文件都没有）" >&2
+            exit 1
+          fi
+          echo "声明齐全：$(printf '%s\n' "$listing" | grep -cE 'assets/notices/.+\..+') 个文件"
+      - name: 隔离环境运行时进包（D165 / D166）
+        run: |
+          set -euo pipefail
+          apk=$(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)
+          unzip -l "$apk" | grep -E 'lib/arm64-v8a/' || true
+          # 四件必须躺在 lib/arm64-v8a/ 里（原生库目录，安装时被解到可执行的位置），
+          # 不是 assets：Android 10 起 App 私有目录不许 exec，assets 那条路真机上是 error=13。
+          # 大小一起对账——"名字对、内容是 0 字节"是最容易漏过去的坏法。
+          for pair in "libnmoi_proot.so:259784" "libnmoi_proot_loader.so:18136" "libnmoi_talloc.so:33592" "libandroid-shmem.so:14432"; do
+            want=${pair%%:*}; size=${pair##*:}
+            got=$(unzip -l "$apk" | awk -v w="lib/arm64-v8a/$want" '$NF == w { print $1 }')
+            [ "$got" = "$size" ] \
+              || { echo "lib/arm64-v8a/$want 大小是 ${got:-缺失}，应为 $size（D165 / D166）" >&2; exit 1; }
+          done
+          echo "隔离环境运行时四件齐全 ✓"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nmoi-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
