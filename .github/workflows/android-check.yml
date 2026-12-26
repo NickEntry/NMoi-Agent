@@ -1,0 +1,73 @@
+name: android-check
+
+# 这一份管**源码层面**的对账与 Kotlin 单测，不产生产物。
+#
+# 为什么要与 `ci.yml` 分开（D499）：这些检查决定的是"代码对不对"，不是"这个包能不能出"。
+# 串在打包里有两个坏处——① 一条 `check_page_margins.py` 红了会连带 APK 也出不来，
+# 于是"看看新包"这件事被一条排版对账挡住；② 改一行 Kotlin 注释也要等 cargo ndk 编完
+# 整个 Rust 核心才轮到它。分开之后两条回路各自最短。
+#
+# 与 `verify.yml`（Rust）的分工：改 .rs 走那边，改 .kt / 资源走这边，改文档两边都不走。
+on:
+  push:
+    paths:
+      - 'android/**'
+      - 'scripts/**'
+      - 'LICENSES/**'
+      - '.github/workflows/android-check.yml'
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: android-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # 纯文本对账：不需要 JDK、不需要 gradle，几十秒。红了说明"某处写法漂了"，
+  # 而这些漂法**编译期全都看不出来**（每一条的来历见各自脚本的头注释）。
+  source:
+    name: 源码对账
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 设置分组的落点
+        run: python3 scripts/check_settings_groups.py
+      - name: 图标 alias（manifest / Kotlin / 偏好三处）
+        run: ./scripts/check_app_icon_aliases.sh
+      - name: 左滑删除的 Modifier 顺序（D376）
+        run: python3 scripts/check_swipe_row.py
+      - name: 页面底色（D408）
+        run: python3 scripts/check_page_background.py
+      - name: 页边距（D412）
+        run: python3 scripts/check_page_margins.py
+      - name: 页面 ready 名单（D476）
+        run: python3 scripts/check_page_ready.py
+
+  # Kotlin 侧：编译（类型检查）+ 纯逻辑单测。**不需要** Rust 的 .so——
+  # 这些用例只碰不依赖 JNI 的那几个类（VtParser / VtWidth / CacheSweep /
+  # AttachmentStage / TokenizerProfiles / RailJump 之类）。
+  kotlin:
+    name: kotlin（编译 + 单测）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          # 8.7 是 AGP 8.5.2 的下限；上限受 KGP 2.0.21（<=8.8）约束，两个都满足的只有 8.7/8.8。
+          gradle-version: '8.7'
+      - name: 编译 Kotlin（类型检查）
+        run: gradle -p android :app:compileDebugKotlin --no-daemon --stacktrace
+      - name: 单测
+        run: gradle -p android :app:testDebugUnitTest --no-daemon --stacktrace
+      - name: 失败时把测试报告交上来
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kotlin-test-report
+          path: android/app/build/reports/tests/
+          if-no-files-found: ignore
+          retention-days: 7

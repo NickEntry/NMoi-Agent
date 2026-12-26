@@ -1,0 +1,226 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+        <!-- 发请求：没有这条，connect() 在真机上直接 EPERM（2026-10-27 真机日志
+         "连接失败 127.0.0.1:<端口>: Operation not permitted"） -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- 读设备当前的 DNS（D173：容器要一份 /etc/resolv.conf）。这是普通权限，不需要用户授权，
+         但少了它 ConnectivityManager 直接抛 SecurityException——容器里就永远解析不出域名。 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- 录音（D519）：这一条是**运行时**权限，按「＋ → 音频」那一刻才要，
+         不是启动时要。没给时录音这一格点了会说"没有麦克风权限"，
+         相机那条路反而**不需要** CAMERA（走系统相机时由它自己拿）。 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- 没有麦克风的设备（少数平板/模拟器）不该被这条权限挡在门外。 -->
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+
+    <!-- 终端在后台跑命令时的常驻通知（D400）。Android 13+ 要用户授权；
+         没给时命令照跑，只是没有那颗通知（`TerminalNotifications.sync` 里 runCatching 兜住）。 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
+    <!-- 定时任务（D545）：手机重启之后闹钟全丢，要重挂一次。
+         这条是普通权限，装上就有；没有它的话，重启后那几条任务会静默停掉——
+         而用户看到的是"开着，但再也不发了"。 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- 精确定时（D545，Android 12+）。**不申请**：它会让"闹钟与提醒"那一栏
+         变成需要用户手动去系统设置里开的东西，而这一条对定时任务只是"准时与否"。
+         没这个权限时 `setExactAndAllowWhileIdle` 抛异常，代码会退回不精确的那一种
+         （`ScheduleAlarms.resync` 里 runCatching），代价是最多晚几十分钟，
+         而界面上本来就写着"可能晚几十分钟"。 -->
+    <!--
+      文件权限（D502）：系统 shell 要能看见 /sdcard。
+      11+ 走 MANAGE_EXTERNAL_STORAGE（"所有文件访问"），10 及以下是那两个运行时权限。
+      两个都写、都带 maxSdkVersion：不写上限的话 Play 会把 11+ 也当成要旧权限。
+    -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+
+    <application
+        android:name=".NmoiApp"
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_appicon_c4_dark"
+        android:roundIcon="@mipmap/ic_appicon_c4_dark"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:theme="@style/Theme.NMoi"
+        android:supportsRtl="true"
+        android:allowBackup="false">
+        <!-- allowBackup=false 是有意的：自动备份会把 SQLite 主库和 -wal 分两次搬走，
+             恢复时可能拿到一个"账没平"的库。数据要搬就自己走导出（D45 / storage::backup）。
+             不声明 configChanges：旋转时按默认重建 Activity，正好让面板自然收起来（D109）。
+             android:icon 必须有：桌面图标由下面 8 个 activity-alias 各带一份，
+             但**安装器、设置里的应用信息、崩溃对话框**读的是 application 这一层，
+             少了它就会显示安卓默认的机器人图标。
+             主 Activity 自己不带 LAUNCHER，否则桌面上会出现两个图标（D114）。
+             exported 必须是 true：alias 是导出的，它指向的 Activity 若不导出，
+             部分系统会直接抛 SecurityException——表现就是"点开就退"。 -->
+        <!-- 分享 / 打开方式 / 导出的 URI 通道（D511）。
+             用 FileProvider 而不是 `file://`：Android 7 起后者直接抛
+             `FileUriExposedException`。authority 与 `FileIntents.authority` 是同一串，
+             改一边就要改另一边（差一个字母的表现是"打开时是空文件"）。 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <!-- 终端前台服务（D400）：有命令在跑时把进程钉住，通知栏那颗就是它的凭据。 -->
+        <service
+            android:name=".ui.Terminal.TerminalService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 定时任务（D545）：闹钟响了走这里。**不导出**——只有本应用的
+             `PendingIntent` 会发这个 action，外面没有入口。 -->
+        <receiver
+            android:name=".ui.ScheduleReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.nmoi.agent.SCHEDULE_TICK" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 开机重挂（D545）：`AlarmManager` 的闹钟不过重启，不重挂就等于全停了。
+             只收 `BOOT_COMPLETED`，不收听 `QUICKBOOT_POWERON`（那几家厂商的私有广播
+             要靠 `RECEIVE_BOOT_COMPLETED` 之外的东西，收不到就算了——一次开机漏挂
+             会在用户下次打开应用时由 `ensureScheduled` 补上）。 -->
+        <receiver
+            android:name=".ui.ScheduleBootReceiver"
+            android:exported="true"
+            android:directBootAware="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- 由 scripts/gen_app_icons.py 生成（docs/ui/icons/app/manifest-aliases.xml），
+             改图标请改脚本再重跑，别在这里手改：alias 名要和 AppIconCatalog.kt 一字不差，
+             scripts/check_app_icon_aliases.sh 会对账。
+
+             这里是**全名**，不是 `.icon.X`：相对名对着 namespace（com.nmoi.agent）解析，
+             而 Kotlin 侧曾经照着 applicationId（com.NMoi.agent）拼，两者差 4 个字母，
+             运行期就是 "Component class ... does not exist"（2026-10-23 真机踩到）。
+             默认开的是「许愿终端 · 星群 · 黑底」= DEFAULT_DESIGN / DEFAULT_PLATE。 -->
+        <!-- 许愿星 · 环轨 · 黑底 -->
+        <activity-alias
+            android:name="com.nmoi.agent.icon.WishingStarDark"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_appicon_c2_dark"
+            android:exported="true"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <!-- 许愿星 · 环轨 · 白底 -->
+        <activity-alias
+            android:name="com.nmoi.agent.icon.WishingStarLight"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_appicon_c2_light"
+            android:exported="true"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <!-- 许愿终端 · 星群 · 黑底（默认） -->
+        <activity-alias
+            android:name="com.nmoi.agent.icon.TerminalStarsDark"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_appicon_c4_dark"
+            android:exported="true"
+            android:enabled="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <!-- 许愿终端 · 星群 · 白底 -->
+        <activity-alias
+            android:name="com.nmoi.agent.icon.TerminalStarsLight"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_appicon_c4_light"
+            android:exported="true"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <!-- 无限环 · 黑底 -->
+        <activity-alias
+            android:name="com.nmoi.agent.icon.InfinityRingDark"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_appicon_c5_dark"
+            android:exported="true"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <!-- 无限环 · 白底 -->
+        <activity-alias
+            android:name="com.nmoi.agent.icon.InfinityRingLight"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_appicon_c5_light"
+            android:exported="true"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <!-- 代码星屑 · 黑底 -->
+        <activity-alias
+            android:name="com.nmoi.agent.icon.CodeStardustDark"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_appicon_c6_dark"
+            android:exported="true"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <!-- 代码星屑 · 白底 -->
+        <activity-alias
+            android:name="com.nmoi.agent.icon.CodeStardustLight"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_appicon_c6_light"
+            android:exported="true"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+    </application>
+
+</manifest>

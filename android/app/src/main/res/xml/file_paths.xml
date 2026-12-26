@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FileProvider 的可分享范围（D511）。
+
+  `files-path path="."` 与 `cache-path path="."` 覆盖了 App 里所有可能被预览的文件：
+  工作区（`filesDir/workspace`）、会话目录（`filesDir/sessions`）、技能
+  （`filesDir/skills`）与解包/临时产物（`cacheDir`）。
+
+  为什么给这么宽：这些路径全在 App 私有目录里，"分享"这一步是用户自己按下去的；
+  收窄成某几个子目录的话，下一处新目录（比如以后新增的附件目录）会在"分享"时报
+  `IllegalArgumentException: Failed to find configured root`，而那句话看不出是配置问题。
+-->
+<paths>
+    <files-path name="files" path="." />
+    <cache-path name="cache" path="." />
+</paths>
