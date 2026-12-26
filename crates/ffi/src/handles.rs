@@ -138,7 +138,7 @@ pub(crate) fn insert_storage_counted(storage: Storage) -> (u64, bool) {
 /// 而进一个会话要读十几次——以前复用发生在最贵的那一步之后，等于白复用。
 pub(crate) fn reuse_storage_by_path(path: &str) -> Option<u64> {
     let target = PathBuf::from(path);
-    let mut guard = lock();
+    let guard = lock();
     let existing = guard.iter().find_map(|(id, handle)| {
         let entry = lock_handle(handle);
         match &*entry {
