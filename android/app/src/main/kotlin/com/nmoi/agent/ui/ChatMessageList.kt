@@ -532,6 +532,7 @@ internal fun MessageArea(
                 retryEnabled = retryEnabled,
                 onRetryMessage = onRetryMessage,
                 showActions = lastTextOfTurn,
+                onTranslateMessage = onTranslateMessage,
                 onOpenChange = onOpenChange,
                 onOpenAllChanges = onOpenAllChanges,
                 dividerAbove = dividerAbove,

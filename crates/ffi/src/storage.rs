@@ -25,7 +25,7 @@ use nmoi_storage::versions::VersionView;
 use nmoi_storage::{OpenOutcome, Storage};
 use serde_json::{json, Value};
 
-use crate::handles::{insert_storage_counted, remove_storage, with_storage};
+use crate::handles::{insert_storage_counted, remove_storage, reuse_storage_by_path, with_storage};
 use crate::json::{read_opt_str, read_str, run_json, FfiError, FfiResult};
 
 fn storage_error(error: impl std::fmt::Display) -> FfiError {
@@ -64,6 +64,18 @@ fn parse_role(text: &str) -> FfiResult<Role> {
 pub extern "C" fn nmoi_storage_open_json(path: *const c_char) -> *mut c_char {
     run_json(|| {
         let path = read_str(path, "path")?;
+        // 这个库已经开着：直接复用（D624）。以前是先 `Storage::open`（quick_check +
+        // 结构扫描）再查有没有同路径的句柄——最贵的那一步每次都白跑。
+        if let Some(handle) = reuse_storage_by_path(path) {
+            let device = with_storage(handle, |storage| Ok(storage.device_id().to_string()))?;
+            return Ok(json!({
+                "state": "ready",
+                "handle": handle,
+                "path": path,
+                "device_id": device,
+                "shared": true,
+            }));
+        }
         match Storage::open(path) {
             Ok(OpenOutcome::Ready(storage)) => {
                 let device = storage.device_id().to_string();

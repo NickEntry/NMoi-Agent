@@ -46,7 +46,7 @@ import androidx.compose.ui.unit.dp
 internal fun SendQueueSheet(
     sessionId: String,
     running: Boolean,
-    onSendNow: (String) -> Unit,
+    onSendNow: (QueuedSend) -> Unit,
     onClose: () -> Unit,
 ) {
     // 队列的任何变更都会让 version +1：界面据此重读（队列是进程级单例，不是 Compose state）。
@@ -136,12 +136,11 @@ internal fun SendQueueSheet(
                             enabled = !running && items.isNotEmpty(),
                             modifier = Modifier.fillMaxWidth(0.62f),
                             onClick = {
-                                val head = SendQueue.peek(sessionId)
-                                if (head != null) {
-                                    SendQueue.takeNext(sessionId)
-                                    SendQueue.block(sessionId, false)
-                                    onSendNow(head.text)
-                                }
+                                // 一次取队首（D624）：以前先 peek 再 takeNext，两下之间
+                                // 队列可能被别处改过，取到的和发出去的会是两条。
+                                val head = SendQueue.takeNext(sessionId) ?: return@WideButton
+                                SendQueue.block(sessionId, false)
+                                onSendNow(head)
                             },
                         )
                     }

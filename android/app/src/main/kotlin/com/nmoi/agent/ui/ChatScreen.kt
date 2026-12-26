@@ -1773,7 +1773,6 @@ internal fun ChatScreen(
                 busy = false
                 live = null
                 regenTarget = null
-        regenInPlace = false
                 regenInPlace = false
                 settling = false
                 reloadKey += 1
@@ -3141,17 +3140,25 @@ internal fun ChatScreen(
                 SendQueueSheet(
                     sessionId = sid,
                     running = TurnRunner.isRunning(sid),
-                    onSendNow = { text ->
+                    onSendNow = { queued ->
                         // 手动发队首：只在"这个会话没在请求"时允许（用户 2026-10-31 的口径）。
                         pending = PendingSend(
                             session = sid,
-                            text = text,
-                            at = System.currentTimeMillis(),
+                            text = queued.text,
+                            at = queued.at,
                         )
                         live = LiveReply(round = 0, running = true)
                         settling = false
                         busy = true
-                        TurnRunner.start(context, databasePath, sid, text)
+                        // 起不来（比如刚好有一轮在跑）就把这条放回队首（D624）：
+                        // 以前不管返回什么，消息就这么没了。
+                        if (!TurnRunner.start(context, databasePath, sid, queued.text)) {
+                            SendQueue.restore(sid, listOf(queued))
+                            pending = null
+                            live = null
+                            busy = false
+                            notice = "这一轮已经在跑了：消息放回队列"
+                        }
                         queueSheet = false
                     },
                     onClose = { queueSheet = false },

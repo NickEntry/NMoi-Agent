@@ -132,6 +132,29 @@ pub(crate) fn insert_storage_counted(storage: Storage) -> (u64, bool) {
     (id, false)
 }
 
+/// 这个路径的库**已经开着**就 +1 并返回句柄（D624）。
+///
+/// 要在 `Storage::open` **之前**查：开一次库要跑 `quick_check` + 结构级扫描，
+/// 而进一个会话要读十几次——以前复用发生在最贵的那一步之后，等于白复用。
+pub(crate) fn reuse_storage_by_path(path: &str) -> Option<u64> {
+    let target = PathBuf::from(path);
+    let mut guard = lock();
+    let existing = guard.iter().find_map(|(id, handle)| {
+        let entry = lock_handle(handle);
+        match &*entry {
+            Entry::Storage(storage, _) => (storage.path() == target.as_path()).then_some(*id),
+            _ => None,
+        }
+    });
+    let id = existing?;
+    if let Some(handle) = guard.get(&id) {
+        if let Entry::Storage(_, refs) = &mut *lock_handle(handle) {
+            *refs += 1;
+        }
+    }
+    Some(id)
+}
+
 pub(crate) fn insert_icons(packs: IconPacks) -> u64 {
     let id = next_id();
     lock().insert(id, Arc::new(Mutex::new(Entry::Icons(Box::new(packs)))));
