@@ -160,6 +160,24 @@ fn text_of(message: &Message) -> (String, Option<String>) {
     (message.content(), reasoning)
 }
 
+/// 单条消息的版本快照（D624）：`parts_json` 存普通块清单，不是整轮。
+///
+/// 只换一条（`replace_message`）的版本只能管这一条——存成整轮形状的话，
+/// 切版本时 `restore_turn_rows` 会按"最后一轮"去删，把后面的消息带走。
+fn version_of_message(message: &Message, no: i64) -> Result<VersionRow, StorageError> {
+    let (origin, reasoning) = text_of(message);
+    Ok(VersionRow {
+        no,
+        origin,
+        edited: None,
+        edited_by_tool: 0,
+        view: "raw".into(),
+        created_at: crate::validate::now_ms(),
+        reasoning,
+        parts_json: Some(crate::parts::snapshot(message.parts())?),
+    })
+}
+
 fn version_of(messages: &[Message], no: i64) -> Result<VersionRow, StorageError> {
     let anchor = messages
         .last()
@@ -209,6 +227,19 @@ impl Storage {
         let tx = self.conn.transaction()?;
         if !crate::repo::conversation_exists_in(&tx, session)? {
             return Err(StorageError::Inconsistent(format!("会话 {session} 不存在")));
+        }
+        // 后面还有别的用户轮次（分页只读了一部分、或者生成期间又发了话）→ 整轮替换
+        // 会把那些话一起删掉（D624）。宁可报错，也不替用户删他没看见的消息。
+        let later_user: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages
+                            WHERE conv_id = ?1 AND role = 'user' AND seq > ?2)",
+            params![session.to_string(), after.seq() as i64],
+            |row| row.get(0),
+        )?;
+        if later_user {
+            return Err(StorageError::Inconsistent(format!(
+                "消息 {after} 后面还有更新的对话：不能整轮替换（先翻到最新一页）"
+            )));
         }
 
         // 1. 旧的那一轮：整轮快照 + 它身上已有的版本行（第 2 次之后的重试）。
@@ -388,7 +419,7 @@ impl Storage {
             Vec::new()
         };
         let old_version = if keep_version {
-            Some(version_of(std::slice::from_ref(&old), 1)?)
+            Some(version_of_message(&old, 1)?)
         } else {
             None
         };
@@ -407,7 +438,7 @@ impl Storage {
                 }
             }
             let next = rows.last().map(|row| row.no + 1).unwrap_or(1);
-            rows.push(version_of(std::slice::from_ref(&unit.messages[0]), next)?);
+            rows.push(version_of_message(&unit.messages[0], next)?);
             while rows.len() as i64 > crate::versions::MAX_VERSIONS {
                 rows.remove(0);
             }
@@ -471,6 +502,19 @@ pub(crate) fn restore_turn_rows(
         StorageError::Inconsistent(format!("落点 {anchor} 不是消息 id：{error}"))
     })?;
     let session = parsed.session();
+    // 后面还有别的用户轮次 → 整轮删会带走不属于这一版的消息（D624）。
+    // 历史轮次的版本先不让切：止损，等"只换这一轮"的迁移做完再放开。
+    let later_user: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages
+                        WHERE conv_id = ?1 AND role = 'user' AND seq > ?2)",
+        params![session.to_string(), parsed.seq() as i64],
+        |row| row.get(0),
+    )?;
+    if later_user {
+        return Err(StorageError::Inconsistent(format!(
+            "消息 {anchor} 属于历史轮次：后面还有对话，不能整轮换回"
+        )));
+    }
     // 这一轮从哪儿开始：最后一条用户消息之后。
     let start: i64 = tx.query_row(
         "SELECT COALESCE(MAX(seq), 0) FROM messages

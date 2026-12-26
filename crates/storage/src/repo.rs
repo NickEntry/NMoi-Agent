@@ -2538,6 +2538,25 @@ impl Storage {
         Ok(changed > 0)
     }
 
+    /// 分界线盖住了几个单元（D624）：最后一个消息的 seq ≤ `after_seq` 的单元数。
+    ///
+    /// 以前在 FFI 那边是 `load_units(session)` 整条读出来再数——分页白做了。
+    pub fn count_units_upto(
+        &self,
+        session: SessionId,
+        after_seq: i64,
+    ) -> Result<usize, StorageError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM (
+                 SELECT unit_id, MAX(seq) AS last FROM messages
+                  WHERE conv_id = ?1 GROUP BY unit_id
+             ) WHERE last <= ?2",
+            params![session.to_string(), after_seq],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+
     pub fn load_dividers(&self, session: SessionId) -> Result<Vec<Divider>, StorageError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, after_seq, kind, note, created_at FROM dividers

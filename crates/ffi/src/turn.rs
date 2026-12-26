@@ -120,6 +120,10 @@ struct PartialText {
     reasoning: String,
     /// 第几次模型请求（从 1 起）。工具往返之后会 +1，界面据此清掉上一轮那截。
     round: u32,
+    /// 这一轮**累计**写了多少个字（D624）：缓冲区砍头之后总量还得接着涨，
+    /// 不然界面拿"总量 - 已有"算出来永远是 0，正文卡在 50 KB 不动。
+    text_total: u64,
+    reasoning_total: u64,
 }
 
 const PARTIAL_KEEP: usize = 50_000;
@@ -136,6 +140,8 @@ fn partial_new_round(session: &str) {
     slot.round += 1;
     slot.text.clear();
     slot.reasoning.clear();
+    slot.text_total = 0;
+    slot.reasoning_total = 0;
 }
 
 fn partial_append(session: &str, text: &str, reasoning: &str) {
@@ -144,6 +150,8 @@ fn partial_append(session: &str, text: &str, reasoning: &str) {
     }
     let mut table = partials_lock();
     let slot = table.entry(session.to_string()).or_default();
+    slot.text_total += text.chars().count() as u64;
+    slot.reasoning_total += reasoning.chars().count() as u64;
     slot.text.push_str(text);
     slot.reasoning.push_str(reasoning);
     // 太长就砍头：留着后面那截，界面反正只看尾部。
@@ -215,9 +223,9 @@ fn partial_tail(session: &str) -> (String, usize, String, usize) {
     };
     (
         tail(&slot.text),
-        slot.text.chars().count(),
+        slot.text_total as usize,
         tail(&slot.reasoning),
-        slot.reasoning.chars().count(),
+        slot.reasoning_total as usize,
     )
 }
 
@@ -275,15 +283,17 @@ struct Registration {
 
 impl Registration {
     fn new(session: &str) -> FfiResult<(Self, CancelFlag)> {
-        // 新一轮开始：把上一轮留在缓冲里的残字清掉，否则界面会先闪一下旧内容。
-        partial_reset(session);
         let mut table = registry_lock();
         if table.contains_key(session) {
+            // 忙的时候**不能**清缓冲（D624）：这一句只是来试一下，清掉的话
+            // 正在跑的那一轮的正文会被抹掉。
             return Err(FfiError::new(
                 "busy",
                 format!("会话 {session} 已经有一轮在跑了"),
             ));
         }
+        // 新一轮开始：把上一轮留在缓冲里的残字清掉，否则界面会先闪一下旧内容。
+        partial_reset(session);
         let flag = Arc::new(CancelState::default());
         table.insert(session.to_string(), flag.clone());
         Ok((
@@ -4116,6 +4126,24 @@ mod partial_tests {
         assert!(tail_text.ends_with('字'), "砍掉的应该是头不是尾");
         partial_reset(key);
         assert_eq!(partial_tail(key), (String::new(), 0, String::new(), 0));
+    }
+
+    #[test]
+    fn the_total_keeps_counting_after_the_buffer_is_trimmed() {
+        let key = "partial-test-d";
+        partial_reset(key);
+        let chunk = "a".repeat(20_000);
+        for _ in 0..4 {
+            partial_append(key, &chunk, "");
+        }
+        let (tail_text, total, _, _) = partial_tail(key);
+        assert_eq!(total, 80_000, "缓冲区砍头之后总量继续涨");
+        assert!(
+            tail_text.len() <= PARTIAL_TAIL,
+            "尾部窗口 {}B",
+            tail_text.len()
+        );
+        partial_reset(key);
     }
 
     #[test]

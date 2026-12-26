@@ -1285,18 +1285,20 @@ fn divider_json(
 /// 与 `effective_divider` 的区别：那个只给"生效的那一条"（最后一条），
 /// 而用户可能插了好几条——界面要能画每一条、也要能单独删某一条。
 fn dividers_of(storage: &Storage, session: SessionId) -> FfiResult<Vec<Value>> {
-    let units = storage.load_units(session).map_err(storage_error)?;
     let lines = storage.load_dividers(session).map_err(storage_error)?;
-    Ok(lines
-        .iter()
-        .map(|line| {
-            let covered = units
-                .iter()
-                .filter(|unit| unit.last_message().id.seq() <= line.after_seq)
-                .count();
-            divider_json(line, covered, 0)
-        })
-        .collect())
+    // 没有分界线就什么都不读（D624）：以前这里先 `load_units` 整条会话读一遍，
+    // 分页读 200 条、这里又把 5000 条拖回来。
+    if lines.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::with_capacity(lines.len());
+    for line in &lines {
+        let covered = storage
+            .count_units_upto(session, line.after_seq as i64)
+            .map_err(storage_error)?;
+        out.push(divider_json(line, covered, 0));
+    }
+    Ok(out)
 }
 
 /// 把一段单元序列化成界面那一份 JSON（正文 / 思考 / 工具 / 版本 / 附件都在这里）。

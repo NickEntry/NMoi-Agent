@@ -283,3 +283,116 @@ fn retrying_one_message_keeps_the_later_ones() {
     assert_eq!(versions.active, 2);
     assert_eq!(versions.shown, "a1 重写过");
 }
+
+/// 切一条**历史**消息的版本：只换这一条，后面的轮次一条都不能少（D624）。
+#[test]
+fn switching_a_version_of_an_older_message_keeps_the_later_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut storage = ready(&dir.path().join("nmoi.db"));
+    let session = storage
+        .create_conversation("历史版本", "device-a", "default")
+        .unwrap();
+    storage
+        .append_unit(session, &user_unit(session, 1, "u1"))
+        .unwrap();
+    storage
+        .append_unit(session, &text_unit(session, 2, "a1"))
+        .unwrap();
+    storage
+        .append_unit(session, &user_unit(session, 3, "u2"))
+        .unwrap();
+    storage
+        .append_unit(session, &text_unit(session, 4, "a2"))
+        .unwrap();
+
+    let fresh = text_unit(session, 2, "a1 第二版");
+    storage
+        .replace_message(session, &MessageId::new(session, 2), &fresh, true)
+        .unwrap()
+        .unwrap();
+
+    // 切回第 1 版：只换 a1 这一条，u2 / a2 还在。
+    storage
+        .switch_message_version(&MessageId::new(session, 2), 1, VersionView::Raw)
+        .unwrap();
+    let rows = shown(&storage, session);
+    assert_eq!(rows.len(), 4, "后面两条不能少：{rows:?}");
+    assert_eq!(rows[1].1, "a1");
+    assert_eq!(rows[2].1, "u2");
+    assert_eq!(rows[3].1, "a2");
+
+    // 再切回第 2 版。
+    storage
+        .switch_message_version(&MessageId::new(session, 2), 2, VersionView::Raw)
+        .unwrap();
+    let rows = shown(&storage, session);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[1].1, "a1 第二版");
+}
+
+/// 整轮替换：后面还有别的用户轮次时拒绝（D624）。
+#[test]
+fn a_whole_turn_retry_refuses_when_later_turns_exist() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut storage = ready(&dir.path().join("nmoi.db"));
+    let session = storage
+        .create_conversation("整轮替换", "device-a", "default")
+        .unwrap();
+    storage
+        .append_unit(session, &user_unit(session, 1, "u1"))
+        .unwrap();
+    storage
+        .append_unit(session, &text_unit(session, 2, "a1"))
+        .unwrap();
+    storage
+        .append_unit(session, &user_unit(session, 3, "u2"))
+        .unwrap();
+    storage
+        .append_unit(session, &text_unit(session, 4, "a2"))
+        .unwrap();
+
+    let fresh = vec![text_unit(session, 2, "重试后的 a1")];
+    let error = storage
+        .replace_turn(session, &MessageId::new(session, 1), &fresh, true)
+        .expect_err("后面还有轮次，应当拒绝");
+    assert!(error.to_string().contains("后面还有"), "{error}");
+    assert_eq!(shown(&storage, session).len(), 4, "一条都不该少");
+}
+
+/// 历史轮次的整轮版本快照：切版本要拒绝，不能把后面的轮次删掉（D624）。
+#[test]
+fn switching_an_older_turn_version_is_refused_instead_of_deleting_later_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut storage = ready(&dir.path().join("nmoi.db"));
+    let session = storage
+        .create_conversation("历史整轮", "device-a", "default")
+        .unwrap();
+    storage
+        .append_unit(session, &user_unit(session, 1, "u1"))
+        .unwrap();
+    storage
+        .append_unit(session, &text_unit(session, 2, "a1"))
+        .unwrap();
+    // 这一轮当时是最新的：整轮替换留下两个版本（整轮快照）。
+    let fresh = vec![text_unit(session, 2, "a1 重试")];
+    storage
+        .replace_turn(session, &MessageId::new(session, 1), &fresh, true)
+        .unwrap()
+        .unwrap();
+    // 后面又聊了两轮。
+    storage
+        .append_unit(session, &user_unit(session, 3, "u2"))
+        .unwrap();
+    storage
+        .append_unit(session, &text_unit(session, 4, "a2"))
+        .unwrap();
+
+    let error = storage
+        .switch_message_version(&MessageId::new(session, 2), 1, VersionView::Raw)
+        .expect_err("历史轮次不能整轮换回");
+    assert!(error.to_string().contains("历史轮次"), "{error}");
+    let rows = shown(&storage, session);
+    assert_eq!(rows.len(), 4, "后面的轮次还在：{rows:?}");
+    assert_eq!(rows[2].1, "u2");
+    assert_eq!(rows[3].1, "a2");
+}

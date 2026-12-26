@@ -886,6 +886,7 @@ impl Storage {
     /// 这个管"写完之后要不要记进日志"。真机上两个一起开。
     pub fn set_sync_dir(&mut self, dir: Option<PathBuf>) {
         self.sync_dir = dir;
+        crate::remember_sync(&self.path, self.sync_on, self.sync_dir.as_deref());
     }
 
     /// 把一条 op 追加进自己的日志。**尽力而为**：写不进去不让用户的动作回滚。
@@ -1027,6 +1028,7 @@ impl Storage {
     /// device_id 是 UUID"，闸一开就全红。真机上由同步页在打开同步时调它。
     pub fn set_sync_on(&mut self, on: bool) {
         self.sync_on = on;
+        crate::remember_sync(&self.path, self.sync_on, self.sync_dir.as_deref());
     }
 
     pub fn sync_on(&self) -> bool {

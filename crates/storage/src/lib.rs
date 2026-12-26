@@ -30,8 +30,10 @@ pub mod turnreplace;
 pub mod validate;
 pub mod versions;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags};
@@ -41,6 +43,34 @@ use uuid::Uuid;
 use crate::migrate::{MigrateError, SCHEMA_VERSION};
 use crate::repo::StorageError;
 use crate::validate::SemanticReport;
+
+/// 同步配置按**库路径**记（D624）：设置页拿一个句柄调 `set_sync_dir` / `set_sync_on`，
+/// 而真正写消息的是 `Storage::attach` 开出来的另一条连接——不共享的话，
+/// 同步页显示"开着"，实际写进去的 op 一条都没有。
+fn sync_registry() -> &'static Mutex<HashMap<PathBuf, (bool, Option<PathBuf>)>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, (bool, Option<PathBuf>)>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 记下这条库的同步配置（关且没有目录时删掉这一项）。
+pub(crate) fn remember_sync(path: &Path, on: bool, dir: Option<&Path>) {
+    let mut map = sync_registry()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if on || dir.is_some() {
+        map.insert(path.to_path_buf(), (on, dir.map(Path::to_path_buf)));
+    } else {
+        map.remove(path);
+    }
+}
+
+/// 这条库现在开着同步没有、目录在哪。
+fn sync_for(path: &Path) -> (bool, Option<PathBuf>) {
+    let map = sync_registry()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.get(path).cloned().unwrap_or((false, None))
+}
 
 /// 打开后的存储句柄。
 #[derive(Debug)]
@@ -157,13 +187,14 @@ impl Blocked {
     /// 结构级问题被放过去之后，读写仍可能给出错乱结果——这句话由界面负责说出来，
     /// 不靠这一层重复。
     pub fn accept(self) -> (Storage, SemanticReport) {
+        let (sync_on, sync_dir) = sync_for(&self.path);
         (
             Storage {
                 conn: self.conn,
                 path: self.path,
                 device: self.device,
-                sync_on: false,
-                sync_dir: None,
+                sync_on,
+                sync_dir,
             },
             self.report,
         )
@@ -179,13 +210,14 @@ impl Blocked {
         if after.has_blocking() {
             return Err(OpenError::Semantic { report: after });
         }
+        let (sync_on, sync_dir) = sync_for(&self.path);
         Ok((
             Storage {
                 conn: self.conn,
                 path: self.path,
                 device: self.device,
-                sync_on: false,
-                sync_dir: None,
+                sync_on,
+                sync_dir,
             },
             outcome,
         ))
@@ -232,12 +264,13 @@ impl Storage {
         let conn = Connection::open(&path)?;
         configure(&conn, OpenOptions::default())?;
         let device = ensure_device_id(&conn)?;
+        let (sync_on, sync_dir) = sync_for(&path);
         Ok(Self {
             conn,
             path,
             device,
-            sync_on: false,
-            sync_dir: None,
+            sync_on,
+            sync_dir,
         })
     }
 
@@ -321,12 +354,13 @@ impl Storage {
             }));
         }
 
+        let (sync_on, sync_dir) = sync_for(&path);
         Ok(OpenOutcome::Ready(Self {
             conn,
             path,
             device,
-            sync_on: false,
-            sync_dir: None,
+            sync_on,
+            sync_dir,
         }))
     }
 
