@@ -309,3 +309,43 @@ D555 修 `write_file` 漏了 `edit_file`（R-09），D567 修 `BackupImport` 漏
 | #2 | 性能 3 条 | 属实 | ① `BackupCrypto` 加密改流式（`CipherOutputStream`）/解密用 `Cipher.update` 分块，失败清理临时文件；② 草稿保存附件 data 单独落盘（按内容哈希复用），文字变化只重写文字那半；③ `collect_entries` 只在最外层排序一次（递归里不排），保持"目录在前、路径序"断言 | **已做**（D598，2026-12-24）：三条全修——`.part` 流式加解密、`draft-att-<sha256>` 按哈希复用、排序挪到 `list_dir` 最外层；verify/android-check/ci 绿，APK 23,186,226 / ce66aed8；真机未验 |
 | #3 | ChatScreen 拆分 | 数字属实 | 先补行为测试（新建会话首发送/创建失败/快速切会话/旋转/生成中离开），再把草稿加载保存、发送与失败恢复收进一个组件，再拆生成任务生命周期，最后拆 UI | **已做（六刀）**（D599 / D601 / D602 / D603 / D604 / D605，2026-12-24）：① 草稿/发送前后状态 → `ChatDraftController` + 5 条 JVM 单测；② 生成任务事件迁移 → `ChatTurn` + 8 条单测；③ 附件与消息媒体 → `ChatAttachments.kt`；④ 输入区 → `ChatComposer.kt`；⑤ 消息列表与渲染 → `ChatMessageList.kt`；⑥ 面板与对话框（工具/工作区/上下文图片/＋/压缩/思考速度/分享/编辑版本/停止/删除确认/顶栏/滑键/ModelBar 等 63 个声明）→ `ChatPanels.kt`。ChatScreen 10,191 → 3,717 行（只剩 `ChatScreen` 本体：状态编排 + 布局）；D610 又把 watchdog/对账收尾收进 `ChatTurn.onStuck` + `missedNotice`（+2 条单测）；旋转/生成中离开仍靠真机 |
 | #4 | 退化检测 2 条 | 属实 | ① 无空格文本按字符（或 CJK 二元组）兜底词化，给正常中文长文/代码样本测误报；② `StreamMonitor` 改成跟 `find_repeat` 同一步长（或让 `find_repeat` 认滑动窗口），补多词/单词/中断后重启对照测试；③ 明确**是否接入生成链路**——现在 `degenerate` 只有 `pub mod`，没有任何调用点 | **已做**（D597，2026-12-24）：三条全修——CJK 单字词化、流式与整段同判据、接入 `run_turn` 流式/非流式与 FFI；verify/ci 绿，APK 23,182,694 / 9ad37f00；真机未验。尾项（D600）：FFI 压缩输入改用 `load_window().units_with_summary()`（二次压缩带上一次摘要），`compress_e2e` 加二次压缩用例 |
+
+---
+
+## 八、外部审查（2026-12-27，基线 `a53697b`）的处置与下一轮
+
+另一模型对 version 1.0 的只读 review（数据丢失 4 条 + 掉帧 12 条 + 其它 12 条），逐条核过**全部属实**。
+处置在 `notes/decisions.md` D624 / D625 / D626。
+
+**已做**（D624–D626）：
+- 数据：历史版本切换不再删后续轮次（`restore_turn_rows` 守卫 + `replace_message` 单条快照）、
+  分页重试/续话的尾部判断（Kotlin `hasNewer` + Rust `replace_turn` 守卫）、
+  队列接力所有权（`Running(job, token)`）、失败时附件回填、`loadAfter` 句柄泄漏、
+  JSON null、PageCache 加锁 + 代次、托管 reconcile 只在没在跑时清、同步配置按库路径共享、
+  流式总量按字符累计、`partial_reset` 挪到忙判断之后、换轮只收本轮 done。
+- 掉帧：开库先复用句柄（`reuse_storage_by_path`，不再每次 quick_check）、
+  `dividers_of` 不再全量 `load_units`、`loadPage/loadAfter/load/预载` 切 IO、
+  动画 alpha 走 `graphicsLayer`（`PulsingText`）、滚动目标括号、工具摘要正则提常量 + remember、
+  日志后台写盘（`LogFile` 队列 + `nmoi-log` 线程）、图片缓存按字节（32 MiB）、
+  待发图预览采样解码 + 后台、流式 Markdown 后台解析（`StreamingMarkdownBody`）+ 80ms 节流、
+  `turn_busy` 的 `done` 改增量（`nmoi_turn_busy_since_json`，JNI 121）、
+  benchmark（非 debug、不混淆）构建 + CI 产物 `nmoi-benchmark-apk`。
+- 小接线：`UnitBlock` 补 `onTranslateMessage`、`SendQueueSheet` 一次 `takeNext`、
+  手动发队首失败回队列、删重复 `regenInPlace = false`。
+
+**下一轮按这个顺序**：
+1. **聊天页状态域拆分**：`live`/`draft` 现在按值传进 `MessageArea`/`Composer`，
+   每 token / 每键重组整个 `ChatScreen`（3808 行）。把 `live`、`draft` 改成 `State` 传下去，
+   只让读它的那一层重组；`meterStamp` 里的 `draft.length` 用 `snapshotFlow` 读。
+2. **长消息块级虚拟化**：`MarkdownBody` 现在把整条消息的块铺在一个 `Column` 里，
+   一条 2 万字回答内部不虚拟化；表格 200×8 会逐个 `TextMeasurer.measure`。
+3. **备份覆盖恢复顺序**（review #27）：先解包到暂存 → 验证 → 留回滚副本 → 再替换，
+   现在 `clearKind` 在 `copyTo` 之前。
+4. **自动压缩读 UI 缓存**（review #25）：`AutoCompress` 读 `ContextMeter`（400ms 防抖、
+   切会话清空），改成从已提交的会话版本现算。
+5. **发送成功按内容判断**（review #23）：`wasUserTextSaved` 用最后一条用户消息的正文比，
+   改成请求 id（要加列，schema v28）。
+6. **真机回归**：`notes/verification-sheet.md` 的 V267–V270（代理 PEM、许可证页、同步整条
+   含 SAF 追加、清理缓存）；性能用 `/workspace/NMoi-Agent-benchmark.apk` 测。
+7. 老遗留：蜜罐诱饵（低）、唱歌引擎运行时（大，真机）、本地推理（大）、R8（benchmark 已关混淆，
+   开 R8 前要真机验反射/JNI）。
