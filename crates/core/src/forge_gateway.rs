@@ -1159,7 +1159,7 @@ Expect: 100-continue\r\n\r\n",
             "要记一条蜜罐审计：{rows:?}"
         );
         assert!(
-            rows.iter().any(|row| row.label().starts_with("⚠")),
+            rows.iter().any(|row| row.label().starts_with('⚠')),
             "界面上那一行要显眼：{rows:?}"
         );
         gateway.stop();
