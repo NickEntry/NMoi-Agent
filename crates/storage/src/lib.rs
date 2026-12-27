@@ -656,7 +656,7 @@ mod tests {
         let path = dir.path().join("app.db");
         let mut storage = open_ready(&path);
         let (session, unit) = seed(&mut storage);
-        let message = unit.messages[0].id;
+        let message = unit.messages[0].id.clone();
 
         assert!(!storage.turn_request_saved("req-1").unwrap());
         storage
