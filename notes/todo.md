@@ -24,7 +24,7 @@
 | 4 | ~~rootfs shim + `/etc/gitconfig`（A 方案）~~ | **已完成**（D549，换成 `insteadOf`） | 容器里 `git clone/fetch/push` 可用，令牌不进容器 |
 | 5 | ~~透明 TLS 代理（B 方案）~~ | **不需要了**（D549） | 明文端点把"终结 TLS"整个去掉了 |
 | 6 | ~~SSH agent 转发（C 方案）~~ | **明确不做**（D549） | HTTP 已覆盖 clone/fetch/push |
-| 7 | 蜜罐诱饵 | 未开始 | 被使用即告警。**优先级低**：D549 之后容器里根本没有凭据可钓 |
+| 7 | 蜜罐诱饵 | **已完成**（D633） | 容器里三份诱饵凭据（`~/.git-credentials` / `~/.netrc` / `~/.config/gh/hosts.yml`）+ 网关认出来就 403 并记 `honeypot` 审计 |
 | 8 | storage 的 L3 新检查：库里出现疑似明文凭据即报警并**原地脱敏** | **已完成**（D553） | `crates/storage/src/validate.rs` 的 `check_secrets` + `heal.rs` 的 `RedactSecrets`；单独一块 `Block::Secrets`；redact 从 6 类补到 12 类 |
 | 9 | Linux systemd-creds / Windows DPAPI | 设计已定 | 只做 Android，这两条不动 |
 
@@ -342,10 +342,13 @@ D555 修 `write_file` 漏了 `edit_file`（R-09），D567 修 `BackupImport` 漏
 **已做**（D632，2026-12-28）：发送失败按请求 id 判用户消息落库没有（`turn_requests` 表，
 schema **v28**，JNI 122；`wasUserTextSaved` → `wasRequestSaved`；真机未验）。
 
+**已做**（D633，2026-12-28）：P7.5 第 7 步蜜罐——容器里三份诱饵凭据，网关认出来就 403 +
+`honeypot` 审计；真机未验（verification-sheet 196）。
+
 **下一轮按这个顺序**：
 1. **真机回归**：`notes/verification-sheet.md` 的 V267–V270（代理 PEM、许可证页、同步整条
    含 SAF 追加、清理缓存）、193（debug/release 互装）、194（覆盖导入回滚）、195（请求 id
-   与 v27→v28 迁移）；性能用 `/workspace/NMoi-Agent-release.apk` 测（debug 对照
-   `/workspace/NMoi-Agent-debug.apk`，两包同签名可互相覆盖安装）。
-2. 老遗留：蜜罐诱饵（低）、唱歌引擎运行时（大，真机）、本地推理（大）、R8（release 仍关混淆，
+   与 v27→v28 迁移）、196（蜜罐诱饵）；性能用 `/workspace/NMoi-Agent-release.apk` 测
+   （debug 对照 `/workspace/NMoi-Agent-debug.apk`，两包同签名可互相覆盖安装）。
+2. 老遗留：唱歌引擎运行时（大，真机）、本地推理（大）、R8（release 仍关混淆，
    开 R8 前要真机验反射/JNI）。

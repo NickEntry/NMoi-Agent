@@ -13737,3 +13737,31 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   release **17,978,540 / 4f39328130114a903a4a846d96c206ec8f91e30f7e164afa0e134dbe03a8c3e4**；
   两包七样/四件齐全、`cmp` 一致、JNI 122、versionName 1.0 / versionCode 1。
 - 真机未验：v27→v28 迁移首开、同一句话发第二遍失败时字还回输入框（verification-sheet 195）。
+
+## D633 容器里的诱饵凭据与网关蜜罐告警（2026-12-28）
+
+- **P7.5 第 7 步（蜜罐 / L4）**：`notes/secrets.md` 说的"在容器看得见但不该碰的位置放诱饵凭据，
+  被使用就打点"。D549 之后真令牌不进容器，所以容器里能读到的令牌**只可能是诱饵**。
+- 新 `crates/core/src/honeypot.rs`：`DECOY_TOKEN = ghp_NMOIDECOY000000000000000000000000000`
+  （长得像 GitHub PAT，但不对应任何真令牌）；`contains_decoy(text)`；`decoy_files()`
+  给三份文件（相对 `/root`）：`.git-credentials` / `.netrc` / `.config/gh/hosts.yml`。
+- 网关（`forge_gateway.rs`）：`serve` 在**前缀检查之前**先看请求里有没有诱饵
+  （`Authorization` 等任一头的值、或者 URL 里的 userinfo）→ 有就记
+  `AuditRow::honeypot(at, where)`（`action = "honeypot"`、`allowed=false`、
+  `label()` 以 `⚠` 开头）并回 403，**不转发**。测试两条：头里带诱饵、URL 里带诱饵。
+- FFI：`nmoi_forge_gateway_start_json` 的出参多一个 `decoys: [{path, text}]`
+  （令牌只在 core 里有一份，界面不另拼）。**不加 JNI**（JNI 仍 122）。
+- Kotlin：`ForgeRepository` 跟着网关起停记 `runningDecoys`（`decoys()`）；
+  `EnvirConfig.refreshGitconfig` 多了 `writeDecoys(rootfs)`——写进 rootfs 的 `/root/` 下，
+  内容没变不写（`writeIfChanged` 同时给 gitconfig 用）；网关没在跑就把旧的删掉
+  （不留没人盯着的假凭据）。`ForgeScreen` 的「看审计」如果看到 `honeypot` 行，
+  提示那一行显示「⚠ 诱饵令牌被用过：容器里有人在找凭据」。
+- 单测：core honeypot 2 条（三份文件都带同一个令牌、真令牌不误判）；
+  gateway 2 条（头 / URL 带诱饵 → 403 + 审计 + 不转发）。
+- 第一次 `verify` 红：clippy `single_char_pattern`（测试里 `starts_with("⚠")`），
+  改 `'⚠'`（`c045551`）。
+- CI：`verify` 52185542698 绿、`ci` 52185542739 绿、`android-check` 52183554554 绿。
+  APK debug **23,436,962 / b6f2ab79c89593c9c553c4321b8eed160a6ed7738d3a235e3d3bd018959e5d0f**；
+  release **17,982,140 / 427fc8ea116902dd99bdf17e77a179c6440113e36b6a3272394db46eb9b87b47**；
+  两包七样/四件齐全、`cmp` 一致、JNI 122、versionName 1.0 / versionCode 1。
+- 真机未验：容器里那三份文件看得到、拿诱饵敲网关回 403 且审计出 ⚠（verification-sheet 196）。
