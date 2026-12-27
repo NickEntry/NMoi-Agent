@@ -83,7 +83,7 @@ schema   v27（未变）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
           assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
-          `cmp` 与下载件一致（23,409,838 / 0c717270）
+          `cmp` 与下载件一致（23,413,446 / 4c56b17c）
 快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525）
 词表      assets/tokenizers/builtin-1017.json 在包里
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里
