@@ -470,21 +470,24 @@ internal fun MessageArea(
                 return@itemsIndexed
             }
             // 只换这一条（D284）：目标那一条让位给正在长的那份，其余照常画。
+            // 长消息拆成多段（D629）时只有第一段画 live，其余段直接让位。
             val streamingHere = inPlaceRegen && hasLive &&
                 (row as? ChatRow.Single)?.unit?.messages?.any { it.id == regenTarget } == true
             if (streamingHere) {
-                val current = live.value
-                if (current != null) {
-                    LiveReplyRow(
-                        reply = current,
-                        onDismissCut = onDismissCut,
-                        thinkingOpen = liveThinkingOpen,
-                        onToggleThinking = onToggleLiveThinking,
-                        onOpenCall = onOpenRunningCall,
-                        onOpenDoneCall = onOpenDoneCall,
-                        finishedThinkingOpen = finishedThinkingOpen,
-                        onToggleFinishedThinking = onToggleFinishedThinking,
-                    )
+                if (((row as ChatRow.Single).mdPart?.index ?: 0) == 0) {
+                    val current = live.value
+                    if (current != null) {
+                        LiveReplyRow(
+                            reply = current,
+                            onDismissCut = onDismissCut,
+                            thinkingOpen = liveThinkingOpen,
+                            onToggleThinking = onToggleLiveThinking,
+                            onOpenCall = onOpenRunningCall,
+                            onOpenDoneCall = onOpenDoneCall,
+                            finishedThinkingOpen = finishedThinkingOpen,
+                            onToggleFinishedThinking = onToggleFinishedThinking,
+                        )
+                    }
                 }
                 return@itemsIndexed
             }
@@ -520,6 +523,7 @@ internal fun MessageArea(
                 showHeader = showHeader,
                 hideReasoning = row.hideReasoning,
                 slice = row.slice,
+                mdPart = row.mdPart,
                 onOpenTool = onOpenTool,
                 liveThinkingOpen = liveThinkingOpen,
                 onToggleLiveThinking = onToggleLiveThinking,
@@ -1073,6 +1077,8 @@ internal fun UnitBlock(
     hideReasoning: Boolean = false,
     /** 这一行画单元的哪一半（D258 折行之后，工具那一轮里也有正文与思考）。 */
     slice: UnitSlice = UnitSlice.Whole,
+    /** 长消息按块拆开时，这一行画哪一段（D629）；`null` = 整条。 */
+    mdPart: MdPart? = null,
     /** 单独一条工具单元：点开也是弹窗，不是就地展开。 */
     onOpenTool: (ChatUnit, ToolCallArg) -> Unit = { _, _ -> },
     /** 这一轮正在写的思考展开没有（0.15ak）。 */
@@ -1202,6 +1208,7 @@ internal fun UnitBlock(
                         AssistantMessage(
                             message = message,
                             showHeader = false,
+                            mdPart = mdPart,
                             liveThinkingOpen = liveThinkingOpen,
                             onToggleLiveThinking = onToggleLiveThinking,
                             onOpenRunningCall = onOpenRunningCall,
@@ -1423,6 +1430,8 @@ internal fun AssistantMessage(
     message: ChatMessage,
     /** 抬头由 [UnitBlock] 统一画（思考卡/工具卡要排在它下面），所以这里默认不画。 */
     showHeader: Boolean = false,
+    /** 长消息按块拆开时，这一行画哪一段（D629）；`null` = 整条。 */
+    mdPart: MdPart? = null,
     selecting: Boolean,
     isSelected: Boolean,
     onLongPress: () -> Unit,
@@ -1470,7 +1479,22 @@ internal fun AssistantMessage(
         if (showHeader) AssistantHeader(createdAt = message.createdAt)
         // 空正文什么都不画（2026-11-06 用户："（空消息）"不该出现）。
         // 工具那一轮的正文本来就是空的——它只有思考与工具，那两样已经画在上面了。
-        if (message.content.isNotBlank()) {
+        val lastPart = mdPart == null || mdPart.index == mdPart.total - 1
+        if (mdPart != null) {
+            MarkdownBlocksView(
+                blocks = mdPart.blocks,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    // 段与段之间 LazyColumn 已经隔了 4dp；补 2dp 凑成块间那 6dp。
+                    .padding(top = if (mdPart.index == 0) 6.dp else 2.dp)
+                    .pointerInput(selecting, message.id) {
+                        detectTapGestures(
+                            onTap = { onTap() },
+                            onLongPress = { onLongPress() },
+                        )
+                    },
+            )
+        } else if (message.content.isNotBlank()) {
             MarkdownBody(
                 text = message.content,
                 modifier = Modifier
@@ -1484,7 +1508,7 @@ internal fun AssistantMessage(
                     },
             )
         }
-        if (message.incomplete) {
+        if (message.incomplete && lastPart) {
             Text(
                 text = "未完成 · 这一轮被中断",
                 style = MaterialTheme.typography.labelSmall,
@@ -1494,14 +1518,14 @@ internal fun AssistantMessage(
         }
         // 变更卡片（D372 / D383）：**回答结尾、动作行之前**。
         // 用户原话：「在助手消息的结尾加上文件变动」。没有变更就不画（不写"无文件变更"）。
-        if (message.changes.isNotEmpty()) {
+        if (message.changes.isNotEmpty() && lastPart) {
             ChangeChips(
                 changes = message.changes,
                 onOpenAll = { onOpenAllChanges?.invoke(message.changes) },
                 onOpenFile = { row -> onOpenChange?.invoke(row) },
             )
         }
-        if (showActions) {
+        if (showActions && lastPart) {
             MessageActionRow(
                 mine = false,
                 // 用量（D442）：只在"正常请求结束的那条助手消息"上出现一行。

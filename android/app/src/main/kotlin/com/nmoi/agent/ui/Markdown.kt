@@ -73,6 +73,9 @@ import kotlinx.coroutines.withContext
  */
 internal enum class MdKind { Paragraph, Heading, Code, Bullet, Numbered, Quote, Rule, Table }
 
+/** 表格列宽估算最多量多少行（D629）：超长的表只量前这么多行。 */
+private const val TABLE_MEASURE_ROWS = 24
+
 internal enum class MdAlign { None, Left, Center, Right }
 
 internal data class MdTable(
@@ -458,6 +461,19 @@ internal fun MarkdownBody(
     color: Color = Color.Unspecified,
 ) {
     val blocks = remember(text) { parseMarkdown(text) }
+    MarkdownBlocksView(blocks = blocks, modifier = modifier, color = color)
+}
+
+/**
+ * 画一份**已经解析好**的块（D629）：长消息按块拆成多段之后，每一段只拿自己那几块。
+ * 与 [MarkdownBody] 只差解析这一步。
+ */
+@Composable
+internal fun MarkdownBlocksView(
+    blocks: List<MdBlock>,
+    modifier: Modifier = Modifier,
+    color: Color = Color.Unspecified,
+) {
     val codeBackground = MaterialTheme.colorScheme.surfaceContainer
     // 行内代码的底色**要淡得多**：块级代码是一整块面，行内只是一两个词。
     // 用同一个色会变成"荧光笔划在字上"，一换行就是两截色块（2026-10-27 真机看着像鬼画符）。
@@ -811,6 +827,8 @@ private fun TableBlockView(
         fun consider(cells: List<RichInline>, style: TextStyle) {
             cells.forEachIndexed { i, cell ->
                 if (i >= cols) return@forEachIndexed
+                // 这一列已经顶到上限了：再量也宽不了（D629）。
+                if (widths[i] >= maxCellPx) return@forEachIndexed
                 val measured = measurer.measure(
                     cell.text,
                     style,
@@ -822,7 +840,8 @@ private fun TableBlockView(
             }
         }
         consider(headerCells, headerStyle)
-        rowCells.forEach { consider(it, cellStyle) }
+        // 大表只量前 TABLE_MEASURE_ROWS 行：200×8 全量量是 1600 次，滑到这里就掉帧（D629）。
+        rowCells.take(TABLE_MEASURE_ROWS).forEach { consider(it, cellStyle) }
         widths
     }
 

@@ -21,6 +21,8 @@ internal sealed interface ChatRow {
         val hideReasoning: Boolean = false,
         /** 这一行画单元的哪一半（D258 折行之后，工具那一轮里也有正文与思考）。 */
         val slice: UnitSlice = UnitSlice.Whole,
+        /** 长消息按块拆开时，这一行画哪一段（D629）；`null` = 整条一条画。 */
+        val mdPart: MdPart? = null,
     ) : ChatRow
 
     /** 连续的过程项（思考 / 工具），至少两个。 */
@@ -37,6 +39,26 @@ internal sealed interface ChatRow {
 
 /** 一个单元被画成哪一半：整条 / 只有正文与思考 / 只有工具。 */
 internal enum class UnitSlice { Whole, TextOnly, ToolsOnly }
+
+/**
+ * 长消息按块拆出来的一段（D629）。
+ *
+ * 一条 2 万字回答以前整条铺在一个 `Column` 里：进了视口就一次组合全部块。
+ * 拆成多行之后（同一个 `LazyColumn`，不嵌套），只有看得见的那几段在组合。
+ */
+internal data class MdPart(
+    val blocks: List<MdBlock>,
+    /** 第几段（0 起）。 */
+    val index: Int,
+    /** 一共几段。 */
+    val total: Int,
+)
+
+/** 超过这个字数才拆（D629）：短消息拆行只是白多几个 item。 */
+internal const val MD_SPLIT_MIN_CHARS = 4000
+
+/** 每段的目标字数（按块累计，不会把一块拆开）。 */
+private const val MD_PART_CHARS = 1600
 
 /** 过程项：一个思考块，或者一次工具往返。 */
 internal data class ProcessItem(
@@ -125,7 +147,77 @@ internal fun buildRows(units: List<ChatUnit>): List<ChatRow> {
         rows += ChatRow.Single(unit)
     }
     flush()
-    return rows
+    return splitLongRows(rows)
+}
+
+/**
+ * 长消息块级虚拟化（D629）：把一块超过 [MD_SPLIT_MIN_CHARS] 的正文按块拆成多行。
+ *
+ * 拆出来的每一行还是 `ChatRow.Single`（同一个 unit），只是带着 [MdPart]：
+ * 抬头只在第一段、动作行只在最后一段、位置键只认第一段（`messageStarts` 看上一行是不是
+ * 用户消息，拆出来的后几段上一行是助手侧，自然不算起点）。
+ */
+internal fun splitLongRows(rows: List<ChatRow>): List<ChatRow> {
+    val out = ArrayList<ChatRow>(rows.size)
+    for (row in rows) {
+        if (row !is ChatRow.Single || row.slice == UnitSlice.ToolsOnly) {
+            out += row
+            continue
+        }
+        val message = row.unit.messages.singleOrNull()
+        if (message == null || message.isUser || message.isThinking || row.unit.broken != null) {
+            out += row
+            continue
+        }
+        if (message.content.length < MD_SPLIT_MIN_CHARS) {
+            out += row
+            continue
+        }
+        val parts = chunkBlocks(parseMarkdown(message.content), MD_PART_CHARS)
+        if (parts.size <= 1) {
+            out += row
+            continue
+        }
+        parts.forEachIndexed { index, blocks ->
+            out += row.copy(
+                hideReasoning = row.hideReasoning || index > 0,
+                mdPart = MdPart(blocks = blocks, index = index, total = parts.size),
+            )
+        }
+    }
+    return out
+}
+
+/** 把块按字数贪心分组（单块再大也自成一段，不切块）。 */
+private fun chunkBlocks(blocks: List<MdBlock>, maxChars: Int): List<List<MdBlock>> {
+    val out = ArrayList<List<MdBlock>>()
+    var current = ArrayList<MdBlock>()
+    var chars = 0
+    fun flush() {
+        if (current.isNotEmpty()) {
+            out += current
+            current = ArrayList()
+            chars = 0
+        }
+    }
+    for (block in blocks) {
+        val weight = blockChars(block)
+        if (current.isNotEmpty() && chars + weight > maxChars) flush()
+        current += block
+        chars += weight
+    }
+    flush()
+    return out
+}
+
+private fun blockChars(block: MdBlock): Int {
+    var n = block.text.length + block.lang.length
+    block.table?.let { table ->
+        n += table.header.sumOf { it.length }
+        for (row in table.rows) n += row.sumOf { it.length }
+    }
+    for (child in block.children) n += blockChars(child)
+    return n
 }
 
 /** 工具那一轮的正文（一条消息一轮，所以取第一条非思考消息）。 */
@@ -252,7 +344,8 @@ internal fun messageStarts(rows: List<ChatRow>): List<Int> {
  */
 internal fun rowKey(row: ChatRow): String = when (row) {
     is ChatRow.Process -> "g:${row.key}"
-    is ChatRow.Single -> "u:${row.unit.id}:${row.slice}:${row.hideReasoning}"
+    is ChatRow.Single -> "u:${row.unit.id}:${row.slice}:${row.hideReasoning}" +
+        (row.mdPart?.let { ":p${it.index}" } ?: "")
 }
 
 /** 列表项的复用类型：形状一样的行才能互相复用（Compose 的 contentType）。 */

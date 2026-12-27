@@ -317,4 +317,56 @@ class ProcessRowsTest {
         assertEquals(emptyList<Int>(), messageStarts(emptyList()))
     }
 
+    /**
+     * 长消息块级虚拟化（D629）：超过门槛的正文按块拆成多行，一段一行。
+     *
+     * 拆开之后：只有第一段算消息起点（位置键不重复）、只有最后一段带动作行、
+     * 每一段的 key 都不同（LazyColumn 不许撞 key）。
+     */
+    @Test
+    fun `长消息按块拆成多行-起点与动作行只在头尾`() {
+        val long = buildString {
+            repeat(60) {
+                append("第 $it 段：")
+                append("这是一段比较长的回答内容，用来把字数撑过拆行门槛。".repeat(4))
+                append("\n\n")
+            }
+        }
+        val rows = buildRows(listOf(unit("a", content = long)))
+        assertTrue("长消息应当拆成多行，实际 ${rows.size} 行", rows.size > 1)
+        val parts = rows.map { (it as ChatRow.Single).mdPart!! }
+        assertEquals(parts.indices.toList(), parts.map { it.index })
+        assertEquals(rows.size, parts[0].total)
+        assertEquals(listOf(0), messageStarts(rows))
+        val flags = showActionsByRow(rows)
+        assertEquals(false, flags[0])
+        assertEquals(true, flags[rows.size - 1])
+        assertEquals(rows.size, rows.map { rowKey(it) }.toSet().size)
+    }
+
+    @Test
+    fun `短消息不拆`() {
+        val rows = buildRows(listOf(unit("a", content = "短内容")))
+        assertEquals(1, rows.size)
+        assertNull((rows[0] as ChatRow.Single).mdPart)
+    }
+
+    @Test
+    fun `拆出来的后几段不重复画思考卡`() {
+        val long = buildString {
+            repeat(40) {
+                append("第 $it 段：")
+                append("正文内容".repeat(30))
+                append("\n\n")
+            }
+        }
+        val rows = buildRows(listOf(unit("a", content = long, reasoning = "想了一会儿")))
+        assertTrue(rows.size > 1)
+        val first = rows[0] as ChatRow.Single
+        assertTrue(!first.hideReasoning)
+        for (i in 1 until rows.size) {
+            assertTrue((rows[i] as ChatRow.Single).hideReasoning)
+        }
+    }
+
 }
