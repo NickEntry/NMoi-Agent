@@ -51,6 +51,14 @@ import java.io.File
  * 顺序仍是**先解包、再清空、最后写入**。解包放在最前，是因为它是唯一会因文件
  * 损坏而失败的一步；失败时本机一个字节都还没动。反过来（先清再解）一旦包是坏的，
  * 用户既没了本机数据、也没拿到备份。
+ *
+ * # 覆盖模式：先留回滚副本，再写（D630）
+ *
+ * "先清空、再写入"那两步之间原本是裸的：清完写到一半失败（盘满、IO 错、进程被杀），
+ * 用户手里既没有旧数据、也没有新数据。现在覆盖模式先把要清掉的旧文件**搬进**
+ * `filesDir/nmoi.restore-rollback/`，全部写完才提交（rename 成 `.done` 再删）；
+ * 中途失败按清单把这次写进去的删掉、把旧的搬回去。进程被杀则由
+ * [recoverRollback] 在下次启动时收尾。清单与两个阶段见 [RestoreRollback]。
  */
 internal object BackupImport {
 
@@ -705,9 +713,13 @@ internal object BackupImport {
             //
             // 库不在这里删——它在 `pending` 上等着冷启动换（见文件头），
             // 换的那一步自己会把旧的挪开。在这里删等于把正在用的库抽走。
+            //
+            // 清不是直接删（D630）：先把要清掉的旧文件搬进回滚目录，写完再丢；
+            // 中途失败按清单把这次写进去的删掉、把旧的搬回去（见 [RestoreRollback]）。
             var cleared = 0
+            var rollbackDir: File? = null
+            var rollbackPlan: RestoreRollback.Plan? = null
             if (mode == Mode.Overwrite) {
-                onProgress("正在清空选中的项…")
                 // 包里收了哪几项：从**同一个 manifest** 现算，与 `inspect` 用的是同一份解析。
                 // 用界面上那份 `Inspection` 也行，但它是打开包那一刻的快照——
                 // 而这一刀是删东西，宁可再读一遍。
@@ -715,18 +727,57 @@ internal object BackupImport {
                 val targets = BackupContent.Kind.entries.filter {
                     selection.has(it) && it in inBackup && it != BackupContent.Kind.Chat
                 }
-                for (kind in targets) {
-                    cleared += clearKind(
-                        context,
-                        kind,
-                        selection,
-                        backupWorkspaces,
-                        manifestExclude,
+                if (targets.isNotEmpty()) {
+                    if (RestoreRollback.dirOf(filesDir).exists()) {
+                        error("上一次覆盖导入还没收尾（${RestoreRollback.DIR} 还在），这次没动；重启应用再试")
+                    }
+                    onProgress("正在留回滚副本…")
+                    val plan = RestoreRollback.Plan(
+                        kinds = targets,
+                        workspaceExclude = selection.workspaceExclude,
+                        backupWorkspaces = backupWorkspaces,
+                        manifestExclude = manifestExclude,
                     )
+                    val dir = RestoreRollback.begin(filesDir, plan)
+                    rollbackDir = dir
+                    rollbackPlan = plan
+                    try {
+                        if (BackupContent.Kind.Drafts in targets) {
+                            RestoreRollback.writeDraftPrefs(dir, DraftStore.all(context))
+                            for (file in filesDir.listFiles().orEmpty()) {
+                                if (!file.isFile || !DraftBackup.isDraftFile(file.name)) continue
+                                if (!RestoreRollback.snapshotDraftFile(filesDir, dir, file.name)) {
+                                    error("草稿快照写不进回滚目录（${file.name}）")
+                                }
+                            }
+                        }
+                        for (kind in targets) {
+                            for (rel in RestoreRollback.clearPaths(
+                                filesDir,
+                                kind,
+                                selection,
+                                backupWorkspaces,
+                                manifestExclude,
+                            )) {
+                                if (!RestoreRollback.stash(filesDir, dir, rel)) {
+                                    error("旧文件搬不进回滚目录（$rel）")
+                                }
+                                cleared += 1
+                            }
+                        }
+                        if (BackupContent.Kind.Drafts in targets) {
+                            cleared += DraftBackup.clear(context)
+                        }
+                        RestoreRollback.markWriting(dir)
+                    } catch (failure: Throwable) {
+                        // 还没开始写新的：把搬走的原样放回，回滚目录删掉。
+                        val ok = runCatching { rollbackStashing(context, filesDir, dir) }.getOrDefault(false)
+                        val tail = if (ok) "本机没有改动" else "旧文件留在 ${dir.absolutePath}"
+                        throw IllegalStateException("${failure.message}；$tail", failure)
+                    }
                 }
             }
 
-            onProgress("正在写回…")
             var written = 0
             var skipped = 0
             var bytes = 0L
@@ -734,92 +785,112 @@ internal object BackupImport {
             val unknown = mutableListOf<String>()
             var pendingDb = false
             var draftsApplied = 0
+            val rollback = rollbackDir
 
-            files.map { it.toFile() }.forEach { file ->
-                val rel = relOf(file)
-                if (rel == MANIFEST) return@forEach
-                // 我们自己造的合并结果（`merged/nmoi.db`）：不是包里的条目，别当成认不出的路径。
-                if (rel.startsWith("merged/")) return@forEach
-                val kind = BackupContent.kindOf(rel)
-                if (kind == null) {
-                    // 认不出的路径**不静默跳过**：包里多出来的东西要说出来，
-                    // 否则"导入完了少了一个目录"没人知道是从哪儿少的。
-                    if (unknown.size < 20) unknown.add(rel)
-                    skipped += 1
-                    return@forEach
-                }
-                if (!selection.has(kind)) {
-                    skipped += 1
-                    return@forEach
-                }
-                if (kind == BackupContent.Kind.Workspace) {
-                    val id = BackupContent.workspaceIdOf(rel)
-                    if (id != null && id in selection.workspaceExclude) {
+            try {
+                onProgress("正在写回…")
+                files.map { it.toFile() }.forEach { file ->
+                    val rel = relOf(file)
+                    if (rel == MANIFEST) return@forEach
+                    // 我们自己造的合并结果（`merged/nmoi.db`）：不是包里的条目，别当成认不出的路径。
+                    if (rel.startsWith("merged/")) return@forEach
+                    val kind = BackupContent.kindOf(rel)
+                    if (kind == null) {
+                        // 认不出的路径**不静默跳过**：包里多出来的东西要说出来，
+                        // 否则"导入完了少了一个目录"没人知道是从哪儿少的。
+                        if (unknown.size < 20) unknown.add(rel)
                         skipped += 1
                         return@forEach
                     }
-                }
-                if (rel == "nmoi.db") {
-                    // 库不能就地覆盖，见文件头。落成 pending，冷启动换。
+                    if (!selection.has(kind)) {
+                        skipped += 1
+                        return@forEach
+                    }
+                    if (kind == BackupContent.Kind.Workspace) {
+                        val id = BackupContent.workspaceIdOf(rel)
+                        if (id != null && id in selection.workspaceExclude) {
+                            skipped += 1
+                            return@forEach
+                        }
+                    }
+                    if (rel == "nmoi.db") {
+                        // 库不能就地覆盖，见文件头。落成 pending，冷启动换。
+                        //
+                        // 落的**是合并结果**，不是包里那一份：包里那一份还没跟本机
+                        // 合过，直接换上去等于"覆盖"，而合并模式下用户要的是合并。
+                        //
+                        // 先写 `.tmp` 再原子换名（D596）：直接写正式路径，复制到一半被杀
+                        // 留下的是一个能通过"是不是文件"检查的半截库。
+                        val origin = mergedDb ?: file
+                        writePending(filesDir, origin)
+                        pendingDb = true
+                        if (rollback != null) RestoreRollback.markPending(rollback)
+                        bytes += origin.length()
+                        touched.add(kind)
+                        return@forEach
+                    }
+                    if (kind == BackupContent.Kind.Drafts) {
+                        // 草稿（D596）：文字写回 DraftStore；附件字节本来就不在备份里。
+                        draftsApplied += DraftBackup.applyFile(context, rel, file)
+                        written += 1
+                        bytes += file.length()
+                        touched.add(kind)
+                        return@forEach
+                    }
+                    if (rel == "nmoi.db-wal" || rel == "nmoi.db-shm") {
+                        // 我们自己的包不含这两个（`filesOf(Chat)` 只有 `nmoi.db`，库走备份 API）。
+                        // 手改过的包里可能有——**绝不能写进正在用的库旁边**：
+                        // 那两个文件描述的是别的库的页，写下去等于当场把当前库搅坏。
+                        skipped += 1
+                        return@forEach
+                    }
+                    val target = File(filesDir, rel)
+                    // **写回前先问磁盘**（D567 / 审查 R-04）。
                     //
-                    // 落的**是合并结果**，不是包里那一份：包里那一份还没跟本机
-                    // 合过，直接换上去等于"覆盖"，而合并模式下用户要的是合并。
+                    // 7z 解包只保证包内条目名不含 `..` / 绝对路径；而写回目标是
+                    // `filesDir` 下**未清理的现有树**——模型/容器在里面 `ln -s` 过什么
+                    // 都有可能（`ln -s` 不在 shellguard 的询问规则里）。
+                    // `copyTo(target, overwrite = true)` 会跟随最终符号链接或父目录链接，
+                    // 把备份内容写到链接指向的地方（`filesDir/vault`、别的会话目录，
+                    // 甚至应用目录外）。
                     //
-                    // 先写 `.tmp` 再原子换名（D596）：直接写正式路径，复制到一半被杀
-                    // 留下的是一个能通过"是不是文件"检查的半截库。
-                    val origin = mergedDb ?: file
-                    writePending(filesDir, origin)
-                    pendingDb = true
-                    bytes += origin.length()
-                    touched.add(kind)
-                    return@forEach
-                }
-                if (kind == BackupContent.Kind.Drafts) {
-                    // 草稿（D596）：文字写回 DraftStore；附件字节本来就不在备份里。
-                    draftsApplied += DraftBackup.applyFile(context, rel, file)
+                    // 判据：目标（如果已存在）不能是符号链接；父目录的真实路径必须在
+                    // `filesDir` 里。两条都不满足就跳过并记进 `unknown`，不静默写。
+                    if (!safeToWrite(filesDir, rel)) {
+                        if (unknown.size < 20) unknown.add("$rel（路径里有符号链接，跳过）")
+                        skipped += 1
+                        return@forEach
+                    }
+                    target.parentFile?.mkdirs()
+                    file.copyTo(target, overwrite = true)
                     written += 1
                     bytes += file.length()
                     touched.add(kind)
-                    return@forEach
                 }
-                if (rel == "nmoi.db-wal" || rel == "nmoi.db-shm") {
-                    // 我们自己的包不含这两个（`filesOf(Chat)` 只有 `nmoi.db`，库走备份 API）。
-                    // 手改过的包里可能有——**绝不能写进正在用的库旁边**：
-                    // 那两个文件描述的是别的库的页，写下去等于当场把当前库搅坏。
-                    skipped += 1
-                    return@forEach
-                }
-                val target = File(filesDir, rel)
-                // **写回前先问磁盘**（D567 / 审查 R-04）。
-                //
-                // 7z 解包只保证包内条目名不含 `..` / 绝对路径；而写回目标是
-                // `filesDir` 下**未清理的现有树**——模型/容器在里面 `ln -s` 过什么
-                // 都有可能（`ln -s` 不在 shellguard 的询问规则里）。
-                // `copyTo(target, overwrite = true)` 会跟随最终符号链接或父目录链接，
-                // 把备份内容写到链接指向的地方（`filesDir/vault`、别的会话目录，
-                // 甚至应用目录外）。
-                //
-                // 判据：目标（如果已存在）不能是符号链接；父目录的真实路径必须在
-                // `filesDir` 里。两条都不满足就跳过并记进 `unknown`，不静默写。
-                if (!safeToWrite(filesDir, rel)) {
-                    if (unknown.size < 20) unknown.add("$rel（路径里有符号链接，跳过）")
-                    skipped += 1
-                    return@forEach
-                }
-                target.parentFile?.mkdirs()
-                file.copyTo(target, overwrite = true)
-                written += 1
-                bytes += file.length()
-                touched.add(kind)
-            }
 
-            if (pendingDb) {
-                // 基准摘要（D596）：合并时那份 base 的 SHA-256。换库前比对当前库，
-                // 不一致说明导入之后本机又写过，合并结果已经过期。
-                writeMeta(filesDir, merged?.baseDigest.orEmpty())
-            } else {
-                runCatching { File(filesDir, META).delete() }
+                if (pendingDb) {
+                    // 基准摘要（D596）：合并时那份 base 的 SHA-256。换库前比对当前库，
+                    // 不一致说明导入之后本机又写过，合并结果已经过期。
+                    writeMeta(filesDir, merged?.baseDigest.orEmpty())
+                } else {
+                    runCatching { File(filesDir, META).delete() }
+                }
+            } catch (failure: Throwable) {
+                val dir = rollbackDir
+                val plan = rollbackPlan
+                if (dir != null && plan != null) {
+                    val ok = runCatching { rollbackWriting(context, filesDir, plan, dir) }.getOrDefault(false)
+                    if (!ok) {
+                        throw IllegalStateException(
+                            "${failure.message}；回滚没做成，旧文件留在 ${dir.absolutePath}",
+                            failure,
+                        )
+                    }
+                    throw IllegalStateException("${failure.message}；已回滚到导入前", failure)
+                }
+                throw failure
             }
+            if (rollbackDir != null) RestoreRollback.commit(filesDir)
 
             return Report(
                 kinds = touched,
@@ -869,74 +940,110 @@ internal object BackupImport {
         val baseDigest: String = "",
     )
 
-    // ------------------------------------------------------------ 清空
+    // ------------------------------------------------------------ 清空与回滚
 
     /**
-     * 覆盖模式下清掉一项。返回删掉的文件数。
+     * 启动时收尾上一次没写完的覆盖导入（D630）。
      *
-     * 范围**只能**从 [BackupContent.dirsOf] / [BackupContent.filesOf] 来：
-     * 另写一份路径表就等于有了两套"这一项是什么"，而它们迟早对不上——
-     * 那一次对不上的表现是"覆盖恢复之后某个目录还在"，最难发现。
-     *
-     * 三处例外，都是"清的时候要更窄"：
-     * - **工作区**：黑名单里的不动（用户明确排除过）；
-     * - **会话附件 / 临时文件**：共用 `sessions/`，按 `/tmp/` 分开清——
-     *   只勾了附件却把临时文件也清了，等于多删了他没要求删的东西；
-     * - **聊天记录**：不在这里清（库在 `pending` 上等冷启动换，见文件头）。
+     * 覆盖导入的旧文件在 `filesDir/nmoi.restore-rollback` 里等提交；进程在写着的时候
+     * 被杀，那一份就是唯一的旧数据。必须在任何读库之前跑（和换库同一处）：回滚要把
+     * 这次落的 pending 库一起撤掉。
      */
-    private fun clearKind(
-        context: Context,
-        kind: BackupContent.Kind,
-        selection: BackupContent.Selection,
-        backupWorkspaces: Set<String>,
-        manifestExclude: Set<String>,
-    ): Int {
+    fun recoverRollback(context: Context): String? {
         val filesDir = context.filesDir
-        var removed = 0
-        if (kind == BackupContent.Kind.Drafts) return DraftBackup.clear(context)
-        for (file in BackupContent.filesOf(context, kind)) {
-            if (file.isFile && file.delete()) removed += 1
-        }
-        for (dir in BackupContent.dirsOf(context, kind)) {
-            if (!dir.isDirectory) continue
-            // 不跟随符号链接（D567 / 审查 R-04）：清理的是 `filesDir` 下的目录，
-            // 里面可能有模型/容器建的链接。跟随之后 `delete()` 删的是**链接指向的东西**，
-            // 而用户点的是"清掉这一类"。
-            java.nio.file.Files.walk(dir.toPath()).use { stream ->
-                stream.filter { java.nio.file.Files.isRegularFile(it) }
-                    .collect(java.util.stream.Collectors.toList())
-            }.map { it.toFile() }.forEach { file ->
-                val rel = file.absolutePath
-                    .removePrefix(filesDir.absolutePath)
-                    .trimStart('/')
-                // 工作区：只清**包里真的收了**的那几个，且导出/恢复两侧黑名单都算（D596）。
-                // 导出时排除掉的工作区包里没有副本——清掉就是纯损失。
-                if (kind == BackupContent.Kind.Workspace) {
-                    val id = BackupContent.workspaceIdOf(rel)
-                    if (id != null && !BackupContent.clearWorkspace(
-                            id,
-                            selection.workspaceExclude,
-                            manifestExclude,
-                            backupWorkspaces,
-                        )
-                    ) {
-                        return@forEach
-                    }
-                }
-                // 会话目录按 `/tmp/` 拆：附件与临时文件是两个开关。
-                if (rel.startsWith("sessions/")) {
-                    val isTemp = rel.contains("/tmp/")
-                    val wanted = if (isTemp) {
-                        selection.has(BackupContent.Kind.SessionTemp)
-                    } else {
-                        selection.has(BackupContent.Kind.SessionFiles)
-                    }
-                    if (!wanted) return@forEach
-                }
-                if (file.delete()) removed += 1
+        RestoreRollback.sweepDone(filesDir)
+        val dir = RestoreRollback.dirOf(filesDir)
+        if (!dir.isDirectory) return null
+        val plan = RestoreRollback.readPlan(dir)
+            ?: return rememberProblem(
+                context,
+                "上一次覆盖导入的回滚副本读不出清单（${dir.name}），这次没动；请重新导入",
+            )
+        val writing = RestoreRollback.inWriting(dir)
+        val ok = runCatching {
+            if (writing) {
+                rollbackWriting(context, filesDir, plan, dir)
+            } else {
+                rollbackStashing(context, filesDir, dir)
+            }
+        }.getOrDefault(false)
+        if (ok) {
+            return if (writing) {
+                "上一次覆盖导入没写完，已回滚到导入前的样子"
+            } else {
+                "上一次覆盖导入在准备阶段中断，旧文件已放回"
             }
         }
-        return removed
+        return rememberProblem(
+            context,
+            "上一次覆盖导入没写完，回滚也没做成；旧文件留在 ${dir.name}，请重新导入",
+        )
+    }
+
+    /**
+     * 准备阶段的回滚：旧文件还没搬完，只把已经搬走的搬回去，**不删**别的。
+     * 草稿快照也一并放回（`DraftBackup.clear` 可能已经跑过）。
+     */
+    private fun rollbackStashing(context: Context, filesDir: File, dir: File): Boolean {
+        restoreDrafts(context, filesDir, dir)
+        val total = RestoreRollback.stashedCount(dir)
+        val restored = RestoreRollback.restoreStashed(filesDir, dir)
+        if (restored < total) return false
+        RestoreRollback.discard(dir)
+        return true
+    }
+
+    /**
+     * 写回阶段的回滚：先把这次写进去的删掉，再把旧的搬回去。
+     *
+     * 判"哪几个是这次写进去的"：属于这几项、又不在回滚副本清单里的就是。
+     * 已经搬回去的旧文件也在那份清单里，所以这一步重跑多少遍都一样。
+     */
+    private fun rollbackWriting(
+        context: Context,
+        filesDir: File,
+        plan: RestoreRollback.Plan,
+        dir: File,
+    ): Boolean {
+        val selection = BackupContent.Selection(
+            on = plan.kinds.toSet(),
+            workspaceExclude = plan.workspaceExclude,
+        )
+        val stashed = RestoreRollback.stashedRels(dir)
+        for (kind in plan.kinds) {
+            for (rel in RestoreRollback.clearPaths(
+                filesDir,
+                kind,
+                selection,
+                plan.backupWorkspaces,
+                plan.manifestExclude,
+            )) {
+                if (rel in stashed) continue
+                runCatching { File(filesDir, rel).delete() }
+            }
+        }
+        restoreDrafts(context, filesDir, dir)
+        val total = RestoreRollback.stashedCount(dir)
+        val restored = RestoreRollback.restoreStashed(filesDir, dir)
+        if (RestoreRollback.pendingMarked(dir)) {
+            runCatching { File(filesDir, PENDING_DB).delete() }
+            runCatching { File(filesDir, META).delete() }
+        }
+        if (restored < total) return false
+        RestoreRollback.discard(dir)
+        return true
+    }
+
+    /** 把草稿快照放回去：先清掉这次写进来的文字，再写回快照里的。 */
+    private fun restoreDrafts(context: Context, filesDir: File, dir: File) {
+        if (!RestoreRollback.hasDraftPrefs(dir) && RestoreRollback.draftFiles(dir).isEmpty()) return
+        runCatching { DraftBackup.clear(context) }
+        for ((key, text) in RestoreRollback.readDraftPrefs(dir)) DraftStore.save(context, key, text)
+        for (name in RestoreRollback.draftFiles(dir)) {
+            val from = RestoreRollback.draftSource(dir, name)
+            val to = File(filesDir, name)
+            runCatching { from.copyTo(to, overwrite = true) }
+        }
     }
 
     // ------------------------------------------------------------ 读包

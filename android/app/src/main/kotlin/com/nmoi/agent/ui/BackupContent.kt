@@ -191,15 +191,17 @@ internal object BackupContent {
     // 那种错要等到用户换机之后才发现。
 
     /** 这一项在 `filesDir` 下的目录（不含单文件）。 */
-    fun dirsOf(context: Context, kind: Kind): List<File> {
-        val root = context.filesDir
+    fun dirsOf(context: Context, kind: Kind): List<File> = dirsOf(context.filesDir, kind)
+
+    /** 同上，直接给根目录——回滚那份逻辑不碰 Android，只碰 `File`。 */
+    fun dirsOf(root: File, kind: Kind): List<File> {
         return when (kind) {
             Kind.Lorebook, Kind.Chat, Kind.Drafts -> emptyList()
             // `vault/` 必须在这里：清单上写着「密钥 · 默认开」，而 `filesOf` 里没有它——
             // 少这一行，用户勾着"密钥"导出，包里一个密钥都没有，换机之后才发现要重填。
             Kind.Vault -> listOf(File(root, "vault"))
             Kind.Skills -> listOf(File(root, "skills"))
-            Kind.Workspace -> workspaceDirs(context)
+            Kind.Workspace -> workspaceDirs(root)
             Kind.SessionFiles, Kind.SessionTemp -> listOf(File(root, "sessions"))
             Kind.Voice -> listOf(File(root, "voice"))
             Kind.Envir -> listOf(File(root, "envir"))
@@ -213,13 +215,12 @@ internal object BackupContent {
      * `nmoi.db` 不在这一列：它要走 SQLite 的备份 API（一致性），不能直接拷文件。
      * 它的收集由 `BackupExport` 单独处理，但它属于 [Kind.Chat]。
      */
-    fun filesOf(context: Context, kind: Kind): List<File> {
-        val root = context.filesDir
-        return when (kind) {
-            Kind.Chat -> listOf(File(root, "nmoi.db"))
-            Kind.Lorebook -> listOf(File(root, "lorebook.json"))
-            else -> emptyList()
-        }
+    fun filesOf(context: Context, kind: Kind): List<File> = filesOf(context.filesDir, kind)
+
+    fun filesOf(root: File, kind: Kind): List<File> = when (kind) {
+        Kind.Chat -> listOf(File(root, "nmoi.db"))
+        Kind.Lorebook -> listOf(File(root, "lorebook.json"))
+        else -> emptyList()
     }
 
     /**
@@ -228,8 +229,9 @@ internal object BackupContent {
      * 两处来源：`workspace`（默认那一个）与 `workspaces/<id>`（多工作区）。
      * 后者按目录名（= 工作区 id）区分，黑名单就是拿这个名字比的。
      */
-    fun workspaceDirs(context: Context): List<File> {
-        val root = context.filesDir
+    fun workspaceDirs(context: Context): List<File> = workspaceDirs(context.filesDir)
+
+    fun workspaceDirs(root: File): List<File> {
         val out = mutableListOf<File>()
         File(root, "workspace").takeIf { it.isDirectory }?.let { out.add(it) }
         File(root, "workspaces").takeIf { it.isDirectory }?.let { parent ->

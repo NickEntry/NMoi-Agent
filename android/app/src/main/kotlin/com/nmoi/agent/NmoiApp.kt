@@ -21,6 +21,10 @@ class NmoiApp : Application() {
         NLog.init(this)
         val swept = BackupImport.sweepCache(cacheDir)
         if (swept > 0) NLog.i("Storage", "清掉了 $swept 个上次没删干净的中间目录")
+        // 上一次覆盖导入没写完的回滚副本（D630）：要在换库之前跑，回滚会连
+        // 这次落的 pending 库一起撤掉。
+        val rolledBack = BackupImport.recoverRollback(this)
+        if (rolledBack != null) NLog.i("Storage", rolledBack)
         val restored = BackupImport.applyPendingDatabase(filesDir, this)
         if (restored != null) NLog.i("Storage", restored)
     }
