@@ -203,9 +203,10 @@ internal fun PendingImageStrip(images: List<PendingImage>, onRemove: (Int) -> Un
                 val bitmap by produceState<Bitmap?>(initialValue = null, image) {
                     value = withContext(Dispatchers.Default) { image.bitmap(maxSide = 256) }
                 }
-                if (bitmap != null) {
+                val preview = bitmap
+                if (preview != null) {
                     Image(
-                        bitmap = bitmap.asImageBitmap(),
+                        bitmap = preview.asImageBitmap(),
                         contentDescription = "待发图片 $index",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
