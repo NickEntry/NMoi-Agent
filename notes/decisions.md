@@ -13541,3 +13541,29 @@ GitHub issue #3 的第一步（补行为测试 + 收草稿组件）。生成任�
 CI：`verify` 52026379157 绿、`ci` 52026379178 绿、`android-check` 52025765814 绿（Kotlin 编译过）。
 APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949bc5**，
 七样在包里、`cmp` 一致、JNI 120 全在（`notes/build.md` §6 已更新）。
+
+## D625 掉帧第二批：日志、图片、流式 Markdown（2026-12-27）
+
+- **日志不再在调用线程写盘**（review #13）：`LogFile.append` 只把这一行放进
+  `ArrayBlockingQueue(512)`，一条 daemon 线程（`nmoi-log`）批量 `take/drainTo` 后写；
+  满了丢最旧的并计数。`size/tail/clear` 先 `flush()`（最多等 300ms）再读/删。
+  logcat 那一路仍然同步（便宜）。代价：进程被砍时队列里没写下去的几行会丢。
+- **图片缓存按字节封顶**（review #14）：`AttachmentStore` 的缓存从"48 张"改成
+  "48 张 **或** 32 MiB（`allocationByteCount`）"，`cachePut` 自己淘汰最旧的（至少留一张）。
+- **待发图预览解码离开组合**：`PendingImage.bitmap(maxSide)` 支持采样解码，
+  `PendingImageStrip` 用 `produceState` + `Dispatchers.Default` 解 256px 的缩略图
+  （以前在 `remember(image)` 里同步解整张原图）。
+- **流式正文后台解析 + 节流**（review #8 的轻量版）：`Markdown.kt` 加
+  `StreamingMarkdownBody`（`produceState` + `Dispatchers.Default` 解析，新 text 到来时
+  旧结果留在屏幕上），`ChatMessageList` 的 `LiveReplyRow` 用 `rememberThrottled(text, 80ms)`
+  （一条常驻 80ms 心跳，不是 `LaunchedEffect(text)`——那样连着流时反而永远不更新）。
+  历史消息仍走 `MarkdownBody` 的 `remember(text)`。
+- 第一次 `android-check` 红：`val bitmap by produceState<Bitmap?>` 之后 `if (bitmap != null)`
+  不能 smart cast（delegated property），先 `val preview = bitmap`。
+- CI：`verify` 52026379157 绿（Rust 未动）、`android-check` 52031050693 绿、`ci` 52031050601 绿。
+  APK **23,403,834 / 62b986125ad6115cb1220b180c72bb7d943e11e0e8fbb365dae56b9c49043c42**，
+  七样在包里、`cmp` 一致、JNI 120 全在（`notes/build.md` §6 已更新）。
+- **还没做**（review 里的大件）：JNI 轮询改增量（`turn_delta` + 工具输出按需取）、
+  聊天页状态域拆分（`live`/`draft` 按值传，`ChatScreen` 仍是 3800 行）、
+  长消息块级虚拟化、Release/benchmark 构建（CI 出的还是 debug APK）、
+  备份覆盖恢复的顺序、自动压缩读 UI 缓存、发送成功按内容判断。

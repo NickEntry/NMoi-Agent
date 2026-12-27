@@ -72,16 +72,16 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      23,398,578
-sha256    f7b17e986a162f5a226662014a29e0d4（前 32）
-commit    fix(ffi): 去掉多余的 mut（clippy）（D624 收尾，f554ef0）
-CI run   52026379178（ci）；verify 52026379157 绿；android-check 52025765814 绿
+字节      23,403,834
+sha256    62b986125ad6115cb1220b180c72bb7d（前 32）
+commit    fix(ui): 待发图预览的 smart cast（D625 收尾，b9b0919）
+CI run   52031050601（ci）；verify 52026379157 绿（Rust 未动）；android-check 52031050693 绿
 version   versionName = "1.0"（versionCode 仍 1）
 schema   v27（未变）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
           assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
-          `cmp` 与下载件一致（23,398,578 / f7b17e98）
+          `cmp` 与下载件一致（23,403,834 / 62b98612）
 快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525）
 词表      assets/tokenizers/builtin-1017.json 在包里
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里
@@ -93,6 +93,7 @@ JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **120**，用
           FOREGROUND_SERVICE(+DATA_SYNC) / RECEIVE_BOOT_COMPLETED /
           MANAGE_EXTERNAL_STORAGE(+两个旧版 SD 卡权限带 maxSdkVersion)。
 
+上一份（D624）  23,398,578 / f7b17e986a162f5a226662014a29e0d4 / run 52026379178
 上一份（version 1.0） 23,383,458 / 62229cfbbd8c0c17a72456078636ea77 / run 52003424868
 上一份（D622）  23,372,986 / fc974f359982d890180709ff795bbf7e4a / run 51994176025
 上一份（D621）  23,361,938 / 94ed81a57906c87f6145a145892f9f03 / run 51988828351
