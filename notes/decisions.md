@@ -13655,3 +13655,35 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   release **17,968,404 / d5d6669a2c127dd06bfb533d156a2e443284ff4e3207f126ac948b7026606b16**。
   两包七样/四件齐全、`cmp` 一致、签名指纹固定（1a29737e…）、versionName 1.0 / versionCode 1。
 - 真机未验（拆行的实际滚动帧率）。
+
+## D630 覆盖导入先留回滚副本，再写回（2026-12-28）
+
+- **备份覆盖恢复顺序**（review #27）：以前是"先删旧文件（`clearKind`）→ 再 `copyTo` 写回"，
+  删完写到一半失败（盘满、IO 错、进程被杀）用户既没旧数据也没新数据。现在：
+  解包到暂存 → 合并库并校验（D479，未动）→ **先留回滚副本** → 再替换。
+  - 新 `RestoreRollback.kt`（纯 `File`，不碰 Android）：`clearPaths` 枚举要清掉的相对路径
+    （与 `BackupContent` 同一份清单/过滤：workspace 黑名单、sessions 的 `/tmp/` 开关）；
+    `stash` 把旧文件**搬进** `filesDir/nmoi.restore-rollback/files/<rel>`；`restoreStashed` 搬回；
+    `commit` 把目录 rename 成 `nmoi.restore-rollback.done` 再删。
+  - 草稿（`Drafts`）：文字快照进 `rollback/draft-prefs.json`（`DraftStore.all`），
+    `draft-*.json` / `new-draft.json` **复制**一份进 `rollback/drafts/`（原件不动，
+    附件字节还挂在它上面），再 `DraftBackup.clear(context)`；回滚时先 `clear` 再写回快照。
+  - 两阶段：准备阶段（搬旧文件）没有 `writing` 标记，回滚只搬回、**不删**别的；
+    全部搬完 `markWriting` 之后，才按"当前属于这些项、又不在回滚清单里的就是这次写进去的"删。
+    否则准备阶段失败时会把"还没搬走的旧文件"当新文件删掉。
+  - 写回阶段失败（`copyTo` / `writePending` 抛错）：`rollbackWriting` 删新写的、搬回旧文件、
+    恢复草稿、撤掉这次落的 `nmoi.db.restore-pending`（有 `pending-db` 标记才撤）与 `META`；
+    异常信息写明"已回滚到导入前"或"回滚没做成，旧文件留在 <路径>"。
+  - 进程被杀：`NmoiApp.onCreate` 在 `applyPendingDatabase` **之前**调
+    `BackupImport.recoverRollback(this)`——看到 `nmoi.restore-rollback` 就按 `writing`
+    标记回滚（没有标记→只搬回；有→完整回滚），看到 `.done` 只删；清单读不出 / 回滚失败时
+    `rememberProblem` 写进备份页那行红字，回滚目录留着（下次导入会拒绝并提示重启）。
+  - `BackupContent.dirsOf` / `filesOf` / `workspaceDirs` 加 `root: File` 重载（context 版转发）。
+  - 新增单测 `RestoreRollbackTest`（11 条）：sessions 两个开关、workspace 黑名单与"包里没收"、
+    草稿不在文件清单、搬走/搬回、搬回两遍、提交、`.done` 收尾、清单往返、
+    两阶段标记、草稿文字快照、草稿文件是复制。
+- CI：`android-check` 52164739155 绿（Kotlin 编译 + 单测）、`ci` 52164739286 绿。
+  APK debug **23,422,686 / 25dec8add4eb4663cbadaf8b46bae8c87a6c6cfd344e24130f043890f9f02a32**；
+  release **17,974,364 / 96e5f6be4a11c20e0e26b755ff2fcbb57ea3949fcc82716d2016fddbc28c5158**；
+  两包七样/四件齐全、`cmp` 一致、JNI 121、versionName 1.0 / versionCode 1。
+- 真机未验：覆盖导入中途失败的回滚、以及杀进程后重启的自动回滚（verification-sheet 194）。

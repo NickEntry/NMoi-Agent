@@ -335,15 +335,17 @@ D555 修 `write_file` 漏了 `edit_file`（R-09），D567 修 `BackupImport` 漏
 - 小接线：`UnitBlock` 补 `onTranslateMessage`、`SendQueueSheet` 一次 `takeNext`、
   手动发队首失败回队列、删重复 `regenInPlace = false`。
 
+**已做**（D630，2026-12-28）：备份覆盖恢复顺序——先留回滚副本再写回，失败/被杀都能回滚
+（`RestoreRollback.kt` + `recoverRollback`，单测 11 条；真机未验，见 verification-sheet 194）。
+
 **下一轮按这个顺序**：
-1. **备份覆盖恢复顺序**（review #27）：先解包到暂存 → 验证 → 留回滚副本 → 再替换，
-   现在 `clearKind` 在 `copyTo` 之前。
-2. **自动压缩读 UI 缓存**（review #25）：`AutoCompress` 读 `ContextMeter`（400ms 防抖、
+1. **自动压缩读 UI 缓存**（review #25）：`AutoCompress` 读 `ContextMeter`（400ms 防抖、
    切会话清空），改成从已提交的会话版本现算。
-3. **发送成功按内容判断**（review #23）：`wasUserTextSaved` 用最后一条用户消息的正文比，
+2. **发送成功按内容判断**（review #23）：`wasUserTextSaved` 用最后一条用户消息的正文比，
    改成请求 id（要加列，schema v28）。
-4. **真机回归**：`notes/verification-sheet.md` 的 V267–V270（代理 PEM、许可证页、同步整条
-   含 SAF 追加、清理缓存）；性能用 `/workspace/NMoi-Agent-release.apk` 测（debug 对照
-   `/workspace/NMoi-Agent-debug.apk`，两包同签名可互相覆盖安装）。
-5. 老遗留：蜜罐诱饵（低）、唱歌引擎运行时（大，真机）、本地推理（大）、R8（release 仍关混淆，
+3. **真机回归**：`notes/verification-sheet.md` 的 V267–V270（代理 PEM、许可证页、同步整条
+   含 SAF 追加、清理缓存）、193（debug/release 互装）、194（覆盖导入回滚）；性能用
+   `/workspace/NMoi-Agent-release.apk` 测（debug 对照 `/workspace/NMoi-Agent-debug.apk`，
+   两包同签名可互相覆盖安装）。
+4. 老遗留：蜜罐诱饵（低）、唱歌引擎运行时（大，真机）、本地推理（大）、R8（release 仍关混淆，
    开 R8 前要真机验反射/JNI）。
