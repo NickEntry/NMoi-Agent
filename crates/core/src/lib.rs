@@ -36,6 +36,8 @@ pub mod ids;
 pub mod image_shrink;
 pub mod images;
 pub mod kills;
+/// 本地推理的预留扩展位（D634）：只定形状，这一版不带运行时。
+pub mod local;
 pub mod lorebook;
 pub mod mcp;
 pub mod media_frames;

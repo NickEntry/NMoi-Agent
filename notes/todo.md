@@ -76,7 +76,7 @@ D633 起同一处还写三份诱饵凭据。
 | 3 | ~~P11 README 双语 + 名字由来~~（已完成，D606） | 无 | 能（纯文档） | 小 |
 | 4 | 代理 HTTPS「本地凭据」（**已完成**，D611：只信用户导入的 PEM，不读系统根） | 无 | **不能**（真机：自签代理 + 导入 PEM） | 中 |
 | 5 | 唱歌引擎运行时 | 引 onnxruntime + warpx 那套流程 | **不能** | 大 |
-| 6 | 本地推理 | 连 crate 都没有 | **不能** | 大 |
+| 6 | 本地推理 | **搁置**（D634）：接口已留（`crates/core/src/local.rs`），运行时未选 | **不能** | 大 |
 | 7 | P8 云同步（变更日志） | **已落**（D614–D623）：存储 / FFI / 同步页 / 接管 / 编辑 op / 重试与切版本 op / 附件 blob / 清理缓存；只剩**真机 SAF 追加**要验（V269 第 6 条） | 真机 | 大 |
 
 ### 1. 作者注释的会话级覆盖（**已完成**，D554）
@@ -144,11 +144,13 @@ Android 上的 onnxruntime + warble 那套音素/时长/音高流程。体积账
 体量大、必须真机、还要先选 onnxruntime 的 Android 发行版（APK 里塞 .so）。
 排在 4 之后是因为它更重，且和 6 抢同一套运行时。
 
-### 6. 本地推理
+### 6. 本地推理（**搁置**，D634）
 
-连 crate 都没有。要先定运行时（llama.cpp 的 Android 绑定？onnxruntime？），
-再谈模型怎么进包。**和 5 抢同一套原生运行时**，所以两件的顺序不能倒过来随便挑。
-排在最后是因为它最重，而且没有它现在也能用（云端端点已经跑通）。
+用户 2026-12-28 定：先搁置，**接口留好就行，暂时不跑**。
+接口在 `crates/core/src/local.rs`：`LocalEngine` trait + `LocalRequest` / `LocalReply` /
+`LocalDelta` / `LocalError`（`NotAvailable` 是默认那一条），与 `speech.rs` 同一个做法——只定形状。
+运行时（llama.cpp 的 Android 绑定？onnxruntime？）与模型怎么进包都还没定，
+**和唱歌引擎抢同一套原生运行时**；要在它上面接，就实现 `LocalEngine` 并在平台侧注册。
 
 ### 7. P8 云同步（变更日志，非文件同步）
 
@@ -350,5 +352,5 @@ schema **v28**，JNI 122；`wasUserTextSaved` → `wasRequestSaved`；真机未�
    含 SAF 追加、清理缓存）、193（debug/release 互装）、194（覆盖导入回滚）、195（请求 id
    与 v27→v28 迁移）、196（蜜罐诱饵）；性能用 `/workspace/NMoi-Agent-release.apk` 测
    （debug 对照 `/workspace/NMoi-Agent-debug.apk`，两包同签名可互相覆盖安装）。
-2. 老遗留：唱歌引擎运行时（大，真机）、本地推理（大）、R8（release 仍关混淆，
-   开 R8 前要真机验反射/JNI）。
+2. 老遗留：唱歌引擎运行时（大，真机）、本地推理（**已搁置**，接口在 `crates/core/src/local.rs`）、
+   R8（release 仍关混淆，开 R8 前要真机验反射/JNI）。

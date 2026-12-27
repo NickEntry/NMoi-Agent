@@ -13765,3 +13765,20 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   release **17,982,140 / 427fc8ea116902dd99bdf17e77a179c6440113e36b6a3272394db46eb9b87b47**；
   两包七样/四件齐全、`cmp` 一致、JNI 122、versionName 1.0 / versionCode 1。
 - 真机未验：容器里那三份文件看得到、拿诱饵敲网关回 403 且审计出 ⚠（verification-sheet 196）。
+
+## D634 本地推理留接口（2026-12-28）
+
+- 用户 2026-12-28 定：**本地推理先搁置，接口留好，暂时不跑**。
+- 新 `crates/core/src/local.rs`（与 `speech.rs` 的「预留扩展位」同一个做法，只定形状）：
+  - `LocalModel { id, path, context_window }`（没有端点、没有密钥——本地模型就是盘上那一份）；
+  - `LocalMessage { role, content }`（角色用 wire 词，与库里的 `role` 同一套）；
+  - `LocalRequest { model, messages, max_tokens, temperature, reasoning }`（模板 / BOS / 量化格式
+    留在实现侧，core 不抄）；
+  - `LocalDelta::{Text, Reasoning}` 增量 + `LocalReply { text, reasoning, tokens_in, tokens_out }`；
+  - `LocalError::{NotAvailable, ModelMissing, OutOfMemory, Cancelled, Backend}`，
+    **`NotAvailable` 是默认那一条**（"本地推理还没接：这一版不带运行时"）；
+  - `trait LocalEngine { name, models, generate(&LocalRequest, &dyn Cancellation, &mut dyn FnMut(LocalDelta)) }`，
+    实现放平台侧（native 库 + JNI 桥）；取消语义与 `agent::run_turn` 同一套（D58）。
+- 没有接 FFI / JNI / UI：存储页那张灰着的「本地模型」卡（「还没接 · 等本地推理那一层」）照旧。
+  运行时选型（llama.cpp 的 Android 绑定 / onnxruntime）与模型怎么进包仍未定（`notes/todo.md` §三 第 6 条）。
+- 单测 `local.rs` 3 条：默认错误那句话、trait 形状可用（假后端逐字吐增量）、取消能传到引擎。
