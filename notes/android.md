@@ -58,11 +58,14 @@ android/
    编译能过、装包能过，只有点了按钮才报 `No implementation found`。
 5. **环境自述**：打印 `ANDROID_HOME`、已装的 `platforms/` 与 `build-tools/`、NDK 路径，再 `gradle --version`。
    失败时不用猜是哪一件缺了。
-6. `gradle -p android :app:assembleDebug`
-7. 清点产物 + 上传 `nmoi-debug-apk` 工件（14 天）
+6. `gradle -p android :app:assembleDebug :app:assembleRelease`
+7. 验签、产物清点、包名/alias、声明、四件运行时对账（debug + release 各一遍）+ 上传
+   `nmoi-debug-apk` / `nmoi-release-apk` 工件（14 天）
 
-**只有 debug**。debug 签名由构建机自己生成，不需要任何 secret；release 签名要 4 个
-environment secret（`notes/signing.md`），现在一个都没有，所以不出 release，也不假装能出。
+**debug 与 release 都出**（D628）。两个包同 `applicationId`、同一把固定签名（有 secret 时用 fixed，
+没有退回 debug key），可互相覆盖安装。release 不混淆、非 debuggable。发布 GitHub Release 是
+`workflow_dispatch` 的可选项（`publish_release`，默认关）；版本号可用 `version_name` / `version_code`
+填，默认 1.0 / 1。
 
 ## 4. 现在能做什么
 
@@ -116,7 +119,7 @@ environment secret（`notes/signing.md`），现在一个都没有，所以不�
   已经通了（CI 里 `check_jni_symbols.sh` 对账 8 个符号），但设置页五节仍是灰行 ——
   界面接线是下一层（`SettingsRepository`）。真机上从「设置 → 调试 → 日志」看通没通（V4.5），不依赖 adb。
 - **没有图标包**：`data/icon-packs/original/` 还没进 `assets/`。
-- **没有签名**：没有 keystore 材料，release 出不来。
+- **签名**：CI 用仓库 secret 的固定签名（D170）；本机没有材料时退回 debug key。
 - **只有 arm64-v8a**：armv7 / x86_64 没编。
 - **没有浅色主题**：正式主题要跟图标包的 `backing: surface` 规则一起调（D105）。
 - **`.so` 没 strip**：AGP 报 `Unable to strip the following libraries … libnmoi_ffi.so`（它没找到能用的
@@ -130,6 +133,6 @@ environment secret（`notes/signing.md`），现在一个都没有，所以不�
 1. **真机验证一次**（`notes/verification.md` V0→V5）。在这之前，"能跑"这三个字不能用。
 2. 输入岛（`AndroidView` 包原生 `EditText`）→ 然后才有 `nmoi_turn_run_json` 可接，
    库里也才会有真会话。
-3. 签名：4 个 secret 到位后再开 release 那条路。
+3. 发版：`workflow_dispatch` 勾 `publish_release`（默认关，D628）。
 4. 图标包进 `assets/`（`assets/icon-packs/original/`），跟 `notes/packaging.md` 对齐。
 5. 补别的 ABI（armv7 / x86_64）——等真机反馈需要再说，不提前编。

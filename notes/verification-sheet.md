@@ -1517,3 +1517,7 @@
      2. 容器终端里 `cat /etc/gitconfig`（D549 尾巴）：只有两行 `insteadOf`，没有 token。
      3. 应用被杀之后再发请求：网关重起、容器里的 gitconfig 端口跟着刷新（D549）。
      4. 公式排版看实际效果（D579–D609）。
+
+193. **debug / release 双包互装**（D628）。先装 `/workspace/NMoi-Agent-debug.apk`，再直接装
+     `/workspace/NMoi-Agent-release.apk`（不卸载），再装回 debug。
+     **判据**：三次都能装上（同签名）、会话库与设置还在；设置 → 调试里版本显示 1.0 / 1。

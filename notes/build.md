@@ -72,18 +72,18 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      23,405,762
-sha256    b3a2599f1f80891bc656424784efeb3f（前 32）
-commit    perf: turn_busy 的 done 改增量；加 benchmark 构建（D626）
-CI run   52037689970（ci）；verify 52037689975 绿；android-check 52037690051 绿
-性能包    /workspace/NMoi-Agent-benchmark.apk（非 debuggable、不混淆）
-          17,960,476 / 77f967d36d21261f95b60b9a598137f3a / 同一 run 的 nmoi-benchmark-apk
-version   versionName = "1.0"（versionCode 仍 1）
+字节      23,409,838
+sha256    0c717270c3372a6e364eea1081395455（前 32）
+commit    build: 同时出 debug 与 release APK；发布与版本号改为手动输入（D628）
+CI run   52094822765（ci）；android-check 52094822795 绿；verify 未跑（Rust 未动）
+发布包    /workspace/NMoi-Agent-release.apk（非 debuggable、不混淆，同签名）
+          17,964,704 / de5edd1728bfeada3962e8b2a8dbf68178 / 同一 run 的 nmoi-release-apk
+version   versionName = "1.0" / versionCode = 1（构建时可填 -PversionName / -PversionCode）
 schema   v27（未变）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
           assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
-          `cmp` 与下载件一致（23,405,762 / b3a2599f）
+          `cmp` 与下载件一致（23,409,838 / 0c717270）
 快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525）
 词表      assets/tokenizers/builtin-1017.json 在包里
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里
@@ -95,6 +95,8 @@ JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **121**，用
           FOREGROUND_SERVICE(+DATA_SYNC) / RECEIVE_BOOT_COMPLETED /
           MANAGE_EXTERNAL_STORAGE(+两个旧版 SD 卡权限带 maxSdkVersion)。
 
+上一份（D627）  23,409,250 / 65da1e1a4a8f851be96951878fce97b4 / run 52062540718
+上一份（D626）  23,405,762 / b3a2599f1f80891bc656424784efeb3f / run 52037689970
 上一份（D625）  23,403,834 / 62b986125ad6115cb1220b180c72bb7d / run 52031050601
 上一份（D624）  23,398,578 / f7b17e986a162f5a226662014a29e0d4 / run 52026379178
 上一份（version 1.0） 23,383,458 / 62229cfbbd8c0c17a72456078636ea77 / run 52003424868

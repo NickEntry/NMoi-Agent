@@ -45,6 +45,9 @@
 再以 `NMOI_*` 环境变量交给 Gradle（`android/app/build.gradle.kts` 的 `signingConfigs`）。
 打包之后那一步 `验签` 会拿证书指纹跟仓库里写死的**公开**指纹比对，指纹不对就红灯。
 
+**D628 起**：每次构建同时出 debug 与 release，两个包都用这把固定签名（release 也是）；
+发版走 `workflow_dispatch` 的 `publish_release` 可选项（默认关），tag 用 `v<versionName>`。
+
 **为什么这里是仓库级、而不是下面说的 environment secret**：这个 job 就是每天跑的 CI，
 挂了 `environment: release` 每次都要人工点一次批准，等于把日常构建变慢。等真要做
 "打 tag 才出正式包"的发布流程时，再把它挪到带 `environment` 的独立 workflow 里。

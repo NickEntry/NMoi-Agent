@@ -13591,3 +13591,45 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   （`/workspace/NMoi-Agent-benchmark.apk`）；两个包七样/四件都在、`cmp` 一致、JNI 121 全在。
 - **还没做**：聊天页状态域拆分（`live`/`draft` 按值传）、长消息块级虚拟化、
   备份覆盖恢复顺序、自动压缩读 UI 缓存、发送成功按内容判断。
+
+## D627 聊天页 live/draft 改传 State（2026-12-27）
+
+- `ChatScreen` 的 `draft` / `live` 从按值传改成 `MutableState` 持有、把 `State` 原样传下去：
+  - `draftState`：`Composer(draft: State<String>)`；`NativeEditText(value: () -> String)`（`update` 里读）；
+    `SendStopButton(canSend, draft: State<String>)`。存盘与附件写回走 `snapshotFlow`（附件带 100ms 防抖 +
+    `collectLatest`）；`draftEmpty` 用 `derivedStateOf`；`meterStamp` 去掉 `draft.length`，改
+    `snapshotFlow { draftState.value.length }.collectLatest { delay(400); … }`（防抖照旧，指纹加 `|$draftLen`）。
+  - `liveState`：`MessageArea(live: State<LiveReply?>)`；`hasLive` 用 `derivedStateOf`；轮询 effect 的 key
+    改 `liveRunning`（只跟 `running` 一位）；边写边跟改 `snapshotFlow` 读长度（`followTarget` 用
+    `rememberUpdatedState`）；`ToolSheetHost` 小组件里读 `live` 的 calls/done。
+  - `MessageArea` 里原来的 `liveState` + `SideEffect` 桥删掉，item 直接读传进来的 `State`。
+- 目的：每 token / 每键不再重组整个 `ChatScreen`（3808 行），只让读它的那一层重组。
+- CI：`android-check` 52062540635 绿、`ci` 52062540718 绿。
+  APK debug **23,409,250 / 65da1e1a4a8f851be96951878fce97b4f7372e4c2d6edf58f9dd692118168f97**；
+  benchmark **17,964,368 / f2e9df007876e17e587b1704779abae3a68dba67bcd294da7d263bd78d191eb0**。
+
+## D628 每次同时出 debug + release；版本号与发布改为可选输入（2026-12-27）
+
+- 用户 2026-12-27 定：构建同时出 release 与 debug 两个包（真机可快速切换对比）；
+  `publish_release` 做成可选项、默认关，发版时才开；`versionName` / `versionCode` 是构建时可填的选项，
+  默认 `1.0` / `1`，平时不动。
+- `android/app/build.gradle.kts`：
+  - `-PversionName` / `-PversionCode` 覆盖 `defaultConfig`（不传仍 1.0 / 1）。
+  - 删 `benchmark` buildType（D626 的临时形态）；`release` 与 `debug` 用同一把签名（fixed 或 debug key）、
+    不混淆、非 debuggable——同 applicationId 同签名可互相覆盖安装。
+- `.github/workflows/ci.yml`：
+  - `workflow_dispatch` inputs：`publish_release`（boolean，默认 false）、`version_name`、`version_code`；
+    `cancel-in-progress` 在手动发版那一轮不取消。
+  - 打包一步 `:app:assembleDebug :app:assembleRelease`，版本号输入校验后以 `-P` 传入；验签 / 产物清点 /
+    包名与 alias / 声明进包 / 四件运行时五道闸都改对 debug + release 两个包。
+  - artifact：`nmoi-debug-apk` + `nmoi-release-apk`（`nmoi-benchmark-apk` 去掉）。
+  - 发布：`workflow_dispatch && inputs.publish_release` 时 `gh release create v<versionName>`，附 debug + release
+    两个 APK；要求固定签名材料，tag 已存在则失败不覆盖；job 级 `permissions: contents: write`。
+- 验证：
+  - push 轮 `ci` 52094822765 绿、`android-check` 52094822795 绿。
+    debug **23,409,838 / 0c717270c3372a6e364eea1081395455bd0092525ff2786a3fd659352594d0a0**；
+    release **17,964,704 / de5edd1728bfeada3962e8b2a8dbf68178cd4cd6fb83e7c1bf4de1a73bd4d673**。
+    两包都七样/四件齐全、`cmp` 一致、签名指纹都是固定那把（1a29737e…）、versionCode=1 / versionName=1.0。
+  - 手动验证轮 52096703760（workflow_dispatch，`version_name=9.9.9` / `version_code=999` /
+    `publish_release=false`）：两包 badging 都是 versionCode=999 / versionName=9.9.9，签名不变，没有创建 Release。
+  - 未验：`publish_release=true` 真正建 Release 那条路（等用户说发版时再跑）。

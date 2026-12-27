@@ -315,9 +315,9 @@ D555 修 `write_file` 漏了 `edit_file`（R-09），D567 修 `BackupImport` 漏
 ## 八、外部审查（2026-12-27，基线 `a53697b`）的处置与下一轮
 
 另一模型对 version 1.0 的只读 review（数据丢失 4 条 + 掉帧 12 条 + 其它 12 条），逐条核过**全部属实**。
-处置在 `notes/decisions.md` D624 / D625 / D626。
+处置在 `notes/decisions.md` D624–D628。
 
-**已做**（D624–D626）：
+**已做**（D624–D628）：
 - 数据：历史版本切换不再删后续轮次（`restore_turn_rows` 守卫 + `replace_message` 单条快照）、
   分页重试/续话的尾部判断（Kotlin `hasNewer` + Rust `replace_turn` 守卫）、
   队列接力所有权（`Running(job, token)`）、失败时附件回填、`loadAfter` 句柄泄漏、
@@ -329,23 +329,22 @@ D555 修 `write_file` 漏了 `edit_file`（R-09），D567 修 `BackupImport` 漏
   日志后台写盘（`LogFile` 队列 + `nmoi-log` 线程）、图片缓存按字节（32 MiB）、
   待发图预览采样解码 + 后台、流式 Markdown 后台解析（`StreamingMarkdownBody`）+ 80ms 节流、
   `turn_busy` 的 `done` 改增量（`nmoi_turn_busy_since_json`，JNI 121）、
-  benchmark（非 debug、不混淆）构建 + CI 产物 `nmoi-benchmark-apk`。
+  debug + release 双包（同签名可覆盖安装，D628，替代 D626 的 benchmark 包）、
+  聊天页状态域拆分（`live`/`draft` 改传 `State`，D627）。
 - 小接线：`UnitBlock` 补 `onTranslateMessage`、`SendQueueSheet` 一次 `takeNext`、
   手动发队首失败回队列、删重复 `regenInPlace = false`。
 
 **下一轮按这个顺序**：
-1. **聊天页状态域拆分**：`live`/`draft` 现在按值传进 `MessageArea`/`Composer`，
-   每 token / 每键重组整个 `ChatScreen`（3808 行）。把 `live`、`draft` 改成 `State` 传下去，
-   只让读它的那一层重组；`meterStamp` 里的 `draft.length` 用 `snapshotFlow` 读。
-2. **长消息块级虚拟化**：`MarkdownBody` 现在把整条消息的块铺在一个 `Column` 里，
+1. **长消息块级虚拟化**：`MarkdownBody` 现在把整条消息的块铺在一个 `Column` 里，
    一条 2 万字回答内部不虚拟化；表格 200×8 会逐个 `TextMeasurer.measure`。
-3. **备份覆盖恢复顺序**（review #27）：先解包到暂存 → 验证 → 留回滚副本 → 再替换，
+2. **备份覆盖恢复顺序**（review #27）：先解包到暂存 → 验证 → 留回滚副本 → 再替换，
    现在 `clearKind` 在 `copyTo` 之前。
-4. **自动压缩读 UI 缓存**（review #25）：`AutoCompress` 读 `ContextMeter`（400ms 防抖、
+3. **自动压缩读 UI 缓存**（review #25）：`AutoCompress` 读 `ContextMeter`（400ms 防抖、
    切会话清空），改成从已提交的会话版本现算。
-5. **发送成功按内容判断**（review #23）：`wasUserTextSaved` 用最后一条用户消息的正文比，
+4. **发送成功按内容判断**（review #23）：`wasUserTextSaved` 用最后一条用户消息的正文比，
    改成请求 id（要加列，schema v28）。
-6. **真机回归**：`notes/verification-sheet.md` 的 V267–V270（代理 PEM、许可证页、同步整条
-   含 SAF 追加、清理缓存）；性能用 `/workspace/NMoi-Agent-benchmark.apk` 测。
-7. 老遗留：蜜罐诱饵（低）、唱歌引擎运行时（大，真机）、本地推理（大）、R8（benchmark 已关混淆，
+5. **真机回归**：`notes/verification-sheet.md` 的 V267–V270（代理 PEM、许可证页、同步整条
+   含 SAF 追加、清理缓存）；性能用 `/workspace/NMoi-Agent-release.apk` 测（debug 对照
+   `/workspace/NMoi-Agent-debug.apk`，两包同签名可互相覆盖安装）。
+6. 老遗留：蜜罐诱饵（低）、唱歌引擎运行时（大，真机）、本地推理（大）、R8（release 仍关混淆，
    开 R8 前要真机验反射/JNI）。
