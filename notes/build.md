@@ -72,12 +72,12 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      23,409,838
-sha256    0c717270c3372a6e364eea1081395455（前 32）
-commit    build: 同时出 debug 与 release APK；发布与版本号改为手动输入（D628）
-CI run   52094822765（ci）；android-check 52094822795 绿；verify 未跑（Rust 未动）
+字节      23,413,446
+sha256    4c56b17c0aeadf3e4162f4fb9f3ded6（前 32）
+commit    perf(ui): 长消息按块拆行，同一个 LazyColumn 虚拟化到块级（D629）
+CI run   52152519215（ci）；android-check 52152519170 绿；verify 未跑（Rust 未动）
 发布包    /workspace/NMoi-Agent-release.apk（非 debuggable、不混淆，同签名）
-          17,964,704 / de5edd1728bfeada3962e8b2a8dbf68178 / 同一 run 的 nmoi-release-apk
+          17,968,404 / d5d6669a2c127dd06bfb533d156a2e44 / 同一 run 的 nmoi-release-apk
 version   versionName = "1.0" / versionCode = 1（构建时可填 -PversionName / -PversionCode）
 schema   v27（未变）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
@@ -95,6 +95,7 @@ JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **121**，用
           FOREGROUND_SERVICE(+DATA_SYNC) / RECEIVE_BOOT_COMPLETED /
           MANAGE_EXTERNAL_STORAGE(+两个旧版 SD 卡权限带 maxSdkVersion)。
 
+上一份（D628）  23,409,838 / 0c717270c3372a6e364eea1081395455 / run 52094822765
 上一份（D627）  23,409,250 / 65da1e1a4a8f851be96951878fce97b4 / run 52062540718
 上一份（D626）  23,405,762 / b3a2599f1f80891bc656424784efeb3f / run 52037689970
 上一份（D625）  23,403,834 / 62b986125ad6115cb1220b180c72bb7d / run 52031050601

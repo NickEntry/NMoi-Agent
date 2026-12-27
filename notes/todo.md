@@ -330,21 +330,20 @@ D555 修 `write_file` 漏了 `edit_file`（R-09），D567 修 `BackupImport` 漏
   待发图预览采样解码 + 后台、流式 Markdown 后台解析（`StreamingMarkdownBody`）+ 80ms 节流、
   `turn_busy` 的 `done` 改增量（`nmoi_turn_busy_since_json`，JNI 121）、
   debug + release 双包（同签名可覆盖安装，D628，替代 D626 的 benchmark 包）、
-  聊天页状态域拆分（`live`/`draft` 改传 `State`，D627）。
+  聊天页状态域拆分（`live`/`draft` 改传 `State`，D627）、
+  长消息按块拆行（同一个 LazyColumn 虚拟化到块级，D629）。
 - 小接线：`UnitBlock` 补 `onTranslateMessage`、`SendQueueSheet` 一次 `takeNext`、
   手动发队首失败回队列、删重复 `regenInPlace = false`。
 
 **下一轮按这个顺序**：
-1. **长消息块级虚拟化**：`MarkdownBody` 现在把整条消息的块铺在一个 `Column` 里，
-   一条 2 万字回答内部不虚拟化；表格 200×8 会逐个 `TextMeasurer.measure`。
-2. **备份覆盖恢复顺序**（review #27）：先解包到暂存 → 验证 → 留回滚副本 → 再替换，
+1. **备份覆盖恢复顺序**（review #27）：先解包到暂存 → 验证 → 留回滚副本 → 再替换，
    现在 `clearKind` 在 `copyTo` 之前。
-3. **自动压缩读 UI 缓存**（review #25）：`AutoCompress` 读 `ContextMeter`（400ms 防抖、
+2. **自动压缩读 UI 缓存**（review #25）：`AutoCompress` 读 `ContextMeter`（400ms 防抖、
    切会话清空），改成从已提交的会话版本现算。
-4. **发送成功按内容判断**（review #23）：`wasUserTextSaved` 用最后一条用户消息的正文比，
+3. **发送成功按内容判断**（review #23）：`wasUserTextSaved` 用最后一条用户消息的正文比，
    改成请求 id（要加列，schema v28）。
-5. **真机回归**：`notes/verification-sheet.md` 的 V267–V270（代理 PEM、许可证页、同步整条
+4. **真机回归**：`notes/verification-sheet.md` 的 V267–V270（代理 PEM、许可证页、同步整条
    含 SAF 追加、清理缓存）；性能用 `/workspace/NMoi-Agent-release.apk` 测（debug 对照
    `/workspace/NMoi-Agent-debug.apk`，两包同签名可互相覆盖安装）。
-6. 老遗留：蜜罐诱饵（低）、唱歌引擎运行时（大，真机）、本地推理（大）、R8（release 仍关混淆，
+5. 老遗留：蜜罐诱饵（低）、唱歌引擎运行时（大，真机）、本地推理（大）、R8（release 仍关混淆，
    开 R8 前要真机验反射/JNI）。

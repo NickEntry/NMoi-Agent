@@ -13633,3 +13633,25 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   - 手动验证轮 52096703760（workflow_dispatch，`version_name=9.9.9` / `version_code=999` /
     `publish_release=false`）：两包 badging 都是 versionCode=999 / versionName=9.9.9，签名不变，没有创建 Release。
   - 未验：`publish_release=true` 真正建 Release 那条路（等用户说发版时再跑）。
+
+## D629 长消息按块拆行（2026-12-27）
+
+- **长消息块级虚拟化**（review 那条剩下的）：`buildRows` 末尾多一步 `splitLongRows`——
+  正文超过 `MD_SPLIT_MIN_CHARS`（4000 字）的助手消息，用 `parseMarkdown` 切成块后按
+  `MD_PART_CHARS`（1600 字）贪心分组，每一段一行 `ChatRow.Single`（同一个 unit，带
+  `MdPart(blocks, index, total)`），在**同一个 LazyColumn** 里当独立 item，不嵌套列表。
+  - 抬头只在第一段（`showHeader` 看上一行是不是助手侧）；思考卡只在第一段
+    （后几段 `hideReasoning = true`）；动作行 / 变更芯片 / 未完成标记只在最后一段；
+    `messageStarts` 只认第一段（后几段上一行是助手侧，不算起点）；`rowKey` 带段号。
+  - `inPlaceRegen` 命中一条被拆开的消息时只有第一段画 `LiveReplyRow`，其余段让位。
+  - `Markdown.kt` 抽出 `MarkdownBlocksView(blocks)`（与 `MarkdownBody` 只差解析一步），
+    段与段之间 `padding(top = 2.dp)` 补上 LazyColumn 4dp 凑成块间 6dp。
+- **表格列宽估算封顶**：`TableBlockView.widthsPx` 只量前 `TABLE_MEASURE_ROWS`（24）行，
+  已经到 `maxCellPx` 的列不再量——200×8 的表以前一次 1600 次 `TextMeasurer.measure`。
+- 单测（`ProcessRowsTest`）：长消息拆多行（段号连续、起点只在第一段、动作行只在最后、
+  key 不撞）、短消息不拆、后几段 `hideReasoning`。
+- CI：`android-check` 52152519170 绿、`ci` 52152519215 绿。
+  APK debug **23,413,446 / 4c56b17c0aeadf3e4162f4fb9f3ded6bfeff98edc49c2ef95b72eb8a5fbaf27a**；
+  release **17,968,404 / d5d6669a2c127dd06bfb533d156a2e443284ff4e3207f126ac948b7026606b16**。
+  两包七样/四件齐全、`cmp` 一致、签名指纹固定（1a29737e…）、versionName 1.0 / versionCode 1。
+- 真机未验（拆行的实际滚动帧率）。
