@@ -13567,3 +13567,27 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   聊天页状态域拆分（`live`/`draft` 按值传，`ChatScreen` 仍是 3800 行）、
   长消息块级虚拟化、Release/benchmark 构建（CI 出的还是 debug APK）、
   备份覆盖恢复的顺序、自动压缩读 UI 缓存、发送成功按内容判断。
+
+## D626 轮询 done 改增量 + benchmark 性能包（2026-12-27）
+
+- **`turn_busy` 的 `done` 改增量**（review #9 的轻量版）：新 FFI
+  `nmoi_turn_busy_since_json(session, done_from)`，`done` 只给从第 `done_from` 条起的新条目，
+  并多带一个 `done_count`（总数）；`nmoi_turn_busy_json(session)` 变成 `since(…, 0)` 的壳。
+  JNI 加 `turnBusySinceJson(session, doneFrom)`（JNI 120 → **121**），Kotlin 加
+  `NmoiFfi.turnBusySince`。轮询里按 `live?.done?.size` 当游标传。
+  以前每 50 ms 把整轮跑完的工具调用连同输出（20 条 × 32 KiB）重发一遍。
+- Kotlin 侧 `advanceLive` 把 `snapshot.done` 按 `call_id` 去重接在 `reply.done` 后面
+  （给全量也对得上）；换轮时 `FinishedRound` 用合并后的 `allDone.drop(doneCount)`，
+  `doneCount = allDone.size`。新单测 `增量 done 接在已有那份后面，全量给也不重复`。
+- **benchmark 构建**（review #17 的一半）：`android/app/build.gradle.kts` 加 `benchmark`
+  buildType —— `initWith(release)` + `isDebuggable = false` + `isMinifyEnabled = false` +
+  debug/fixed 签名。CI 多打一个 `assembleBenchmark`，产物 `nmoi-benchmark-apk`。
+  为什么：debug 构建的 Compose 慢一大截，拿 debug 包测掉帧测的是调试开销。
+  不混淆是为了不引入 R8 的运行时风险（真机没验过）。
+- CI：`verify` 52037689975 绿、`android-check` 52037690051 绿、
+  `ci` 52037689970 绿（7m53s，两个包）。
+  APK debug **23,405,762 / b3a2599f1f80891bc656424784efeb3f525ce6da99758f0576d6fb90b05caca4**；
+  benchmark **17,960,476 / 77f967d36d21261f95b60b9a598137f3aade9929b8ded289e2bed5ad62e122e5**
+  （`/workspace/NMoi-Agent-benchmark.apk`）；两个包七样/四件都在、`cmp` 一致、JNI 121 全在。
+- **还没做**：聊天页状态域拆分（`live`/`draft` 按值传）、长消息块级虚拟化、
+  备份覆盖恢复顺序、自动压缩读 UI 缓存、发送成功按内容判断。
