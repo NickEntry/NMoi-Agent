@@ -1253,9 +1253,9 @@ internal fun ChatScreen(
         }
     }
     val meterUsage = ContextMeter.read(meterKey)
-    // 判据还是那个百分比（用户看到 56%、线画在 55%，压缩就是他预期的），
-    // 只是数从 `ContextMeter` 来。没算完时是 null——那时**不触发**自动压缩，
-    // 也不在顶栏写 0（写 0 等于说"窗口是空的"）。
+    // 这一份是给屏幕看的（顶栏、面板）。自动压缩的判据不再读它（D631）：
+    // 轮末由 `AutoCompress` 从已提交的会话现算（`ContextMeter.measure`）。
+    // 没算完时是 null——不在顶栏写 0（写 0 等于说"窗口是空的"）。
     val contextPercent = meterUsage?.percent
 
     // 自动命名（D306）：**第一轮正常结束之后**，标题还是默认值时才起。
@@ -1294,8 +1294,8 @@ internal fun ChatScreen(
 
     // 自动压缩（D326）：到了**绝对线**自己压一次。只在轮末动手，不打断正在看的那一段。
     //
-    // 判据用屏幕上那个百分比（`contextPercent`）：用户看到 56%、线画在 55%，压缩就是他预期的；
-    // 另算一个"core 那边的数"只会让两个数字在界面上打架。
+    // 判据用同一个百分比算法，但数从**已提交的会话**现算（D631，见 `AutoCompress`）：
+    // 界面这份 400ms 防抖、切会话会被收掉，轮末读到 null 就漏压。
     // `armed` 是"过一次线压一次"：压完窗口真会变小，但万一还压不动（没有可压的切点），
     // 没有这一道就会每次重组都试一遍。
     // 自动压缩搬去 `AfterTurn`（D541）之后这两个只在"手动压一次"那条路上还用得到。
@@ -2156,7 +2156,6 @@ internal fun ChatScreen(
                             outgoing,
                             imagesToSend,
                             files,
-                            meterKey,
                         )
                     ) {
                         if (imagesToSend.isNotEmpty() || files.isNotEmpty()) {

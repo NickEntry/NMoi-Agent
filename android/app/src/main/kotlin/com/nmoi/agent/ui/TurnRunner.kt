@@ -102,8 +102,6 @@ internal object TurnRunner {
         images: List<PendingImage> = emptyList(),
         /** 这一轮带的文件（D337）：落会话 `chat/`，正文一个字不加。 */
         files: List<PendingFile> = emptyList(),
-        /** 界面算好的占用键（D541）：一轮之后的自动压缩要用它。空 = 界面没给。 */
-        meterKey: String = "",
         /** 托管令牌（D543）：这一轮是托管发的时候带上，空串 = 用户发的。 */
         watchToken: String = "",
         /**
@@ -119,7 +117,7 @@ internal object TurnRunner {
             val token = Any()
             val job = scope.launch {
                 run(
-                    context, databasePath, sessionId, text, images, files, meterKey, watchToken,
+                    context, databasePath, sessionId, text, images, files, watchToken,
                     programmatic, token,
                 )
             }
@@ -163,7 +161,6 @@ internal object TurnRunner {
         text: String,
         images: List<PendingImage> = emptyList(),
         files: List<PendingFile> = emptyList(),
-        meterKey: String = "",
         watchToken: String = "",
         programmatic: Boolean = false,
         owner: Any = Any(),
@@ -189,7 +186,7 @@ internal object TurnRunner {
             // 真正要提前放行的是**下一轮要发**那一下，那件事由 `AfterTurn` 自己在
             // 发之前做（见 `AfterTurn.after` 里的 `TurnRunner.release`）。
             try {
-                AfterTurn.after(context, databasePath, sessionId, outcome, meterKey)
+                AfterTurn.after(context, databasePath, sessionId, outcome)
             } finally {
                 finish(sessionId, owner)
             }
@@ -223,7 +220,7 @@ internal object TurnRunner {
         // 失败那条也要先让 `AfterTurn` 判一次托管（它会把意外中断标成暂停，D542），
         // 判完再摘在跑标记——理由同上。
         try {
-            AfterTurn.after(context, databasePath, sessionId, null, meterKey)
+            AfterTurn.after(context, databasePath, sessionId, null)
         } finally {
             finish(sessionId, owner)
         }

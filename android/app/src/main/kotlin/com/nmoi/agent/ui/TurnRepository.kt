@@ -163,7 +163,7 @@ internal data class Interrupts(
  * 读不出来就给 null（不发这一段），并把原因写进日志：技能是可选的，
  * 它坏了不该让整轮发不出去。
  */
-private suspend fun skillsBlock(context: android.content.Context): String? {
+internal suspend fun skillsBlock(context: android.content.Context): String? {
     val root = java.io.File(context.filesDir, "skills")
     if (!root.isDirectory) return null
     val useAll = ToolingRepository.skillsUseAll(context)

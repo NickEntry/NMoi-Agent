@@ -43,18 +43,22 @@ internal object AutoCompress {
     /**
      * 跑一遍。
      *
-     * `meterKey` 是界面算好递进来的（`ContextMeter.key(...)` 那一份）：
-     * 占用百分比的算法在 `ContextMeter` 里，这里不另算一遍——两处各算一次，
-     * 迟早出现"顶栏写 56%、这里算 48%"这种事。
+     * 占用从**已提交的会话**现算（`ContextMeter.measure`，D631）：界面那份缓存
+     * 400ms 防抖、切会话会被收掉、离开聊天页没人算——轮末读到 null 就漏压，
+     * 读到的旧数也会让判据停在上一轮。算法仍在 `ContextMeter` 里，这里不另算一遍。
      */
     suspend fun maybeRun(
         context: Context,
         databasePath: String,
         sessionId: String,
-        meterKey: String,
     ): CompressResult {
         if (!AppSettings.autoCompress(context)) return CompressResult.NotNeeded
-        val percent = ContextMeter.read(meterKey)?.percent ?: return CompressResult.NotNeeded
+        val measured = ContextMeter.measure(context, databasePath, sessionId)
+        if (measured == null) {
+            NLog.w("Watch", "自动压缩：占用读不出来，这次不判")
+            return CompressResult.NotNeeded
+        }
+        val percent = measured.percent ?: return CompressResult.NotNeeded
         val absolute = (AppSettings.absoluteLine(context) * 100).toInt()
         if (percent < absolute) {
             // 回到线下面了：重新上膛，下次到线才压。

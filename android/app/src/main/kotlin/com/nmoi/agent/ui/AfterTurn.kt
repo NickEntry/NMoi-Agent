@@ -50,14 +50,12 @@ internal object AfterTurn {
      * 一轮跑完之后走一遍。
      *
      * @param outcome 这一轮的结果；`null` = 失败（没结果）
-     * @param meterKey 界面算好的那份占用数据的键（`ContextMeter.key(...)`）。空 = 界面没给。
      */
     suspend fun after(
         context: Context,
         databasePath: String,
         sessionId: String,
         outcome: TurnOutcome?,
-        meterKey: String = "",
     ) {
         // 托管那一轮跑完了（D542）：清掉 in-flight 标记。**这一步要在所有早返回之前**——
         // 否则失败那一轮会把标记留在盘上，下次启动会把它当成"又崩了一次"。
@@ -102,11 +100,7 @@ internal object AfterTurn {
         //
         // 为什么必须在这里等它：托管那条消息是"再来一轮"，而撞线时再来一轮
         // 只会立刻又撞。压缩是**继续的前提**，不是可选的优化。
-        val compressed = if (meterKey.isEmpty()) {
-            CompressResult.NotNeeded
-        } else {
-            AutoCompress.maybeRun(context, databasePath, sessionId, meterKey)
-        }
+        val compressed = AutoCompress.maybeRun(context, databasePath, sessionId)
         if (compressed == CompressResult.Failed) {
             // 压缩没成：不继续。继续只会撞同一个墙，而且会连着撞。
             WatchRepo.pause(

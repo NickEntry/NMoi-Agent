@@ -1,5 +1,6 @@
 package com.nmoi.agent.ui
 
+import android.content.Context
 import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -136,21 +137,7 @@ internal object ContextMeter {
         }
         result.fold(
             onSuccess = { envelope ->
-                usage[key] = Usage(
-                    total = envelope.optLong("total", 0L),
-                    window = if (envelope.isNull("window")) {
-                        0L
-                    } else {
-                        envelope.optLong("window", 0L)
-                    },
-                    level = envelope.optString("level", "l0"),
-                    rows = parseContextRows(envelope),
-                    remaining = if (envelope.isNull("remaining")) {
-                        null
-                    } else {
-                        envelope.optLong("remaining", 0L)
-                    },
-                )
+                usage[key] = parseUsage(envelope)
                 failure.remove(key)
                 fingerprint[key] = stamp
             },
@@ -162,5 +149,70 @@ internal object ContextMeter {
         )
         busy[key] = false
         true
+    }
+
+    /** 把 `nmoi_context_breakdown_json` 的结果读成一份 [Usage]。 */
+    private fun parseUsage(envelope: JSONObject): Usage = Usage(
+        total = envelope.optLong("total", 0L),
+        window = if (envelope.isNull("window")) 0L else envelope.optLong("window", 0L),
+        level = envelope.optString("level", "l0"),
+        rows = parseContextRows(envelope),
+        remaining = if (envelope.isNull("remaining")) null else envelope.optLong("remaining", 0L),
+    )
+
+    /**
+     * 从**已提交的会话**现算一份占用（D631）。
+     *
+     * 自动压缩的判据不能读界面上那份缓存：它 400ms 防抖、切会话会被 [keep] 收掉、
+     * 离开聊天页就没人算——轮末那一刻读到的可能是 null，也可能是上一轮的数。
+     * 这里自己走一趟 `nmoi_context_breakdown_json`：会话历史从库里读，
+     * 系统提示词 / 世界书 / 技能 / 词表按**此刻已保存的配置**拼，草稿不算（它还没进会话）。
+     *
+     * 结果不写进 [usage]：这是一次性判据，不是要摆到屏幕上的那一份。
+     */
+    suspend fun measure(
+        context: Context,
+        databasePath: String,
+        sessionId: String,
+    ): Usage? {
+        val assistant = AssistantRepository.current(databasePath).getOrNull()
+        val provider = assistant?.providerId?.let { ProviderRepository.load(databasePath, it).getOrNull() }
+        val model = provider?.models?.firstOrNull { it.id == assistant?.modelId }
+        val modelId = assistant?.modelId.orEmpty()
+        val window = (model?.contextWindow ?: AppSettings.defaultContextWindow(context))
+            .toLong()
+            .coerceAtLeast(1L)
+        val extra = withContext(Dispatchers.IO) {
+            runCatching {
+                val books = assistant?.lorebooks.orEmpty()
+                val lorebook = LorebookStore.text(context).let { text ->
+                    if (text.isBlank()) {
+                        ""
+                    } else {
+                        LorebookStore.filterBy(LorebookStore.parse(text), books).toString()
+                    }
+                }
+                val tokenizer = if (modelId.isNotBlank()) tokenizerChoice(context, modelId) else null
+                buildExtra(
+                    context = context,
+                    draft = "",
+                    imageCount = 0,
+                    window = window,
+                    lorebookJson = lorebook,
+                    skillsBlock = skillsBlock(context).orEmpty(),
+                    assistantSystem = assistant?.system,
+                    tokenizerPath = tokenizer?.path,
+                    tokenizerBuiltin = tokenizer?.builtin == true,
+                )
+            }.getOrDefault(JSONObject())
+        }
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                withStorageHandle(databasePath) { handle ->
+                    NmoiFfi.contextBreakdown(handle, sessionId, extra)
+                }.getOrThrow()
+            }
+        }
+        return result.getOrNull()?.let { parseUsage(it) }
     }
 }
