@@ -1679,6 +1679,29 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_turnBusyJson<'local>(
     to_jstring(&mut env, text)
 }
 
+/// `NativeBridge.turnBusySinceJson(session, doneFrom)`：同 `turnBusyJson`，
+/// 但 `done` 只给从第 `doneFrom` 条起的新条目（D626）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_turnBusySinceJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    session: JString<'local>,
+    done_from: jlong,
+) -> jstring {
+    let session = read_string(&mut env, &session);
+    let text = guarded(move || match session {
+        Some(session) => match c_string(session, "session") {
+            Ok(c_session) => take_json(crate::turn::nmoi_turn_busy_since_json(
+                c_session.as_ptr(),
+                done_from,
+            )),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
 /// `NativeBridge.notesFillJson(config)`：给工具块补描述（D577）。
 ///
 /// 手动触发、隔离请求。入参出参见 `crate::turn::nmoi_notes_fill_json` 的头上。

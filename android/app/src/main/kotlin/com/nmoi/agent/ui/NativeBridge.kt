@@ -434,6 +434,9 @@ internal object NativeBridge {
     /** 这个会话现在有没有一轮在跑（0.15c）。「正在生成…」靠它复核，不信页面里的缓存。 */
     external fun turnBusyJson(session: String): String
 
+    /** 同 [turnBusyJson]，但 `done` 只给从第 `doneFrom` 条起的新条目（D626）。 */
+    external fun turnBusySinceJson(session: String, doneFrom: Long): String
+
     /** 取走上下文 / 请求日志（D573）。**取走即清空**。 */
     external fun logDrainJson(): String
 

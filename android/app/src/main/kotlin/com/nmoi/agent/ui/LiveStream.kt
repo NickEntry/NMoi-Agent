@@ -175,6 +175,16 @@ internal sealed interface LiveStep {
 internal fun advanceLive(reply: LiveReply, poll: LivePoll, snapshot: BusySnapshot): LiveStep {
     val started = poll.started || snapshot.running
     val have = reply.text.codePointCount(0, reply.text.length)
+    // D626：`snapshot.done` 只带**新**条目（`turn_busy_since` 按 `done_from` 切），
+    // 接在已有那份后面；按 call_id 去重，所以给全量（老接口 / 单测）也对得上。
+    val allDone = run {
+        val merged = ArrayList<DoneCall>(reply.done.size + snapshot.done.size)
+        val seen = HashSet<String>()
+        for (call in reply.done + snapshot.done) {
+            if (seen.add(call.callId)) merged.add(call)
+        }
+        merged
+    }
     val base = when {
         // 换轮：native 那边缓冲清了、原正文会再垫一次（0.15av），
         // 所以这里也回到 prefix——不然续话的正文会从"续文"重新开始。
@@ -187,12 +197,12 @@ internal fun advanceLive(reply: LiveReply, poll: LivePoll, snapshot: BusySnapsho
                 reply.reasoning,
                 // `done` 是整次生成累计的（D624）：只收**这一轮**新跑完的那几条，
                 // 否则第二轮会把第一轮的工具再收一遍，屏幕上重复两行。
-                snapshot.done.drop(reply.doneCount),
+                allDone.drop(reply.doneCount),
             ),
             text = reply.prefix,
             reasoning = "",
             round = snapshot.round,
-            doneCount = snapshot.done.size,
+            doneCount = allDone.size,
         )
         // native 的缓冲有上限（50 KB，超了砍头）。这时总量比界面手里的还少，
         // 再按差值算就永远"没有新字"——屏幕上会卡住不动。从尾部重来，不假装完整。
@@ -206,7 +216,7 @@ internal fun advanceLive(reply: LiveReply, poll: LivePoll, snapshot: BusySnapsho
         sawDelta = base.sawDelta || snapshot.textLen > 0 || snapshot.reasoningLen > 0,
         // 点了「关闭」之后 native 还会把这一条报上几拍（进程还没死），
         // 所以"已请求关闭"要跨快照保住——否则按钮会闪回可点状态，用户会再点一次。
-        done = snapshot.done,
+        done = allDone,
         calls = snapshot.calls.map { call ->
             val asked = base.calls.firstOrNull { it.callId == call.callId }?.cancelled == true
             call.copy(cancelled = asked)

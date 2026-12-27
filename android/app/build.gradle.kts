@@ -123,6 +123,22 @@ android {
             // 签名不在这里写死：材料只从 CI 的 environment secret 进 $RUNNER_TEMP（D65 / docs/signing.md）。
             // 现在没有任何签名材料，所以 release 只能出 unsigned，出包走 debug。
         }
+        // 性能测试包（D626）：非 debuggable、不混淆，用 debug 签名。
+        //
+        // 为什么要有它：debug 构建的 Compose 慢一大截（断言、调试信息、无优化），
+        // 拿 debug 包测"掉帧"测到的是调试开销，不是渲染开销。不混淆是为了不引入
+        // R8 的运行时风险（真机没验过）——只关 debug，不缩代码。
+        create("benchmark") {
+            initWith(getByName("release"))
+            isDebuggable = false
+            isMinifyEnabled = false
+            signingConfig = if (fixedSigning) {
+                signingConfigs.getByName("fixed")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+            matchingFallbacks += listOf("release")
+        }
     }
 
     packaging {

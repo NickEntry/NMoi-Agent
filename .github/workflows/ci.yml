@@ -150,6 +150,10 @@ jobs:
       - name: 打包 debug APK
         run: gradle -p android :app:assembleDebug --no-daemon --stacktrace
 
+      # 性能测试包（D626）：非 debuggable、不混淆。debug 构建测帧率测的是调试开销。
+      - name: 打包 benchmark APK（性能测试用）
+        run: gradle -p android :app:assembleBenchmark --no-daemon --stacktrace
+
       # 签完必须**验**：这一步同时钉住"用的就是那把固定钥匙"。
       # 指纹是证书的公钥摘要，不是秘密，写进仓库正好当闸。
       - name: 验签（固定签名时）
@@ -250,6 +254,13 @@ jobs:
         with:
           name: nmoi-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nmoi-benchmark-apk
+          path: android/app/build/outputs/apk/benchmark/*.apk
           if-no-files-found: error
           retention-days: 14
 

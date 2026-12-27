@@ -924,7 +924,11 @@ internal fun ChatScreen(
         var poll = LivePoll()
         var waited = 0
         while (true) {
-            val info = withContext(Dispatchers.IO) { NmoiFfi.turnBusy(sid).getOrNull() } ?: break
+            // D626：`done` 只要新的那几条（按已经拿到的条数切），不再每拍重传整轮工具输出。
+            val doneSoFar = live?.done?.size ?: 0
+            val info = withContext(Dispatchers.IO) {
+                NmoiFfi.turnBusySince(sid, doneSoFar).getOrNull()
+            } ?: break
             // 上下文 / 请求两条日志（D573 / 审查第 7 条）：core 攒一批，这里取走写进文件。
             //
             // 为什么在这一拍取：这是**唯一**一个"一轮正在跑、界面上有人在看"的循环。

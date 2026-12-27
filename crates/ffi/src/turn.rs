@@ -2145,6 +2145,15 @@ pub extern "C" fn nmoi_log_drain_json() -> *mut c_char {
 /// 两边不一致时**以这里为准**——表是随 `Registration` 的 Drop 一起清掉的。
 #[no_mangle]
 pub extern "C" fn nmoi_turn_busy_json(session: *const c_char) -> *mut c_char {
+    nmoi_turn_busy_since_json(session, 0)
+}
+
+/// 同 `nmoi_turn_busy_json`，但 `done` 只给**从第 `done_from` 条起**的新条目（D626）。
+///
+/// 以前每一拍（50 ms）都把整轮跑完的工具调用连同输出重发一遍——20 条 × 32 KiB
+/// 就是 640 KiB 一拍的 JSON，界面只为了看"多了哪一条"。
+#[no_mangle]
+pub extern "C" fn nmoi_turn_busy_since_json(session: *const c_char, done_from: i64) -> *mut c_char {
     run_json(|| {
         let session = read_str(session, "session")?;
         let table = registry_lock();
@@ -2181,23 +2190,27 @@ pub extern "C" fn nmoi_turn_busy_json(session: *const c_char) -> *mut c_char {
         // 「关闭」按钮点的就是这里的 `call_id`。没在跑就一律空——同 D236 那条口径。
         // 这一轮**已经跑完**的调用（D251）：结果要等收尾才落库，中间这一段
         // 界面上要能看见"它跑过什么"，否则用户只看到模型在思考。
-        let done: Vec<Value> = if running {
+        let all_done = if running {
             nmoi_core::kills::done(session)
-                .into_iter()
-                .map(|call| {
-                    json!({
-                        "call_id": call.call_id,
-                        "name": call.name,
-                        "arguments": call.arguments,
-                        "output": call.output,
-                        "ok": call.ok,
-                        "summary": call.summary,
-                    })
-                })
-                .collect()
         } else {
             Vec::new()
         };
+        let done_count = all_done.len();
+        let done_from = done_from.max(0) as usize;
+        let done: Vec<Value> = all_done
+            .into_iter()
+            .skip(done_from)
+            .map(|call| {
+                json!({
+                    "call_id": call.call_id,
+                    "name": call.name,
+                    "arguments": call.arguments,
+                    "output": call.output,
+                    "ok": call.ok,
+                    "summary": call.summary,
+                })
+            })
+            .collect();
         let calls: Vec<Value> = if running {
             nmoi_core::kills::running(session)
                 .into_iter()
@@ -2248,6 +2261,7 @@ pub extern "C" fn nmoi_turn_busy_json(session: *const c_char) -> *mut c_char {
             "reasoning_len": reasoning_len,
             "calls": calls,
             "done": done,
+            "done_count": done_count,
         }))
     })
 }

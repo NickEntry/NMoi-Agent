@@ -108,6 +108,32 @@ class LivePollTest {
     }
 
     @Test
+    fun `增量 done 接在已有那份后面，全量给也不重复`() {
+        val first = DoneCall("c1", "shell", "{}", "out1", true, "exit 0")
+        val second = DoneCall("c2", "shell", "{}", "out2", true, "exit 0")
+        var reply = LiveReply(round = 1, running = true, done = listOf(first))
+        // 增量：只给新的一条。
+        var step = updated(
+            advanceLive(
+                reply,
+                LivePoll(started = true),
+                snapshot(running = true, round = 1).copy(done = listOf(second)),
+            ),
+        )
+        assertEquals(listOf("c1", "c2"), step.reply.done.map { it.callId })
+        // 全量：把两条都给回来，也不能变成四条。
+        reply = step.reply
+        step = updated(
+            advanceLive(
+                reply,
+                LivePoll(started = true),
+                snapshot(running = true, round = 1).copy(done = listOf(first, second)),
+            ),
+        )
+        assertEquals(listOf("c1", "c2"), step.reply.done.map { it.callId })
+    }
+
+    @Test
     fun `见过 running 之后变成 false-才是结束`() {
         val started = LivePoll(started = true)
         val reply = LiveReply(text = "写完了", round = 1, running = true)

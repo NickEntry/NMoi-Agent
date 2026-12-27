@@ -360,6 +360,10 @@ internal object NmoiFfi {
     suspend fun turnBusy(session: String): Result<JSONObject> =
         call("turn_busy") { NativeBridge.turnBusyJson(session) }
 
+    /** 同 [turnBusy]，但 `done` 只给从第 [doneFrom] 条起的新条目（D626）。 */
+    suspend fun turnBusySince(session: String, doneFrom: Int): Result<JSONObject> =
+        call("turn_busy_since") { NativeBridge.turnBusySinceJson(session, doneFrom.toLong()) }
+
     /**
      * 取走 core 攒下的上下文 / 请求日志（D573 / 审查第 7 条）。
      *
