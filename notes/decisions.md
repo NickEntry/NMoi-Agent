@@ -13687,3 +13687,24 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   release **17,974,364 / 96e5f6be4a11c20e0e26b755ff2fcbb57ea3949fcc82716d2016fddbc28c5158**；
   两包七样/四件齐全、`cmp` 一致、JNI 121、versionName 1.0 / versionCode 1。
 - 真机未验：覆盖导入中途失败的回滚、以及杀进程后重启的自动回滚（verification-sheet 194）。
+
+## D631 自动压缩判据从已提交的会话现算（2026-12-28）
+
+- **自动压缩读 UI 缓存**（review #25）：`AutoCompress.maybeRun` 以前读 `ContextMeter.read(meterKey)`——
+  那是给屏幕看的：400ms 防抖、切会话被 `ContextMeter.keep` 收掉、离开聊天页没人算，
+  轮末读到 null 就漏压，读到的是上一轮的数就按旧的判。
+- `ContextMeter.measure(context, databasePath, sessionId)`（D631）：自己走一趟 `nmoi_context_breakdown_json`，
+  会话历史从库里读（已提交），系统提示词 / 世界书 / 技能 / 词表按此刻保存的配置拼
+  （`buildExtra` + `skillsBlock`，后者从 `TurnRepository` 私有改 internal），**草稿不算**；
+  窗口 = 模型 `contextWindow` ?: `AppSettings.defaultContextWindow`，至少 1；
+  结果不写进 `usage` 缓存；`parseUsage` 从 `ask` 里抽出来共用。
+- `AutoCompress.maybeRun(context, databasePath, sessionId)` 不再收 `meterKey`；算不出来（null）
+  记一条 `NLog.w` 并按"不判"处理。`AfterTurn.after` / `TurnRunner.start` / `TurnRunner.run`
+  的 `meterKey` 参数一并删掉（`ChatScreen` 那一处传参也去掉，`ContextMeter` 那套 UI 照旧）。
+- 新增单测：无（这一段是接线，判据算法没变；`measure` 要真库与 FFI，靠 CI 编译 + 真机）。
+  Kotlin `@Test` 仍约 761 条（D630 的 11 条在内）。
+- CI：`android-check` 52167234431 绿、`ci` 52167234357 绿。
+  APK debug **23,425,906 / e8d4756f874e905a5baa3a4c7baf4a3bf7f27c2546b94a4bbebede0eddffd104**；
+  release **17,975,400 / f107083bfc4b173d187950e145578e9fff6466f1e83884a2b2941fff84ae815d**；
+  两包七样/四件齐全、`cmp` 一致、JNI 121、versionName 1.0 / versionCode 1。
+- 真机未验：到线之后自动压缩在"离开聊天页 / 刚切会话"时也会触发（以前可能漏）。

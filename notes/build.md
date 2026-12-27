@@ -72,18 +72,18 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      23,422,686
-sha256    25dec8add4eb4663cbadaf8b46bae8c8（前 32）
-commit    fix(backup): 覆盖导入先留回滚副本再写回，失败或被杀都能回滚（D630）
-CI run   52164739286（ci）；android-check 52164739155 绿；verify 未跑（Rust 未动）
+字节      23,425,906
+sha256    e8d4756f874e905a5baa3a4c7baf4a3b（前 32）
+commit    fix(compress): 自动压缩判据从已提交的会话现算，不再读界面缓存（D631）
+CI run   52167234357（ci）；android-check 52167234431 绿；verify 未跑（Rust 未动）
 发布包    /workspace/NMoi-Agent-release.apk（非 debuggable、不混淆，同签名）
-          17,974,364 / 96e5f6be4a11c20e0e26b755ff2fcbb5 / 同一 run 的 nmoi-release-apk
+          17,975,400 / f107083bfc4b173d187950e145578e9f / 同一 run 的 nmoi-release-apk
 version   versionName = "1.0" / versionCode = 1（构建时可填 -PversionName / -PversionCode）
 schema   v27（未变）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
           assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
-          `cmp` 与下载件一致（23,422,686 / 25dec8ad）
+          `cmp` 与下载件一致（23,425,906 / e8d4756f）
 快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525）
 词表      assets/tokenizers/builtin-1017.json 在包里
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里
@@ -95,6 +95,7 @@ JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **121**，用
           FOREGROUND_SERVICE(+DATA_SYNC) / RECEIVE_BOOT_COMPLETED /
           MANAGE_EXTERNAL_STORAGE(+两个旧版 SD 卡权限带 maxSdkVersion)。
 
+上一份（D630）  23,422,686 / 25dec8add4eb4663cbadaf8b46bae8c8 / run 52164739286
 上一份（D629）  23,413,446 / 4c56b17c0aeadf3e4162f4fb9f3ded6 / run 52152519215
 上一份（D628）  23,409,838 / 0c717270c3372a6e364eea1081395455 / run 52094822765
 上一份（D627）  23,409,250 / 65da1e1a4a8f851be96951878fce97b4 / run 52062540718
