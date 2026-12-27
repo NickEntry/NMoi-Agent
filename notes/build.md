@@ -72,29 +72,31 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      23,425,906
-sha256    e8d4756f874e905a5baa3a4c7baf4a3b（前 32）
-commit    fix(compress): 自动压缩判据从已提交的会话现算，不再读界面缓存（D631）
-CI run   52167234357（ci）；android-check 52167234431 绿；verify 未跑（Rust 未动）
+字节      23,431,446
+sha256    e5505c24b5a00dcf2250dcf3dec17a0e（前 32）
+commit    fix(turn): 发送失败按请求 id 判用户消息落库没有（D632，schema v28）
+CI run   52171413824（ci）；verify 52171413745 绿（Rust 测试 + clippy 1.75）；
+          android-check 52170493803 绿（Kotlin 那半边）
 发布包    /workspace/NMoi-Agent-release.apk（非 debuggable、不混淆，同签名）
-          17,975,400 / f107083bfc4b173d187950e145578e9f / 同一 run 的 nmoi-release-apk
+          17,978,540 / 4f39328130114a903a4a846d96c206ec / 同一 run 的 nmoi-release-apk
 version   versionName = "1.0" / versionCode = 1（构建时可填 -PversionName / -PversionCode）
-schema   v27（未变）
+schema    v28（D632：turn_requests 表）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
           assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
-          `cmp` 与下载件一致（23,425,906 / e8d4756f）
+          `cmp` 与下载件一致（23,431,446 / e5505c24）
 快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525）
 词表      assets/tokenizers/builtin-1017.json 在包里
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里
-JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **121**，用
-          `scripts/check_jni_symbols.sh <so>` 对过，121 个声明全在、0 个 MISSING
-          （+`turnBusySinceJson`）
+JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **122**，用
+          `scripts/check_jni_symbols.sh <so>` 对过，122 个声明全在、0 个 MISSING
+          （+`storageRequestSavedJson`）
 权限      照旧（D546–D610 没动 manifest）
           INTERNET / ACCESS_NETWORK_STATE / RECORD_AUDIO / POST_NOTIFICATIONS /
           FOREGROUND_SERVICE(+DATA_SYNC) / RECEIVE_BOOT_COMPLETED /
           MANAGE_EXTERNAL_STORAGE(+两个旧版 SD 卡权限带 maxSdkVersion)。
 
+上一份（D631）  23,425,906 / e8d4756f874e905a5baa3a4c7baf4a3b / run 52167234357
 上一份（D630）  23,422,686 / 25dec8add4eb4663cbadaf8b46bae8c8 / run 52164739286
 上一份（D629）  23,413,446 / 4c56b17c0aeadf3e4162f4fb9f3ded6 / run 52152519215
 上一份（D628）  23,409,838 / 0c717270c3372a6e364eea1081395455 / run 52094822765

@@ -13708,3 +13708,32 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   release **17,975,400 / f107083bfc4b173d187950e145578e9fff6466f1e83884a2b2941fff84ae815d**；
   两包七样/四件齐全、`cmp` 一致、JNI 121、versionName 1.0 / versionCode 1。
 - 真机未验：到线之后自动压缩在"离开聊天页 / 刚切会话"时也会触发（以前可能漏）。
+
+## D632 发送失败按请求 id 判用户消息落库没有（2026-12-28）
+
+- **发送成功按内容判断**（review #23）：`wasUserTextSaved` 拿"最后一条用户消息的正文"比——
+  同一句话发第二遍、或者上一轮恰好也是这句时，比得上但这一轮其实没落库，
+  `TurnEvent.Failed.textSaved=true` 就不会把字还回输入框，那句话就没了。
+- 现在每次发送带一个 **request id**（Kotlin `TurnRunner.run` 里 `UUID.randomUUID()` 生成）：
+  - **schema v28**：`turn_requests(request_id TEXT PRIMARY KEY, conv_id, message_id, at)` +
+    `turn_requests_by_conv` 索引。单独一张表而不是 `messages` 加列：只给"刚发出去这一轮"用，
+    不进消息的序列化 / 合并 / 同步（别的设备没有这个 id，也不需要）。
+  - core：`SessionConfig.request_id: Option<&'a str>`；`HistoryStore::record_request`（默认空实现）；
+    `run_session_turn_with_attachments` 在 `append_unit` 落完用户消息之后调它，写失败不算整轮失败。
+  - storage：`Storage::record_turn_request`（`INSERT OR REPLACE`）/ `Storage::turn_request_saved`
+    （`JOIN messages`：那条消息被删掉就不算在）；`impl HistoryStore for Storage` 转发。
+  - FFI：`turn_run` 输入多一个 `request_id`（空串 = 没给）；新
+    `nmoi_storage_request_saved_json(handle, {"request_id":…}) -> {"saved":bool}`；
+    JNI `storageRequestSavedJson`（JNI 121 → **122**）。
+  - Kotlin：`TurnRepository.send(..., requestId)` 写进配置；`wasRequestSaved(databasePath, requestId)`
+    替掉 `wasUserTextSaved`；`TurnRunner.run` 开头发 id、失败那条按 id 查。
+- 单测：core `request_id_is_recorded_with_the_user_message`（记的是落库那条用户消息的 id）；
+  storage `turn_request_saved_follows_the_user_message`（记下来查得到、重复落不报错、
+  消息删了查不到）。
+- 第一次 `verify` 红：storage 测试里 `unit.messages[0].id` 是 move（`MessageId` 不是 `Copy`），
+  改 `.clone()`（`d6a44a3`）。
+- CI：`verify` 52171413745 绿、`ci` 52171413824 绿、`android-check` 52170493803 绿。
+  APK debug **23,431,446 / e5505c24b5a00dcf2250dcf3dec17a0ea9788872c7b801238997fd0e398c4bb5**；
+  release **17,978,540 / 4f39328130114a903a4a846d96c206ec8f91e30f7e164afa0e134dbe03a8c3e4**；
+  两包七样/四件齐全、`cmp` 一致、JNI 122、versionName 1.0 / versionCode 1。
+- 真机未验：v27→v28 迁移首开、同一句话发第二遍失败时字还回输入框（verification-sheet 195）。
