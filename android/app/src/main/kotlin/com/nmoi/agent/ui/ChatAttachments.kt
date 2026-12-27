@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Build
 import android.text.format.DateFormat
 import android.text.InputType
@@ -198,7 +199,10 @@ internal fun PendingImageStrip(images: List<PendingImage>, onRemove: (Int) -> Un
     ) {
         images.forEachIndexed { index, image ->
             Box {
-                val bitmap = remember(image) { image.bitmap() }
+                // 解码挪到后台（D625）：以前在组合里同步解，选一张大图就卡一下。
+                val bitmap by produceState<Bitmap?>(initialValue = null, image) {
+                    value = withContext(Dispatchers.Default) { image.bitmap(maxSide = 256) }
+                }
                 if (bitmap != null) {
                     Image(
                         bitmap = bitmap.asImageBitmap(),

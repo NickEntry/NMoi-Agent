@@ -17,10 +17,24 @@ internal data class PendingImage(
     val data: String,
     val bytes: Int,
 ) {
-    /** 预览用的小图。解码失败给 `null`——界面画一个占位，而不是崩掉。 */
-    fun bitmap(): Bitmap? = runCatching {
+    /**
+     * 预览用的小图。解码失败给 `null`——界面画一个占位，而不是崩掉。
+     *
+     * `maxSide > 0` 时按采样率缩着解（D625）：56dp 的缩略图没必要把整张原图解出来。
+     */
+    fun bitmap(maxSide: Int = 0): Bitmap? = runCatching {
         val raw = Base64.decode(data, Base64.NO_WRAP)
-        BitmapFactory.decodeByteArray(raw, 0, raw.size)
+        if (maxSide <= 0) {
+            BitmapFactory.decodeByteArray(raw, 0, raw.size)
+        } else {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            var sample = 1
+            while (longest / sample > maxSide * 2) sample *= 2
+            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeByteArray(raw, 0, raw.size, options)
+        }
     }.getOrNull()
 }
 
@@ -124,9 +138,26 @@ internal object AttachmentStore {
 
 
     private const val MAX_CACHED = 48
-    private val cache = object : LinkedHashMap<String, Bitmap>(MAX_CACHED, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>): Boolean =
-            size > MAX_CACHED
+    /** 按**字节**封顶（D625）：48 张 1440px 的图能到几百 MB，按张数限等于没限。 */
+    private const val MAX_CACHED_BYTES = 32L * 1024L * 1024L
+    private val cache = object : LinkedHashMap<String, Bitmap>(MAX_CACHED, 0.75f, true) {}
+    private var cachedBytes = 0L
+
+    private fun cachePut(id: String, bitmap: Bitmap) {
+        synchronized(cache) {
+            cache.remove(id)?.let { cachedBytes -= it.allocationByteCount }
+            cache[id] = bitmap
+            cachedBytes += bitmap.allocationByteCount
+            val iterator = cache.entries.iterator()
+            while (iterator.hasNext() && cache.size > 1 &&
+                (cachedBytes > MAX_CACHED_BYTES || cache.size > MAX_CACHED)
+            ) {
+                val eldest = iterator.next()
+                cachedBytes -= eldest.value.allocationByteCount
+                iterator.remove()
+            }
+            if (cachedBytes < 0) cachedBytes = 0
+        }
     }
 
     /**
@@ -177,10 +208,8 @@ internal object AttachmentStore {
                     }
                     Result.success(out as Map<String, Bitmap?>)
                 }.getOrDefault(emptyMap())
-                synchronized(cache) {
-                    for ((id, bitmap) in loaded) {
-                        if (bitmap != null) cache[id] = bitmap
-                    }
+                for ((id, bitmap) in loaded) {
+                    if (bitmap != null) cachePut(id, bitmap)
                 }
             }
             wanted.associateWith { cached(it) }

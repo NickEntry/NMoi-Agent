@@ -73,6 +73,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.SideEffect
@@ -650,6 +651,25 @@ internal class CappedFlingBehavior(
 
 
 /**
+ * 文本的节流版（D625）：最多每 [intervalMs] 毫秒跟一次最新的值。
+ *
+ * 为什么不是 `LaunchedEffect(text) { delay(...) }`：那样每来一个 token 就把上一个
+ * 延迟取消掉，连着流的时候反而永远不更新。这里是一条常驻的 80ms 心跳。
+ */
+@Composable
+private fun rememberThrottled(text: String, intervalMs: Long = 80L): String {
+    val latest by rememberUpdatedState(text)
+    val shown = remember { mutableStateOf(text) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(intervalMs)
+            if (shown.value != latest) shown.value = latest
+        }
+    }
+    return shown.value
+}
+
+/**
  * 一行会呼吸的字（D624）。
  *
  * 动画的读取放在 `graphicsLayer` 的 lambda 里（绘制阶段读），**不进组合**——
@@ -741,8 +761,10 @@ internal fun LiveReplyRow(
             onOpenDone = onOpenDoneCall,
         )
         if (reply.text.isNotBlank()) {
-            MarkdownBody(
-                text = reply.text,
+            // 节流 + 后台解析（D625）：每个 token 整篇重解析太贵，80ms 一拍就够看。
+            val shownText = rememberThrottled(reply.text)
+            StreamingMarkdownBody(
+                text = shownText,
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
             )
         }

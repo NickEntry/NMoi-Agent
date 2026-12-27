@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -49,7 +50,9 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 最小 Markdown 渲染器。**自己写的，不引库**（理由在 D131）：
@@ -470,6 +473,47 @@ internal fun MarkdownBody(
             linkColor = linkColor,
             inlineColor = inlineColor,
         )
+    }
+}
+
+/**
+ * 流式正文用（D625）：解析在后台线程做，主线程只画。
+ *
+ * 与 [MarkdownBody] 的区别只有一处：`remember(text) { parseMarkdown(text) }` 是在组合里
+ * 同步跑的——流式时每个 token 换一次 text，整篇重解析一次。这里用 `produceState`，
+ * 解析扔到 `Dispatchers.Default`；新 text 到来时旧的那份还留在屏幕上，不闪空白。
+ */
+@Composable
+internal fun StreamingMarkdownBody(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    val blocks by produceState<List<MdBlock>?>(initialValue = null, text) {
+        value = withContext(Dispatchers.Default) { parseMarkdown(text) }
+    }
+    val codeBackground = MaterialTheme.colorScheme.surfaceContainer
+    val inlineCodeBackground = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)
+    val linkColor = MaterialTheme.colorScheme.primary
+    val inlineColor = MaterialTheme.colorScheme.onSurface
+    val current = blocks
+    if (current == null) {
+        // 第一帧还没解析完：先按纯文本画（不闪空白）。
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = inlineColor,
+            modifier = modifier,
+        )
+    } else {
+        Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            MarkdownBlocks(
+                blocks = current,
+                codeBackground = codeBackground,
+                inlineCodeBackground = inlineCodeBackground,
+                linkColor = linkColor,
+                inlineColor = inlineColor,
+            )
+        }
     }
 }
 
