@@ -65,6 +65,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -175,8 +176,8 @@ internal fun MessageArea(
     snapshot: ChatSnapshot?,
     /** 刚发出去、还在路上的那句话：**立刻显示在消息区里**，不要留在输入框里等。 */
     pending: PendingSend?,
-    /** 这一轮正在长的回复（0.15ah）。`null` = 没有在跑，也没留残文。 */
-    live: LiveReply?,
+    /** 这一轮正在长的回复（0.15ah）。`null` = 没有在跑，也没留残文。状态原样传：只有画它的那几行读 value。 */
+    live: androidx.compose.runtime.State<LiveReply?>,
     /**
      * 这一轮长在哪条消息上（D227）。非空时 `live` **不再**在底部画，
      * 而是画在这条消息的正文位置——重试看着像"这条回答在重写"，不是"又开了一个气泡"。
@@ -245,8 +246,9 @@ internal fun MessageArea(
         return
     }
 
+    val hasLive by remember(live) { derivedStateOf { live.value != null } }
     val page = snapshot.page
-    if ((page == null || page.isEmpty) && pending == null && live == null) {
+    if ((page == null || page.isEmpty) && pending == null && !hasLive) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
@@ -367,9 +369,6 @@ internal fun MessageArea(
     // 逐帧在变的是 `live`（正文在长）。它要是被每个可见行读到，长会话里每一帧都得把
     // 整屏重画一遍（D354）。放进快照状态：只有真在画它的那两行去读，其余行读 `hasLive`
     // （只在"开始写 / 写完"时变一次）。
-    val liveState = remember { mutableStateOf<LiveReply?>(null) }
-    SideEffect { liveState.value = live }
-    val hasLive = live != null
     // 原地重试时 live 画在目标那一行上，底部不再多一项（D624）。
     val liveItem = if (hasLive && !inPlaceRegen) 1 else 0
     // 末尾那几条分界线也是列表项：不算进去的话滚到底会停在最后一个气泡上，
@@ -391,12 +390,20 @@ internal fun MessageArea(
 
     // 边写边跟（0.15ah）：只在**已经在底部**时跟。用户往上翻看旧消息时不抢他的位置——
     // 判断用的是这一帧的 `canScrollForward`：能往前滚就说明底下还有东西没看到。
-    LaunchedEffect(live?.text?.length ?: 0, live?.reasoning?.length ?: 0) {
-        if (live == null) return@LaunchedEffect
-        if (listState.canScrollForward) return@LaunchedEffect
-        val target = headerCount + rows.size + trailItem +
-            (if (pending != null) 1 else 0) + liveItem
-        if (target - 1 >= 0) listState.scrollToItem(target - 1, RAIL_BOTTOM_OFFSET_PX)
+    val followTarget by rememberUpdatedState(
+        headerCount + rows.size + trailItem + (if (pending != null) 1 else 0) + liveItem,
+    )
+    // 换会话时 `live` 是另一个状态对象：effect 只起一次，所以从这里读当前那一份。
+    val liveNow by rememberUpdatedState(live)
+    LaunchedEffect(Unit) {
+        snapshotFlow {
+            liveNow.value?.let { reply -> reply.text.length to reply.reasoning.length }
+        }.collect { lengths ->
+            if (lengths == null) return@collect
+            if (listState.canScrollForward) return@collect
+            val target = followTarget
+            if (target - 1 >= 0) listState.scrollToItem(target - 1, RAIL_BOTTOM_OFFSET_PX)
+        }
     }
 
     val baseFling = androidx.compose.foundation.gestures.ScrollableDefaults.flingBehavior()
@@ -466,7 +473,7 @@ internal fun MessageArea(
             val streamingHere = inPlaceRegen && hasLive &&
                 (row as? ChatRow.Single)?.unit?.messages?.any { it.id == regenTarget } == true
             if (streamingHere) {
-                val current = liveState.value
+                val current = live.value
                 if (current != null) {
                     LiveReplyRow(
                         reply = current,
@@ -605,7 +612,7 @@ internal fun MessageArea(
         if (streamingHere) {
             item(key = "live-assistant") {
                 // 读快照状态放在 item 里：每帧变的是这一项，整张列表不动。
-                val current = liveState.value
+                val current = live.value
                 if (current != null) {
                     LiveReplyRow(
                         reply = current,

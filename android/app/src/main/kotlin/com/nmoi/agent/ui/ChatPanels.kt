@@ -648,7 +648,7 @@ internal fun EditVersionDialog(initial: String, onCancel: () -> Unit, onSave: (S
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                 ) {
                     NativeEditText(
-                        value = text,
+                        value = { text },
                         onValueChange = { text = it },
                         hint = "编辑后的正文",
                         modifier = Modifier.fillMaxWidth(),

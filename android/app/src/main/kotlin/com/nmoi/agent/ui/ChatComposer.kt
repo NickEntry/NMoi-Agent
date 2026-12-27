@@ -65,6 +65,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -142,7 +143,8 @@ import java.util.Locale
  */
 @Composable
 internal fun Composer(
-    draft: String,
+    /** 草稿那份状态原样递进来：只有输入框与发送键读它，整页不跟着每一下敲字重组。 */
+    draft: State<String>,
     onDraftChange: (String) -> Unit,
     notice: String?,
     canSend: Boolean,
@@ -400,7 +402,7 @@ internal fun Composer(
                     }
                 }
                 NativeEditText(
-                    value = draft,
+                    value = { draft.value },
                     onValueChange = onDraftChange,
                     hint = "说点什么…",
                     modifier = Modifier.fillMaxWidth(),
@@ -509,7 +511,8 @@ internal fun Composer(
                         compact = true,
                     )
                     SendStopButton(
-                        enabled = canSend && draft.isNotBlank(),
+                        canSend = canSend,
+                        draft = draft,
                         busy = busy,
                         stopping = stopping,
                         onSend = onSend,
@@ -554,7 +557,8 @@ internal fun Composer(
  */
 @Composable
 private fun SendStopButton(
-    enabled: Boolean,
+    canSend: Boolean,
+    draft: State<String>,
     busy: Boolean,
     stopping: Boolean = false,
     onSend: () -> Unit,
@@ -572,7 +576,7 @@ private fun SendStopButton(
     onWatchStop: () -> Unit = {},
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    val active = enabled && !busy
+    val active = canSend && draft.value.isNotBlank() && !busy
     // 已经请求停止：灰着，直到这一轮真的收尾（`busy` 变 false）。
     // 停止是"停在这一轮之后"，不是立刻断——这段窗口里再点几下都只是重复请求同一次取消。
     val background = when {
@@ -790,7 +794,7 @@ internal fun messageSheetItems(
  */
 @Composable
 internal fun NativeEditText(
-    value: String,
+    value: () -> String,
     onValueChange: (String) -> Unit,
     hint: String,
     modifier: Modifier = Modifier,
@@ -837,16 +841,17 @@ internal fun NativeEditText(
             // 否则从浅色切回深色，输入框还是白底黑字的旧色。
             editText.setTextColor(textColor)
             editText.setHintTextColor(hintColor)
-            if (editText.text?.toString() != value) {
-                if (value.isEmpty()) {
+            val current = value()
+            if (editText.text?.toString() != current) {
+                if (current.isEmpty()) {
                     // **原地清空**，不要 `setText("")`：那会把 Editable 换成一个新对象，
                     // 而输入法还连着旧的——之后敲的字进不了这个框，`afterTextChanged`
                     // 也不再触发。真机上的"保存一次之后再也发不出去、提示先写点什么"
                     // 就是这个：界面看着有字，`draft` 一直是空串。
                     editText.text?.clear()
                 } else {
-                    editText.setText(value)
-                    editText.setSelection(value.length)
+                    editText.setText(current)
+                    editText.setSelection(current.length)
                 }
             }
         },

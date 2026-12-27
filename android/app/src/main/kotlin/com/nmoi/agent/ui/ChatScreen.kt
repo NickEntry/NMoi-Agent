@@ -65,6 +65,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -77,6 +78,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.State
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -114,6 +116,7 @@ import com.nmoi.agent.ui.Files.ArchivedMarker
 import com.nmoi.agent.ui.Files.FileIntents
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -223,12 +226,17 @@ internal fun ChatScreen(
     // 只绑一次，它写的就是这个 `MutableState`；以前写成 `remember(draftKey)`，切会话
     // （包括"首次保存时新建会话"）会换一个新对象，之后敲的字全写进旧对象——
     // 发送键永远是灰的，而"仅保存"因为读的是屏幕上那一份，照样能用。
-    var draft by remember { mutableStateOf(drafts.loadText(sessionId)) }
+    val draftState = remember { mutableStateOf(drafts.loadText(sessionId)) }
     // 换会话时才重新装载草稿；状态对象本身不换。
-    LaunchedEffect(draftKey) { draft = drafts.loadText(sessionId) }
-    // 打一个字存一次（`apply()` 是异步落盘，不卡输入）。空草稿会被 `save` 删键，
-    // 抽屉里那一行"草稿"标记才不会一直亮着。
-    LaunchedEffect(draft, draftKey) { drafts.saveText(sessionId, draft) }
+    // 存盘走 `snapshotFlow`：`draftState` 不进这一层的组合读，每敲一个字只有输入框那一层重组。
+    LaunchedEffect(draftKey) {
+        draftState.value = drafts.loadText(sessionId)
+        // 打一个字存一次（`apply()` 是异步落盘，不卡输入）。空草稿会被 `save` 删键，
+        // 抽屉里那一行"草稿"标记才不会一直亮着。
+        snapshotFlow { draftState.value }.collect { text -> drafts.saveText(sessionId, text) }
+    }
+    // 只跟着"空 / 非空"这一位变：整页需要知道它，但不需要知道每一下敲了什么。
+    val draftEmpty by remember { derivedStateOf { draftState.value.isEmpty() } }
 
     val scope = rememberCoroutineScope()
     // 存完一条要重读：`produceState` 只有 key 变了才会重跑，所以用它当"刷新一下"。
@@ -265,12 +273,14 @@ internal fun ChatScreen(
     // 而这里的 state 已经随重组回到初值了。写成 `remember(sessionId)` 才跟着会话换。
     // 这一轮已经收到的正文/思考（0.15ah）。**只用于画**：一轮结束以落库结果为准，
     // 免得"流里画的和库里存的"两套东西对不上（铁律①）。
-    var live by remember(sessionId) { mutableStateOf<LiveReply?>(null) }
+    val liveState = remember(sessionId) { mutableStateOf<LiveReply?>(null) }
+    // 轮询那条 effect 只看"在不在跑"这一位：正文每长一个字不该重启它，也不该重组这一层。
+    val liveRunning by remember(liveState) { derivedStateOf { liveState.value?.running == true } }
     // 关掉一条正在跑的工具调用（0.15ak）。**先改屏幕上那一行再发请求**：
     // 点了之后立刻变「已请求关闭」，等 native 杀完、结果回来时整块被库里那份替掉。
     // 反过来（等 native 回了再改）会出现"点了没反应"——而这条命令可能要跑几十秒。
     val cancelCall: (String) -> Unit = { callId ->
-        live = live?.let { reply ->
+        liveState.value = liveState.value?.let { reply ->
             reply.copy(
                 calls = reply.calls.map { call ->
                     if (call.callId == callId) call.copy(cancelled = true) else call
@@ -679,14 +689,16 @@ internal fun ChatScreen(
     val attachmentBucket = drafts.bucketOf(sessionId)
     LaunchedEffect(draftKey) {
         val saved = withContext(Dispatchers.IO) { drafts.loadAttachments(sessionId) }
-        if (saved.text.isNotBlank() && draft.isBlank()) draft = saved.text
+        if (saved.text.isNotBlank() && draftState.value.isBlank()) draftState.value = saved.text
         if (saved.images.isNotEmpty() && pendingImages.isEmpty()) pendingImages = saved.images
         if (saved.files.isNotEmpty() && pendingFiles.isEmpty()) pendingFiles = saved.files
     }
-    LaunchedEffect(draft, pendingImages, pendingFiles, attachmentBucket) {
-        delay(100)
-        withContext(Dispatchers.IO) {
-            drafts.saveAttachments(sessionId, draft, pendingImages, pendingFiles)
+    LaunchedEffect(pendingImages, pendingFiles, attachmentBucket) {
+        snapshotFlow { draftState.value }.collectLatest { text ->
+            delay(100)
+            withContext(Dispatchers.IO) {
+                drafts.saveAttachments(sessionId, text, pendingImages, pendingFiles)
+            }
         }
     }
     var compressOpen by remember { mutableStateOf(false) }
@@ -916,16 +928,16 @@ internal fun ChatScreen(
     // 回答一过 8 KiB 开头就会凭空消失（看着像"前面被吞了"）。
     //
     // 轮号变了就是工具往返之后模型重新开口：清掉上一轮那截，别把两轮拼成一段。
-    LaunchedEffect(sessionId, live?.running) {
+    LaunchedEffect(sessionId, liveRunning) {
         val sid = sessionId ?: return@LaunchedEffect
-        if (live?.running != true) return@LaunchedEffect
+        if (!liveRunning) return@LaunchedEffect
         // `Started` 是在**发请求之前**发的，而 native 那边要等 `turn_run` 进来才登记。
         // 这一小段里 `turn_busy` 说"没在跑"——不能当成跑完了（D236 / D240）。
         var poll = LivePoll()
         var waited = 0
         while (true) {
             // D626：`done` 只要新的那几条（按已经拿到的条数切），不再每拍重传整轮工具输出。
-            val doneSoFar = live?.done?.size ?: 0
+            val doneSoFar = liveState.value?.done?.size ?: 0
             val info = withContext(Dispatchers.IO) {
                 NmoiFfi.turnBusySince(sid, doneSoFar).getOrNull()
             } ?: break
@@ -938,7 +950,7 @@ internal fun ChatScreen(
             // 取走即清空，所以这一拍失败（`getOrNull()` 为 null）不影响下一拍：
             // 那一批还在 native 那边，下次再取。
             LogDrain.pull()
-            val reply = live ?: break
+            val reply = liveState.value ?: break
             val snapshot = BusySnapshot(
                 running = info.optBoolean("running", false),
                 round = info.optInt("round", 0),
@@ -975,11 +987,11 @@ internal fun ChatScreen(
             commandAsk = asksOf(info).firstOrNull()
             when (val step = advanceLive(reply, poll, snapshot)) {
                 is LiveStep.Update -> {
-                    live = step.reply
+                    liveState.value = step.reply
                     poll = step.poll
                 }
                 is LiveStep.Stop -> {
-                    live = step.reply
+                    liveState.value = step.reply
                     break
                 }
             }
@@ -999,7 +1011,7 @@ internal fun ChatScreen(
         delay(1_200)
         if (settling) {
             settling = false
-            live = null
+            liveState.value = null
             pending = null
         }
     }
@@ -1103,7 +1115,7 @@ internal fun ChatScreen(
     LaunchedEffect(snapshot) {
         if (settling) {
             settling = false
-            live = null
+            liveState.value = null
             pending = null
         }
         // 用户那条**已经落库了**就把「发送中…」收掉（D261）。
@@ -1168,10 +1180,9 @@ internal fun ChatScreen(
      * - `reloadKey`：一轮结束、压缩、清空之后要重算
      * - `meterTick`：面板打开时手动催一次
      */
-    val meterStamp = remember(meterKey, draft.length, pendingImages.size, pendingFiles.size, reloadKey, meterTick, assistant.lorebooks, assistant.system) {
+    val meterStamp = remember(meterKey, pendingImages.size, pendingFiles.size, reloadKey, meterTick, assistant.lorebooks, assistant.system) {
         listOf(
             meterKey,
-            draft.length.toString(),
             pendingImages.size.toString(),
             pendingFiles.size.toString(),
             reloadKey.toString(),
@@ -1181,62 +1192,65 @@ internal fun ChatScreen(
         ).joinToString("|")
     }
     LaunchedEffect(meterStamp) {
-        // 防抖：打字时每一拍都算一次是白烧 CPU，400ms 之后停下来再算。
-        delay(400)
-        val extra = withContext(Dispatchers.IO) {
-            runCatching {
-                val books = assistant.lorebooks
-                val lorebook = LorebookStore.text(context).let { text ->
-                    if (text.isBlank()) {
+        // 草稿长度走 `snapshotFlow`：打字不重组这一层，防抖照旧（停下来 400ms 再算）。
+        snapshotFlow { draftState.value.length }.collectLatest { draftLen ->
+            delay(400)
+            val draftText = draftState.value
+            val extra = withContext(Dispatchers.IO) {
+                runCatching {
+                    val books = assistant.lorebooks
+                    val lorebook = LorebookStore.text(context).let { text ->
+                        if (text.isBlank()) {
+                            ""
+                        } else {
+                            LorebookStore.filterBy(LorebookStore.parse(text), books).toString()
+                        }
+                    }
+                    val root = java.io.File(context.filesDir, "skills")
+                    val skills = if (!root.isDirectory) {
                         ""
                     } else {
-                        LorebookStore.filterBy(LorebookStore.parse(text), books).toString()
+                        val useAll = ToolingRepository.skillsUseAll(context)
+                        val picked = ToolingRepository.skillsPicked(context).toList()
+                        if (!useAll && picked.isEmpty()) {
+                            ""
+                        } else {
+                            NmoiFfi.skillsBlock(
+                                root = root.absolutePath,
+                                useAll = useAll,
+                                names = picked,
+                                // 与真实请求同一个数（D554）：面板里看到的长度就是发出去的长度。
+                                descriptionChars = AppSettings.skillDescriptionChars(context),
+                            )
+                                .getOrNull()?.optString("text").orEmpty()
+                        }
                     }
-                }
-                val root = java.io.File(context.filesDir, "skills")
-                val skills = if (!root.isDirectory) {
-                    ""
-                } else {
-                    val useAll = ToolingRepository.skillsUseAll(context)
-                    val picked = ToolingRepository.skillsPicked(context).toList()
-                    if (!useAll && picked.isEmpty()) {
-                        ""
-                    } else {
-                        NmoiFfi.skillsBlock(
-                            root = root.absolutePath,
-                            useAll = useAll,
-                            names = picked,
-                            // 与真实请求同一个数（D554）：面板里看到的长度就是发出去的长度。
-                            descriptionChars = AppSettings.skillDescriptionChars(context),
-                        )
-                            .getOrNull()?.optString("text").orEmpty()
-                    }
-                }
-                // 面板与真实请求用同一份词表（D492 / D496）：命中的条目还是内置兜底，
-                // 与 `runTurn` 走同一个 `tokenizerChoice`，并且把"是不是兜底"一起递过去。
-                val tokenizer = currentModel?.id?.let { id -> tokenizerChoice(context, id) }
-                buildExtra(
-                    context = context,
-                    draft = draft,
-                    imageCount = pendingImages.size,
-                    window = meterWindow,
-                    lorebookJson = lorebook,
-                    skillsBlock = skills,
-                    assistantSystem = assistant.system,
-                    tokenizerPath = tokenizer?.path,
-                    tokenizerBuiltin = tokenizer?.builtin == true,
-                )
-            }.getOrDefault(JSONObject())
+                    // 面板与真实请求用同一份词表（D492 / D496）：命中的条目还是内置兜底，
+                    // 与 `runTurn` 走同一个 `tokenizerChoice`，并且把"是不是兜底"一起递过去。
+                    val tokenizer = currentModel?.id?.let { id -> tokenizerChoice(context, id) }
+                    buildExtra(
+                        context = context,
+                        draft = draftText,
+                        imageCount = pendingImages.size,
+                        window = meterWindow,
+                        lorebookJson = lorebook,
+                        skillsBlock = skills,
+                        assistantSystem = assistant.system,
+                        tokenizerPath = tokenizer?.path,
+                        tokenizerBuiltin = tokenizer?.builtin == true,
+                    )
+                }.getOrDefault(JSONObject())
+            }
+            // 指纹相同就什么都不做（`ask` 自己判）。
+            ContextMeter.ask(
+                key = meterKey,
+                stamp = "$meterStamp|$draftLen",
+                databasePath = databasePath,
+                sessionId = sessionId,
+                extra = extra,
+                window = meterWindow,
+            )
         }
-        // 指纹相同就什么都不做（`ask` 自己判）。
-        ContextMeter.ask(
-            key = meterKey,
-            stamp = meterStamp,
-            databasePath = databasePath,
-            sessionId = sessionId,
-            extra = extra,
-            window = meterWindow,
-        )
     }
     val meterUsage = ContextMeter.read(meterKey)
     // 判据还是那个百分比（用户看到 56%、线画在 55%，压缩就是他预期的），
@@ -1311,9 +1325,9 @@ internal fun ChatScreen(
 
     // 聊天建议（D306）：一轮结束、输入框空着、最后一条是助手时，用「聊天建议」那个角色起几条。
     // 与自动命名同一条规矩：角色没启用就什么都不做，失败不出声。
-    LaunchedEffect(sessionId, busy, allMessages.size, draft.isEmpty()) {
+    LaunchedEffect(sessionId, busy, allMessages.size, draftEmpty) {
         val sid = sessionId ?: return@LaunchedEffect
-        if (busy || draft.isNotEmpty()) return@LaunchedEffect
+        if (busy || !draftEmpty) return@LaunchedEffect
         if (allMessages.lastOrNull()?.role != "assistant") return@LaunchedEffect
         if (suggestFor == allMessages.size) return@LaunchedEffect
         suggestFor = allMessages.size
@@ -1689,7 +1703,7 @@ internal fun ChatScreen(
             } else {
                 ""
             }
-            live = LiveReply(
+            liveState.value = LiveReply(
                 round = 0,
                 running = true,
                 text = before,
@@ -1742,8 +1756,8 @@ internal fun ChatScreen(
                     },
                     onFailure = { error ->
                         // 残文要在清掉 `live` 之前取：三选一里「保留这一版」存的就是这一份。
-                        val partial = live?.text.orEmpty()
-                        val partialReasoning = live?.reasoning.orEmpty()
+                        val partial = liveState.value?.text.orEmpty()
+                        val partialReasoning = liveState.value?.reasoning.orEmpty()
                         val reason = error.message ?: "原因不明"
                         if (target != null) {
                             // 三选一（D228）：这一版要不要留、上一版要不要留，由用户定。
@@ -1775,7 +1789,7 @@ internal fun ChatScreen(
                 runningSession = null
                 GeneratingTracker.mark(sid, false)
                 busy = false
-                live = null
+                liveState.value = null
                 regenTarget = null
                 regenInPlace = false
                 settling = false
@@ -1871,7 +1885,7 @@ internal fun ChatScreen(
      */
     fun composerText(): String =
         editTextRef.value?.text?.toString()?.trim().takeUnless { it.isNullOrEmpty() }
-            ?: draft.trim()
+            ?: draftState.value.trim()
 
     val appendOnly: (String) -> Unit = { role ->
         val text = composerText()
@@ -1887,7 +1901,7 @@ internal fun ChatScreen(
                     } else {
                         ChatRepository.append(databasePath, sid, role, text).fold(
                             onSuccess = {
-                                draft = ""
+                                draftState.value = ""
                                 // 同上：键还停在 `__new__` 上，等 effect 下一帧再存就晚了。
                                 drafts.saveText(sessionId, "")
                                 reloadKey += 1
@@ -1926,7 +1940,7 @@ internal fun ChatScreen(
                 busy = busy,
                 settling = settling,
                 pending = pending,
-                live = live,
+                live = liveState.value,
                 notice = notice,
             ),
             ChatTurn.missedNotice(
@@ -1937,7 +1951,7 @@ internal fun ChatScreen(
         busy = next.busy
         settling = next.settling
         pending = next.pending
-        live = next.live
+        liveState.value = next.live
         notice = next.notice
         if (next.reload) reloadKey += 1
     }
@@ -1995,7 +2009,7 @@ internal fun ChatScreen(
                     busy = busy,
                     settling = settling,
                     pending = pending,
-                    live = live,
+                    live = liveState.value,
                     notice = notice,
                 ),
                 ChatTurn.missedNotice(
@@ -2006,13 +2020,13 @@ internal fun ChatScreen(
             busy = next.busy
             settling = next.settling
             pending = next.pending
-            live = next.live
+            liveState.value = next.live
             notice = next.notice
             if (next.reload) reloadKey += 1
         } else if (alive) {
             runningSession = sid
             // 切走再切回来：这一轮还在跑，把流式气泡重新立起来，轮询才会开始。
-            if (live == null) live = LiveReply(round = 0, running = true)
+            if (liveState.value == null) liveState.value = LiveReply(round = 0, running = true)
             // 用户那条消息已经落库了（`turn_run` 先存再发），让库里那份顶掉乐观气泡。
             pending = null
             reloadKey += 1
@@ -2035,7 +2049,7 @@ internal fun ChatScreen(
         when {
             body.isEmpty() -> notice = "先写点什么"
             else -> {
-                draft = ""
+                draftState.value = ""
                 // 同步清掉这一桶的文字与附件（D450 / D599）：只靠 `draft = ""` 的话，
                 // `LaunchedEffect` 要下一帧才存，而新建会话那条路是先建会话、再回来重新
                 // 装载草稿——那一下会把刚发出去的字读回来。
@@ -2047,7 +2061,7 @@ internal fun ChatScreen(
                     val sid = sessionId ?: onCreateSession()
                     if (sid == null) {
                         // 连会话都建不出来：把字放回输入框，别吞掉用户刚打的。
-                        draft = text
+                        draftState.value = text
                         pendingImages = images
                         pendingFiles = files
                         // 回填之后草稿也要跟上，否则切走再回来会丢掉它们。
@@ -2127,7 +2141,7 @@ internal fun ChatScreen(
                     if (TurnRunner.isRunning(sid)) {
                         if (imagesToSend.isNotEmpty() || files.isNotEmpty()) {
                             // 队列里只存文字：带附件的这一轮排进去，附件就悄悄丢了。
-                            draft = text
+                            draftState.value = text
                             pendingImages = images
                             pendingFiles = files
                             notice = "这一轮还在跑：等它结束再发附件（排队暂不支持图片与文件）"
@@ -2146,7 +2160,7 @@ internal fun ChatScreen(
                         )
                     ) {
                         if (imagesToSend.isNotEmpty() || files.isNotEmpty()) {
-                            draft = text
+                            draftState.value = text
                             pendingImages = images
                             pendingFiles = files
                             notice = "这一轮马上结束：等它收尾再发附件（排队暂不支持图片与文件）"
@@ -2183,7 +2197,7 @@ internal fun ChatScreen(
                     busy = busy,
                     settling = settling,
                     pending = pending,
-                    live = live,
+                    live = liveState.value,
                     notice = notice,
                 ),
                 watching = watching,
@@ -2195,10 +2209,10 @@ internal fun ChatScreen(
             busy = next.busy
             settling = next.settling
             pending = next.pending
-            live = next.live
+            liveState.value = next.live
             notice = next.notice
             if (next.reload) reloadKey += 1
-            next.restoreDraft?.let { draft = it }
+            next.restoreDraft?.let { draftState.value = it }
             if (next.restoreImages.isNotEmpty() && pendingImages.isEmpty()) {
                 pendingImages = next.restoreImages
             }
@@ -2339,7 +2353,7 @@ internal fun ChatScreen(
                         onOpenAllChanges = { rows -> changeListOpen = rows },
                         // 只画**当前这个会话**的那一条：切走时它不该跟着过去。
                         pending = pending?.takeIf { it.session == sessionId },
-                        live = live,
+                        live = liveState,
                         // 托管暂停那张卡（D542）：只在"停着"时给，跑着的时候不给
                         // （那是另一条细行，在输入岛上面）。
                         watchPaused = watch?.takeIf { it.paused },
@@ -2432,7 +2446,7 @@ internal fun ChatScreen(
                             val key = "live:fin:$index"
                             openGroups[key] = openGroups[key] != true
                         },
-                        onDismissCut = { live = null },
+                        onDismissCut = { liveState.value = null },
                         selecting = selecting,
                         selected = selected,
                         onLongPressMessage = { id ->
@@ -2626,8 +2640,8 @@ internal fun ChatScreen(
                     // 托管跑着时那一行（D544）：`paused` 是"停了"，交给暂停卡说，不重复。
                     watchRunning = watch?.takeIf { !it.paused },
                     watchPending = watchPending,
-                    draft = draft,
-                    onDraftChange = { draft = it },
+                    draft = draftState,
+                    onDraftChange = { draftState.value = it },
                     notice = notice,
                     canSend = !busy,
                     busy = busy,
@@ -3151,7 +3165,7 @@ internal fun ChatScreen(
                             text = queued.text,
                             at = queued.at,
                         )
-                        live = LiveReply(round = 0, running = true)
+                        liveState.value = LiveReply(round = 0, running = true)
                         settling = false
                         busy = true
                         // 起不来（比如刚好有一轮在跑）就把这条放回队首（D624）：
@@ -3159,7 +3173,7 @@ internal fun ChatScreen(
                         if (!TurnRunner.start(context, databasePath, sid, queued.text)) {
                             SendQueue.restore(sid, listOf(queued))
                             pending = null
-                            live = null
+                            liveState.value = null
                             busy = false
                             notice = "这一轮已经在跑了：消息放回队列"
                         }
@@ -3195,10 +3209,11 @@ internal fun ChatScreen(
         }
 
         toolSheet?.let { opened ->
-            val target = resolveToolSheet(opened, live?.calls, live?.done, allMessages)
-            ToolDetailSheet(
-                target = target,
-                onCancel = { cancelCall(target.callId) },
+            ToolSheetHost(
+                opened = opened,
+                liveState = liveState,
+                allMessages = allMessages,
+                onCancel = cancelCall,
                 onDismiss = { toolSheet = null },
                 onOpenArchive = { path ->
                     toolSheet = null
@@ -3831,3 +3846,24 @@ internal fun ChatScreen(
     }
 }
 
+/**
+ * 工具弹窗那一层：`live` 在跑的时候每拍都在变，读它的事放在这个小组件里，
+ * 整页不跟着重组。
+ */
+@Composable
+private fun ToolSheetHost(
+    opened: ToolSheetTarget,
+    liveState: State<LiveReply?>,
+    allMessages: List<ChatMessage>,
+    onCancel: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onOpenArchive: (String) -> Unit,
+) {
+    val target = resolveToolSheet(opened, liveState.value?.calls, liveState.value?.done, allMessages)
+    ToolDetailSheet(
+        target = target,
+        onCancel = { onCancel(target.callId) },
+        onDismiss = onDismiss,
+        onOpenArchive = onOpenArchive,
+    )
+}
