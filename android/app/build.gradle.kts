@@ -45,6 +45,11 @@ val syncNotices by tasks.registering(Sync::class) {
 val signingPath = System.getenv("NMOI_KEYSTORE_PATH")
 val fixedSigning = !signingPath.isNullOrBlank() && File(signingPath).isFile
 
+// 版本号是构建时可填的选项（D628）：CI 用 `-PversionName` / `-PversionCode` 传，
+// 不传就是 1.0 / 1。平时不动这两个默认值，发版时由用户指定。
+val versionNameOverride = (project.findProperty("versionName") as String?)?.takeIf { it.isNotBlank() }
+val versionCodeOverride = (project.findProperty("versionCode") as String?)?.toIntOrNull()
+
 android {
     // D116：namespace 就是 Kotlin 包名，全小写；applicationId 也用它，三者完全一致。
     // （以前 namespace 与 applicationId 故意大小写不同，结果 alias 类名按错的拼了就闪退。）
@@ -60,8 +65,8 @@ android {
         applicationId = "com.nmoi.agent"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = versionCodeOverride ?: 1
+        versionName = versionNameOverride ?: "1.0"
     }
 
     // 声明进 assets/notices/（由上面的 syncNotices 生成）。assets 在合并阶段就进包，
@@ -119,25 +124,15 @@ android {
             }
         }
         release {
+            // 不混淆（R8 没在真机验过反射/JNI，D626 的决定沿用）。
             isMinifyEnabled = false
-            // 签名不在这里写死：材料只从 CI 的 environment secret 进 $RUNNER_TEMP（D65 / docs/signing.md）。
-            // 现在没有任何签名材料，所以 release 只能出 unsigned，出包走 debug。
-        }
-        // 性能测试包（D626）：非 debuggable、不混淆，用 debug 签名。
-        //
-        // 为什么要有它：debug 构建的 Compose 慢一大截（断言、调试信息、无优化），
-        // 拿 debug 包测"掉帧"测到的是调试开销，不是渲染开销。不混淆是为了不引入
-        // R8 的运行时风险（真机没验过）——只关 debug，不缩代码。
-        create("benchmark") {
-            initWith(getByName("release"))
-            isDebuggable = false
-            isMinifyEnabled = false
+            // 非 debuggable（AGP 默认）。签名与 debug 用同一把（D628）：
+            // 两个包同 applicationId 同签名，可以互相覆盖安装，真机上直接切 debug / release 对比性能。
             signingConfig = if (fixedSigning) {
                 signingConfigs.getByName("fixed")
             } else {
                 signingConfigs.getByName("debug")
             }
-            matchingFallbacks += listOf("release")
         }
     }
 

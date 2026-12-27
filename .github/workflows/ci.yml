@@ -15,12 +15,26 @@ on:
       - '.github/workflows/android-check.yml'
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: '发布 GitHub Release（默认关；发版时才勾）'
+        type: boolean
+        default: false
+      version_name:
+        description: 'versionName（留空用默认 1.0）'
+        type: string
+        default: ''
+      version_code:
+        description: 'versionCode（留空用默认 1）'
+        type: string
+        default: ''
 
 # 同一分支连着推几次时，旧的那一轮没有意义（它验的不是 HEAD）。取消掉既省分钟数，
 # 也让"最新那一次"更快拿到结论——本机不跑 cargo，结论速度就是全部。
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # 手动发版那一轮不取消：发布是显式动作，不能被后到的 push 顶掉。
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' || !inputs.publish_release }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -37,14 +51,18 @@ jobs:
   #
   # 源码层面那些对账（图标 alias / 左滑顺序 / 页面底色 / 页边距 / ready 名单）与
   # Kotlin 单测都在 `android-check.yml`（D499）——它们不该决定"这一个包能不能出"。
-  # Android：出 debug APK。debug 签名由构建机自己生成，不需要任何 secret；
-  # release 签名要 4 个 environment secret（见 notes/signing.md），那是下一步。
+  # Android：每次同时出 debug 与 release 两个 APK（D628）——同 applicationId、同签名，
+  # 真机上可以互相覆盖安装，切着测性能。release 默认不混淆、不 debuggable。
+  # 发布 GitHub Release 是 workflow_dispatch 的可选项（默认关），发版时才勾。
   #
   # 这个 job 里真正花时间的是三件事：用 cargo-ndk 编 arm64 的 .so、gradle 编 Kotlin、
   # 再把包里的东西逐样对账（JNI 符号 / 声明 / 图标 alias / 四件运行时 / 包名）。
   android:
-    name: android (debug apk)
+    name: android (debug + release apk)
     runs-on: ubuntu-latest
+    # 发 GitHub Release 要写权限；只给这一个 job（D628）。
+    permissions:
+      contents: write
     # secrets 不能出现在 if 里，所以先映射成 env 再判空（D170）。
     env:
       KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -147,39 +165,71 @@ jobs:
           # 只报"就位了"，不打印任何内容（口令由 Actions 自己打码，但别把机会留给它）。
           echo "签名材料已就位：$out（$(stat -c%s "$out") 字节）"
 
-      - name: 打包 debug APK
-        run: gradle -p android :app:assembleDebug --no-daemon --stacktrace
-
-      # 性能测试包（D626）：非 debuggable、不混淆。debug 构建测帧率测的是调试开销。
-      - name: 打包 benchmark APK（性能测试用）
-        run: gradle -p android :app:assembleBenchmark --no-daemon --stacktrace
+      # 同时出 debug 与 release（D628）：debug 有调试信息、release 非 debuggable，
+      # 真机上同签名可以互相覆盖，用来对比性能和做回归。
+      # 版本号是可选输入：不填就用 build.gradle.kts 的默认值 1.0 / 1。
+      - name: 打包 debug 与 release APK
+        env:
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ -n "${VERSION_NAME:-}" ]; then
+            args+=("-PversionName=$VERSION_NAME")
+          fi
+          if [ -n "${VERSION_CODE:-}" ]; then
+            case "$VERSION_CODE" in
+              *[!0-9]*)
+                echo "versionCode 必须是正整数：$VERSION_CODE" >&2
+                exit 1
+                ;;
+            esac
+            [ "$VERSION_CODE" -ge 1 ] \
+              || { echo "versionCode 必须是正整数：$VERSION_CODE" >&2; exit 1; }
+            args+=("-PversionCode=$VERSION_CODE")
+          fi
+          echo "版本覆盖参数：${args[*]:-（无，用默认 1.0 / 1）}"
+          gradle -p android "${args[@]}" :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
 
       # 签完必须**验**：这一步同时钉住"用的就是那把固定钥匙"。
       # 指纹是证书的公钥摘要，不是秘密，写进仓库正好当闸。
       - name: 验签（固定签名时）
         run: |
           set -euo pipefail
-          apk=$(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           want="1a29737e0241cba15f2e89d17731d22d176ecc32ef4250b77eafd249f80daaa4"
+          # 两个包同签名（D628）：debug 与 release 都验，真机才能互相覆盖。
+          apks=$(find android/app/build/outputs/apk/debug android/app/build/outputs/apk/release -name '*.apk' | sort)
+          echo "待验签的包：$apks"
+          [ -n "$apks" ] || { echo "一个 APK 都没找到" >&2; exit 1; }
           if [ -z "${NMOI_KEYSTORE_PATH:-}" ]; then
-            echo "没有签名材料：这个包是 debug 签名，装不上覆盖安装（预期之内）"
-            "$APKSIGNER" verify --print-certs "$apk" | grep -iE "DN:|SHA-256" || true
+            echo "没有签名材料：包是 debug 签名，装不上覆盖安装（预期之内）"
+            for apk in $apks; do
+              echo "--- $apk"
+              "$APKSIGNER" verify --print-certs "$apk" | grep -iE "DN:|SHA-256" || true
+            done
             exit 0
           fi
-          got=$("$APKSIGNER" verify --print-certs "$apk" \
-                | grep -i "certificate SHA-256 digest" | head -1 \
-                | sed 's/.*digest: *//' | tr -d ':' | tr 'A-Z' 'a-z')
-          echo "签名指纹：$got"
-          [ "$got" = "$want" ] \
-            || { echo "签名指纹不对：期望 $want。要么 secret 不是那把钥匙，要么它没被用上（D170）" >&2; exit 1; }
-          echo "固定签名 ✓"
+          for apk in $apks; do
+            got=$("$APKSIGNER" verify --print-certs "$apk" \
+                  | grep -i "certificate SHA-256 digest" | head -1 \
+                  | sed 's/.*digest: *//' | tr -d ':' | tr 'A-Z' 'a-z')
+            echo "$apk 签名指纹：$got"
+            [ "$got" = "$want" ] \
+              || { echo "签名指纹不对：期望 $want。要么 secret 不是那把钥匙，要么它没被用上（D170）" >&2; exit 1; }
+          done
+          echo "固定签名 ✓（debug + release）"
       - name: 产物清点
         run: |
-          ls -l android/app/build/outputs/apk/debug/
-          count=$(find android/app/build/outputs/apk/debug -name '*.apk' | wc -l)
-          echo "APK 数量：$count"
-          [ "$count" -ge 1 ]
+          set -euo pipefail
+          for kind in debug release; do
+            echo "--- $kind"
+            ls -l "android/app/build/outputs/apk/$kind/"
+            count=$(find "android/app/build/outputs/apk/$kind" -name '*.apk' | wc -l)
+            echo "$kind APK 数量：$count"
+            [ "$count" -ge 1 ] || { echo "$kind 没有产出 APK" >&2; exit 1; }
+          done
       # D106：第三方声明必须随包走，而且必须在**签名之前**就在包里。
       # 这条不做成"记得看一下"，做成闸：包里没有 assets/notices 就直接失败。
       # 包名钉住（D116）：这一串事故的根就是"名字到底是什么"没人验。
@@ -191,64 +241,68 @@ jobs:
       - name: 包名与图标 alias 对账（D116 / D114）
         run: |
           set -euo pipefail
-          apk=$(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)
           AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
           echo "aapt2=$AAPT2"
+          for apk in $(find android/app/build/outputs/apk/debug android/app/build/outputs/apk/release -name '*.apk' | sort); do
+            echo "--- $apk"
+            pkg=$("$AAPT2" dump badging "$apk" | sed -nE "s/^package: name='([^']+)'.*/\1/p" | head -1)
+            echo "package=$pkg"
+            [ "$pkg" = "com.nmoi.agent" ] \
+              || { echo "APK 包名是 $pkg，应为 com.nmoi.agent（D116）" >&2; exit 1; }
 
-          pkg=$("$AAPT2" dump badging "$apk" | sed -nE "s/^package: name='([^']+)'.*/\1/p" | head -1)
-          echo "package=$pkg"
-          [ "$pkg" = "com.nmoi.agent" ] \
-            || { echo "APK 包名是 $pkg，应为 com.nmoi.agent（D116）" >&2; exit 1; }
+            tree=$("$AAPT2" dump xmltree --file AndroidManifest.xml "$apk")
+            aliases=$(printf '%s\n' "$tree" | grep -c 'E: activity-alias' || true)
+            echo "activity-alias 数量=$aliases"
+            [ "$aliases" -eq 8 ] \
+              || { echo "alias 应有 8 个（4 设计 × 黑白），实际 $aliases：桌面图标切换会失效" >&2; exit 1; }
 
-          tree=$("$AAPT2" dump xmltree --file AndroidManifest.xml "$apk")
-          aliases=$(printf '%s\n' "$tree" | grep -c 'E: activity-alias' || true)
-          echo "activity-alias 数量=$aliases"
-          [ "$aliases" -eq 8 ] \
-            || { echo "alias 应有 8 个（4 设计 × 黑白），实际 $aliases：桌面图标切换会失效" >&2; exit 1; }
-
-          for want in TerminalStarsDark WishingStarLight InfinityRingDark CodeStardustLight; do
-            printf '%s\n' "$tree" | grep -q "com.nmoi.agent.icon.$want" \
-              || { echo "APK 的 manifest 里找不到 alias $want" >&2; exit 1; }
+            for want in TerminalStarsDark WishingStarLight InfinityRingDark CodeStardustLight; do
+              printf '%s\n' "$tree" | grep -q "com.nmoi.agent.icon.$want" \
+                || { echo "APK 的 manifest 里找不到 alias $want" >&2; exit 1; }
+            done
           done
-          echo "图标 alias 齐全 ✓"
+          echo "图标 alias 齐全 ✓（debug + release）"
       - name: 声明进包对账（D106）
         run: |
           set -euo pipefail
-          apk=$(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)
-          echo "检查 $apk"
-          listing=$(unzip -l "$apk" | grep -E 'assets/notices/' || true)
-          printf '%s\n' "$listing"
-          missing=0
-          # 逐个**精确**比对最后一个字段（unzip 列表的末尾就是文件名）：
-          # 用 grep -F "assets/notices/LICENSE" 会同时命中 "assets/notices/LICENSES/…"，
-          # 于是 LICENSE 没进包也能通过——这正是这道闸最容易假绿的地方。
-          for want in LICENSE THIRD-PARTY-NOTICES.md LICENSES/ISC-lucide.txt LICENSES/MIT-lobe-icons.txt LICENSES/Apache-2.0.txt LICENSES/GPL-2.0.txt LICENSES/LGPL-3.0.txt LICENSES/BSD-3-Clause-libandroid-shmem.txt; do
-            printf '%s\n' "$listing" | awk -v w="assets/notices/$want" '$NF == w { found = 1 } END { exit !found }' \
-              || { echo "APK 里缺少 assets/notices/$want：第三方声明没进包（D106 / D127 / D128）" >&2; missing=1; }
+          for apk in $(find android/app/build/outputs/apk/debug android/app/build/outputs/apk/release -name '*.apk' | sort); do
+            echo "检查 $apk"
+            listing=$(unzip -l "$apk" | grep -E 'assets/notices/' || true)
+            printf '%s\n' "$listing"
+            missing=0
+            # 逐个**精确**比对最后一个字段（unzip 列表的末尾就是文件名）：
+            # 用 grep -F "assets/notices/LICENSE" 会同时命中 "assets/notices/LICENSES/…"，
+            # 于是 LICENSE 没进包也能通过——这正是这道闸最容易假绿的地方。
+            for want in LICENSE THIRD-PARTY-NOTICES.md LICENSES/ISC-lucide.txt LICENSES/MIT-lobe-icons.txt LICENSES/Apache-2.0.txt LICENSES/GPL-2.0.txt LICENSES/LGPL-3.0.txt LICENSES/BSD-3-Clause-libandroid-shmem.txt; do
+              printf '%s\n' "$listing" | awk -v w="assets/notices/$want" '$NF == w { found = 1 } END { exit !found }' \
+                || { echo "APK 里缺少 assets/notices/$want：第三方声明没进包（D106 / D127 / D128）" >&2; missing=1; }
+            done
+            if [ "$missing" -ne 0 ]; then
+              # 失败时把 assets 下到底有什么全打出来：上次就是因为文件放错了层级，
+              # 只看"缺哪个"不知道它其实在 assets/ 根上。
+              echo "--- APK 里 assets/ 的全部内容" >&2
+              unzip -l "$apk" | grep -E 'assets/' >&2 || echo "（assets 下一个文件都没有）" >&2
+              exit 1
+            fi
+            echo "声明齐全：$(printf '%s\n' "$listing" | grep -cE 'assets/notices/.+\..+') 个文件"
           done
-          if [ "$missing" -ne 0 ]; then
-            # 失败时把 assets 下到底有什么全打出来：上次就是因为文件放错了层级，
-            # 只看"缺哪个"不知道它其实在 assets/ 根上。
-            echo "--- APK 里 assets/ 的全部内容" >&2
-            unzip -l "$apk" | grep -E 'assets/' >&2 || echo "（assets 下一个文件都没有）" >&2
-            exit 1
-          fi
-          echo "声明齐全：$(printf '%s\n' "$listing" | grep -cE 'assets/notices/.+\..+') 个文件"
       - name: 隔离环境运行时进包（D165 / D166）
         run: |
           set -euo pipefail
-          apk=$(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)
-          unzip -l "$apk" | grep -E 'lib/arm64-v8a/' || true
-          # 四件必须躺在 lib/arm64-v8a/ 里（原生库目录，安装时被解到可执行的位置），
-          # 不是 assets：Android 10 起 App 私有目录不许 exec，assets 那条路真机上是 error=13。
-          # 大小一起对账——"名字对、内容是 0 字节"是最容易漏过去的坏法。
-          for pair in "libnmoi_proot.so:259784" "libnmoi_proot_loader.so:18136" "libnmoi_talloc.so:33592" "libandroid-shmem.so:14432"; do
-            want=${pair%%:*}; size=${pair##*:}
-            got=$(unzip -l "$apk" | awk -v w="lib/arm64-v8a/$want" '$NF == w { print $1 }')
-            [ "$got" = "$size" ] \
-              || { echo "lib/arm64-v8a/$want 大小是 ${got:-缺失}，应为 $size（D165 / D166）" >&2; exit 1; }
+          for apk in $(find android/app/build/outputs/apk/debug android/app/build/outputs/apk/release -name '*.apk' | sort); do
+            echo "--- $apk"
+            unzip -l "$apk" | grep -E 'lib/arm64-v8a/' || true
+            # 四件必须躺在 lib/arm64-v8a/ 里（原生库目录，安装时被解到可执行的位置），
+            # 不是 assets：Android 10 起 App 私有目录不许 exec，assets 那条路真机上是 error=13。
+            # 大小一起对账——"名字对、内容是 0 字节"是最容易漏过去的坏法。
+            for pair in "libnmoi_proot.so:259784" "libnmoi_proot_loader.so:18136" "libnmoi_talloc.so:33592" "libandroid-shmem.so:14432"; do
+              want=${pair%%:*}; size=${pair##*:}
+              got=$(unzip -l "$apk" | awk -v w="lib/arm64-v8a/$want" '$NF == w { print $1 }')
+              [ "$got" = "$size" ] \
+                || { echo "lib/arm64-v8a/$want 大小是 ${got:-缺失}，应为 $size（D165 / D166）" >&2; exit 1; }
+            done
           done
-          echo "隔离环境运行时四件齐全 ✓"
+          echo "隔离环境运行时四件齐全 ✓（debug + release）"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -259,8 +313,37 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: nmoi-benchmark-apk
-          path: android/app/build/outputs/apk/benchmark/*.apk
+          name: nmoi-release-apk
+          path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      # 发布 GitHub Release（D628）：workflow_dispatch 的可选项，默认关。
+      # 发版时才勾；版本号从 inputs 来（空则用默认 1.0 / 1）。
+      - name: 发布 GitHub Release
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NMOI_KEYSTORE_PATH:-}" ]; then
+            echo "没有签名材料：release 包是 debug 签名，不发正式 Release" >&2
+            exit 1
+          fi
+          ver="${VERSION_NAME:-1.0}"
+          tag="v$ver"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag 已经存在；要重发先删旧的或换版本号" >&2
+            exit 1
+          fi
+          debug_apk=$(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)
+          release_apk=$(find android/app/build/outputs/apk/release -name '*.apk' | head -1)
+          cp "$debug_apk" /tmp/NMoi-Agent-debug.apk
+          cp "$release_apk" /tmp/NMoi-Agent-release.apk
+          gh release create "$tag" \
+            /tmp/NMoi-Agent-debug.apk /tmp/NMoi-Agent-release.apk \
+            --title "NMoi-Agent $ver" \
+            --notes "NMoi-Agent $ver（debug + release APK）"
+          echo "已发布 Release $tag"
 
