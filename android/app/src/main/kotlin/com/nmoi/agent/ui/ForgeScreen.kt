@@ -218,7 +218,14 @@ internal fun ForgeScreen(onBack: () -> Unit) {
                             ChipButton("看审计", primary = false) {
                                 scope.launch {
                                     audit = withContext(Dispatchers.IO) { ForgeRepository.audit() }
-                                    notice = if (audit.isEmpty()) "还没有请求" else null
+                                    // 蜜罐命中（D633）要顶到提示那一行：它藏在下面那串
+                                    // 请求里，用户不会一条条去认。
+                                    notice = when {
+                                        audit.isEmpty() -> "还没有请求"
+                                        audit.any { it.action == "honeypot" } ->
+                                            "⚠ 诱饵令牌被用过：容器里有人在找凭据"
+                                        else -> null
+                                    }
                                 }
                             }
                         }

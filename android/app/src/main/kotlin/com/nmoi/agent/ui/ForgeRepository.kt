@@ -156,8 +156,31 @@ internal object ForgeRepository {
         return NmoiFfi.forgeGatewayStart(spec.toString()).getOrNull()?.also { info ->
             runningPort = info.optInt("port", 0).takeIf { it > 0 }
             runningPrefix = info.optString("prefix", "").takeIf { it.isNotBlank() }
+            runningDecoys = parseDecoys(info)
         }
     }
+
+    /**
+     * 容器里那几份诱饵凭据（D633）：`[{path, text}]`，相对 `/root`。
+     *
+     * 原文由 core 给（`nmoi_forge_gateway_start_json` 的 `decoys`）：令牌只在
+     * `crates/core/src/honeypot.rs` 里有一份，这里不另拼——两处各写一遍，
+     * 改了一边网关就认不出另一边，蜜罐会一声不响地失效。
+     */
+    private fun parseDecoys(info: org.json.JSONObject): List<Pair<String, String>> {
+        val array = info.optJSONArray("decoys") ?: return emptyList()
+        return buildList {
+            for (index in 0 until array.length()) {
+                val row = array.optJSONObject(index) ?: continue
+                val path = row.optString("path", "")
+                val text = row.optString("text", "")
+                if (path.isNotBlank() && text.isNotBlank()) add(path to text)
+            }
+        }
+    }
+
+    /** 这一次网关起的诱饵文件。空 = 网关没在跑（容器里不该留假的）。 */
+    fun decoys(): List<Pair<String, String>> = runningDecoys
 
     /**
      * 容器里 `/etc/gitconfig` 该写什么（D549）。
@@ -193,10 +216,14 @@ internal object ForgeRepository {
     private var runningPort: Int? = null
     private var runningPrefix: String? = null
 
+    /** 容器里那几份诱饵凭据（D633）：跟着网关起停，见 [parseDecoys]。 */
+    private var runningDecoys: List<Pair<String, String>> = emptyList()
+
     /** 停网关。幂等。 */
     suspend fun stopGateway() {
         runningPort = null
         runningPrefix = null
+        runningDecoys = emptyList()
         if (!NativeBridge.loaded) return
         runCatching { NmoiFfi.forgeGatewayStop() }
     }

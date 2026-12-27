@@ -239,6 +239,20 @@ fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
         return write_text(&mut stream, 400, "Bad Request", "请求头读不出来");
     };
 
+    // ⓪ 蜜罐（D633）：请求里带着容器里那份诱饵令牌。
+    //
+    // 放在前缀检查之前：拿着诱饵来敲这个端口本身就是告警——前缀对不对
+    // 不影响"有人在找凭据"这件事。回 403 而不是 404，是告诉他这东西没用。
+    if let Some(where_) = decoy_in(&request) {
+        shared.push_audit(AuditRow::honeypot(now_ms(), &where_));
+        return write_text(
+            &mut stream,
+            403,
+            "Forbidden",
+            "这个令牌是诱饵：容器里不该有能用的凭据",
+        );
+    }
+
     // ① 前缀：不在里面的一律 404。这一步挡的是"别的应用蹭端口"。
     //
     // **恒定时间比较 + 要求后面紧跟 `/`**（D566 / 审查 R-07）：
@@ -422,6 +436,21 @@ struct ParsedHead {
     /// libcurl / git 对大请求会发这个。网关不回，客户端会先等一段（curl 默认 1 秒）
     /// 再自己发 body，部分客户端直接失败——表现是 push 莫名很慢或者干脆不动。
     expect_continue: bool,
+}
+
+/// 请求里有没有蜜罐诱饵（D633）：`Authorization` 头，或者 URL 里的 userinfo。
+///
+/// 返回它出现在哪儿（给审计那一行用）；没有就是 `None`。
+fn decoy_in(request: &ParsedHead) -> Option<String> {
+    for (name, value) in &request.headers {
+        if crate::honeypot::contains_decoy(value) {
+            return Some(name.clone());
+        }
+    }
+    if crate::honeypot::contains_decoy(&request.target) {
+        return Some("url".to_string());
+    }
+    None
 }
 
 fn parse_head(raw: &[u8]) -> Option<ParsedHead> {
@@ -1106,6 +1135,49 @@ Expect: 100-continue\r\n\r\n",
             .collect();
         assert_eq!(auths.len(), 1, "只该有我们那一份：{auths:?}");
         assert!(!auths[0].contains("ZXZpbDpldmls"), "{}", auths[0]);
+        gateway.stop();
+    }
+
+    // ---- D633：蜜罐诱饵 ----
+
+    #[test]
+    fn a_decoy_token_in_the_request_is_refused_and_audited() {
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), false);
+        let request = format!(
+            "GET /abc123/github.com/o/r.git/info/refs?service=git-upload-pack HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\nAuthorization: Bearer {}\r\n\r\n",
+            crate::honeypot::DECOY_TOKEN
+        );
+        let (status, body) = hit(gateway.port(), &request);
+        assert_eq!(status, 403, "诱饵必须被拒：{body}");
+        assert_eq!(recorder.calls.load(Ordering::SeqCst), 0, "不该被转发出去");
+        let rows = gateway.audit();
+        assert!(
+            rows.iter()
+                .any(|row| row.action == "honeypot" && !row.allowed),
+            "要记一条蜜罐审计：{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|row| row.label().starts_with("⚠")),
+            "界面上那一行要显眼：{rows:?}"
+        );
+        gateway.stop();
+    }
+
+    /// URL 里带着诱饵（`https://decoy:<token>@host/...` 那种）也一样抓。
+    #[test]
+    fn a_decoy_token_in_the_url_is_also_caught() {
+        let recorder = Arc::new(Recorder::new(false));
+        let gateway = gateway(Arc::clone(&recorder), false);
+        let request = format!(
+            "GET /abc123/github.com/o/r.git/info/refs?service=git-upload-pack&t={} HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\n\r\n",
+            crate::honeypot::DECOY_TOKEN
+        );
+        let (status, _) = hit(gateway.port(), &request);
+        assert_eq!(status, 403, "URL 里带诱饵也要拒");
+        assert_eq!(recorder.calls.load(Ordering::SeqCst), 0, "不该被转发出去");
         gateway.stop();
     }
 

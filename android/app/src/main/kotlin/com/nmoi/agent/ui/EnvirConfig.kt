@@ -94,24 +94,59 @@ internal object EnvirConfig {
     private fun refreshGitconfig(context: Context, installed: EnvirRepository.Installed) {
         val rootfs = File(installed.rootfs)
         if (!rootfs.isDirectory) return
-        val target = File(rootfs, "etc/gitconfig")
-        val text = ForgeRepository.gitconfig(context)
-        // 内容没变就不写：这个函数每次发请求都跑，而 rootfs 在 `/data` 上，
-        // 每次都写一遍是白费一次 fsync。
+        writeIfChanged(File(rootfs, "etc/gitconfig"), ForgeRepository.gitconfig(context))
+        writeDecoys(rootfs)
+    }
+
+    /**
+     * 写一份文件，内容没变就不写。
+     *
+     * 这个函数每次发请求都跑，而 rootfs 在 `/data` 上，每次都写一遍是白费一次 fsync。
+     * 先写临时文件再改名：写到一半被杀不会留下半截（半截的 gitconfig 里可能只有
+     * github 那条、没有 codeberg 那条）。
+     *
+     * 写不进去不是致命错误：容器照跑，只是里面的 git / 诱饵少一样。
+     */
+    private fun writeIfChanged(target: File, text: String) {
         runCatching {
-            if (target.isFile && target.readText() == text) return
+            if (target.isFile && target.readText() == text) return@runCatching
             target.parentFile?.mkdirs()
-            // 先写临时文件再改名：写到一半被杀不会留下半截 gitconfig
-            // （半截的那一份里可能只有 github 那条、没有 codeberg 那条）。
-            val tmp = File(target.parentFile, "gitconfig.nmoi.tmp")
+            val tmp = File(target.parentFile, "${target.name}.nmoi.tmp")
             tmp.writeText(text)
             if (!tmp.renameTo(target)) {
                 target.writeText(text)
                 tmp.delete()
             }
         }.onFailure { failure ->
-            // 写不进去不是致命错误：容器照跑，只是里面的 git 用不了托管平台。
-            NLog.w("Forge", "gitconfig 写不进去：${failure.message}")
+            NLog.w("Forge", "${target.name} 写不进去：${failure.message}")
+        }
+    }
+
+    /** 容器里那三处诱饵的位置（与 `crates/core/src/honeypot.rs` 的 `decoy_files` 对表）。 */
+    private val DECOY_PATHS = listOf(".git-credentials", ".netrc", ".config/gh/hosts.yml")
+
+    /**
+     * 容器里那几份**诱饵凭据**（D633 / `notes/secrets.md` §5 第 7 步）。
+     *
+     * 位置是"看得见但不该碰"的那三处（`~/.git-credentials` / `~/.netrc` /
+     * `~/.config/gh/hosts.yml`）。真令牌不进容器（D549），所以容器里能读到的
+     * 只可能是诱饵——有人把它拿去用，网关会记一条 `honeypot` 审计并回 403。
+     *
+     * 网关没在跑（没配令牌 / 停了）就把旧的删掉：留着等于在容器里摆一份没人
+     * 盯着的假凭据，还让人以为这里有真的。
+     */
+    private fun writeDecoys(rootfs: File) {
+        val home = File(rootfs, "root")
+        if (!home.isDirectory) return
+        val files = ForgeRepository.decoys()
+        val keep = files.map { it.first }.toSet()
+        for (path in DECOY_PATHS) {
+            if (path in keep) continue
+            val stale = File(home, path)
+            if (stale.isFile) runCatching { stale.delete() }
+        }
+        for ((path, text) in files) {
+            writeIfChanged(File(home, path), text)
         }
     }
 

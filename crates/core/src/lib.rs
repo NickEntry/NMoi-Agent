@@ -28,6 +28,8 @@ pub mod forge_gateway;
 pub mod forge_tools;
 pub mod form;
 pub mod gate;
+/// 蜜罐诱饵（D633）：容器里那份用不了的凭据，被用到网关就记一条告警。
+pub mod honeypot;
 pub mod iconpack;
 pub mod icons;
 pub mod ids;

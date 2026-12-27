@@ -30,7 +30,9 @@ fn slot() -> &'static Mutex<Option<ForgeGateway>> {
 ///
 /// 入参：`{"forge":[{"forge":"github","token":"…","allow_write":true}],"prefix":"…"}`。
 ///
-/// 出参：`{"port":12345,"prefix":"…","gitconfig":"…","hosts":["github.com",…]}`。
+/// 出参：`{"port":12345,"prefix":"…","gitconfig":"…","hosts":["github.com",…],"decoys":[…]}`。
+///
+/// `decoys` 是容器里那几份诱饵凭据（`[{path,text}]`，D633）：界面写进 rootfs 的 `/root`。
 ///
 /// `gitconfig` 是**直接写进容器里 `/etc/gitconfig` 的那一段**——界面拿它去写，
 /// 不要自己拼：拼错一个字符就是"容器里 git 连不上"，而那种错很难看出来。
@@ -74,11 +76,18 @@ pub extern "C" fn nmoi_forge_gateway_start_json(spec: *const c_char) -> *mut c_c
             .iter()
             .flat_map(|forge| forge.hosts().iter().copied())
             .collect();
+        // 蜜罐诱饵（D633）：容器里那几份假凭据的原文。界面把它们写进 rootfs
+        // 的 `/root` 下；令牌只在 core 里有一份，这里原样交出去，不另拼。
+        let decoys: Vec<Value> = nmoi_core::honeypot::decoy_files()
+            .into_iter()
+            .map(|(path, text)| json!({ "path": path, "text": text }))
+            .collect();
         let out = json!({
             "port": port,
             "prefix": prefix,
             "gitconfig": gitconfig,
             "hosts": hosts,
+            "decoys": decoys,
         });
         if let Ok(mut held) = slot().lock() {
             *held = Some(gateway);

@@ -373,8 +373,26 @@ impl AuditRow {
         }
     }
 
+    /// 蜜罐命中（D633）：容器里那份诱饵令牌被拿到了网关。
+    ///
+    /// `where_` 是它出现在哪儿（`Authorization` / `url`）：排查时要知道
+    /// "是 git 自己带出来的"还是"有人手拼的请求"。
+    pub fn honeypot(at: i64, where_: &str) -> Self {
+        Self {
+            at,
+            forge: None,
+            host: where_.to_string(),
+            action: "honeypot".to_string(),
+            allowed: false,
+            reason: format!("容器里的诱饵令牌被用到了网关（{where_}）：有人在找凭据"),
+        }
+    }
+
     /// 界面上那一行怎么写。
     pub fn label(&self) -> String {
+        if self.action == "honeypot" {
+            return format!("⚠ {}", self.reason);
+        }
         let who = self.forge.map(|forge| forge.label()).unwrap_or("未知");
         if self.allowed {
             format!("{who} · {}", self.action)
