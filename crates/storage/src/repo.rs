@@ -1369,6 +1369,42 @@ impl Storage {
         Ok(())
     }
 
+    /// 记下"这次发送的 request_id 对应哪条用户消息"（D632）。
+    ///
+    /// `INSERT OR REPLACE`：同一个 id 再落一次（重发同一份请求）以最后一次为准。
+    pub fn record_turn_request(
+        &self,
+        request_id: &str,
+        session: SessionId,
+        message: &MessageId,
+        at: i64,
+    ) -> Result<(), StorageError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO turn_requests(request_id, conv_id, message_id, at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![request_id, session.to_string(), message.to_string(), at],
+        )?;
+        Ok(())
+    }
+
+    /// 这个 request_id 对应的用户消息还在不在（D632）。
+    ///
+    /// 连 `messages` 一起查：那条消息被删掉（用户删、撤回、压缩归档）就不算"在"。
+    pub fn turn_request_saved(&self, request_id: &str) -> Result<bool, StorageError> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM turn_requests r
+                 JOIN messages m ON m.id = r.message_id
+                 WHERE r.request_id = ?1
+                 LIMIT 1",
+                [request_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
     /// 这条会话自己绑的工作区（D271）。`None` = 跟助手。
     pub fn conversation_workspace(
         &self,
@@ -3036,6 +3072,18 @@ impl FromStrValue for SessionId {
 impl nmoi_core::session::HistoryStore for Storage {
     fn append_unit(&mut self, session: SessionId, unit: &AtomicUnit) -> Result<(), String> {
         Storage::append_unit(self, session, unit).map_err(|error| error.to_string())
+    }
+
+    /// 请求 id 与用户消息的对应（D632）：`wasUserTextSaved` 那条路的判据。
+    fn record_request(
+        &mut self,
+        request_id: &str,
+        session: SessionId,
+        message: &MessageId,
+        at: i64,
+    ) -> Result<(), String> {
+        Storage::record_turn_request(self, request_id, session, message, at)
+            .map_err(|error| error.to_string())
     }
 
     fn load_units(&self, session: SessionId) -> Result<Vec<AtomicUnit>, String> {

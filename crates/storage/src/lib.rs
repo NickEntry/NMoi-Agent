@@ -649,6 +649,33 @@ mod tests {
         (session, unit)
     }
 
+    /// 请求 id 与用户消息的对应（D632）：记下来查得到；那条消息被删掉之后查不到。
+    #[test]
+    fn turn_request_saved_follows_the_user_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let mut storage = open_ready(&path);
+        let (session, unit) = seed(&mut storage);
+        let message = unit.messages[0].id;
+
+        assert!(!storage.turn_request_saved("req-1").unwrap());
+        storage
+            .record_turn_request("req-1", session, &message, 1_700_000_000_000)
+            .unwrap();
+        assert!(storage.turn_request_saved("req-1").unwrap());
+        // 同一个 id 再落一次：以最后一次为准，不报错。
+        storage
+            .record_turn_request("req-1", session, &message, 1_700_000_000_001)
+            .unwrap();
+        assert!(storage.turn_request_saved("req-1").unwrap());
+
+        storage.delete_message(&message).unwrap();
+        assert!(
+            !storage.turn_request_saved("req-1").unwrap(),
+            "消息删了就不算在：界面拿它判要不要把字还回输入框"
+        );
+    }
+
     // ---- D564：归档哈希坏了要能在体检里看见（审查 L-05）----
     //
     // `verify_archive_hashes` 早就写好了，但全仓没有调用点——所以"归档内容被改写

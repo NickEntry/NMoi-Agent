@@ -134,6 +134,15 @@ internal object NmoiFfi {
     suspend fun storageInterrupts(handle: Long, session: String): Result<JSONObject> =
         call("storage_interrupts") { NativeBridge.storageInterruptsJson(handle, session) }
 
+    /** 这个 request_id 对应的用户消息还在不在（D632）。 */
+    suspend fun requestSaved(handle: Long, requestId: String): Result<JSONObject> =
+        call("request_saved") {
+            NativeBridge.storageRequestSavedJson(
+                handle,
+                JSONObject().put("request_id", requestId).toString(),
+            )
+        }
+
     /** 删会话（0.15d）。`deleted=false` 不算失败。 */
     suspend fun deleteConversation(handle: Long, session: String): Result<JSONObject> =
         call("delete_conversation") { NativeBridge.deleteConversationJson(handle, session) }

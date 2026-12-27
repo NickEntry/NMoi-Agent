@@ -166,9 +166,20 @@ internal object TurnRunner {
         owner: Any = Any(),
     ) {
         _events.emit(TurnEvent.Started(sessionId, text, images.size))
+        // 这一次发送的请求 id（D632）：失败之后按它查"这一轮那句话落库没有"。
+        // 每轮新生成一个——同一句话发第二遍也能分清是哪一次的。
+        val requestId = java.util.UUID.randomUUID().toString()
         val result = runCatching {
             TurnRepository.send(
-                context, databasePath, sessionId, text, images, files, watchToken, programmatic,
+                context = context,
+                databasePath = databasePath,
+                sessionId = sessionId,
+                text = text,
+                images = images,
+                files = files,
+                watchToken = watchToken,
+                programmatic = programmatic,
+                requestId = requestId,
             )
         }
             .getOrElse { Result.failure(it) }
@@ -201,9 +212,9 @@ internal object TurnRunner {
         // 自己决定什么时候发。
         drainQueueAsDrafts(context, databasePath, sessionId)
         // 被停掉的那一轮**不用**再查"字存了没有"：用户已经看到它发出去了（D588）。
-        // 查也查得对（现在看的是最后一条用户消息），但这里省掉一次读库。
+        // 失败那一轮按请求 id 查（D632）：正文比不了——同一句话发第二遍会误判。
         val saved = if (outcome != null) true else withRunCatchingFalse {
-            TurnRepository.wasUserTextSaved(databasePath, sessionId, text)
+            TurnRepository.wasRequestSaved(databasePath, requestId)
         }
         val message = when {
             outcome != null -> "已停止（队列停在原地，处理完再发送）"

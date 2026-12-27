@@ -87,6 +87,21 @@ pub trait HistoryStore {
     fn append_unit(&mut self, session: SessionId, unit: &AtomicUnit) -> Result<(), String>;
     fn load_units(&self, session: SessionId) -> Result<Vec<AtomicUnit>, String>;
 
+    /// 记下"这次发送的 request_id 对应哪条用户消息"（D632）。
+    ///
+    /// 发送失败之后界面按它查"这一轮那句话落库没有"——以前比正文，同一句话发第二遍
+    /// 就分不清。默认什么都不存：内存实现与测试夹具不需要它。
+    fn record_request(
+        &mut self,
+        request_id: &str,
+        session: SessionId,
+        message: &MessageId,
+        at: i64,
+    ) -> Result<(), String> {
+        let _ = (request_id, session, message, at);
+        Ok(())
+    }
+
     /// 一条消息带的图片（D208）。
     ///
     /// 默认空：内存实现、测试夹具、以及"这个历史实现压根不存附件"的路径行为不变。
@@ -483,6 +498,9 @@ pub struct SessionConfig<'a> {
     /// 为什么不用 `watch_token` 判：那个令牌只有托管那一支有，定时任务没有；
     /// 而且它的用途是"崩溃对账"（认这一轮是不是自己那一枚），不是来源标记。
     pub programmatic_user: bool,
+    /// 这次发送的请求 id（D632）：落用户消息时一起记下来，失败之后界面按它查
+    /// "这一轮那句话落库没有"。`None` = 调用方没给（测试、压缩、重试那几条路）。
+    pub request_id: Option<&'a str>,
     /// 容器运行时的坐标（D172）。`None` = 这一轮没有隔离环境可用，
     /// `WorkSpace-EnvirShell` 不会被声明（门控也没开）。
     pub envir: Option<&'a crate::shell::EnvirSpec>,
@@ -582,6 +600,7 @@ impl Default for SessionConfig<'_> {
             watch: None,
             watch_running: false,
             programmatic_user: false,
+            request_id: None,
             envir: None,
             context_mode: crate::message::ContextMode::Full,
             router: crate::router::RouterConfig::default(),
@@ -1554,6 +1573,13 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
         store
             .save_files(&user.id, files)
             .map_err(SessionError::Save)?;
+    }
+    // 请求 id 与这条用户消息的对应（D632）：写不进去不让这一轮失败——用户的话
+    // 已经落库了，这一条只是失败之后界面用来认"那一句在不在"的记号。
+    if let Some(request_id) = config.request_id {
+        if !request_id.is_empty() {
+            let _ = store.record_request(request_id, session, &user.id, now);
+        }
     }
 
     // 2. 把历史摊成消息序列，跑工具循环
@@ -3427,6 +3453,73 @@ mod tests {
             "冻结名单里没有的工具不能被声明：{first}"
         );
     }
+    /// 请求 id 与落库那条用户消息的对应（D632）：发送那一轮把它记下来。
+    #[test]
+    fn request_id_is_recorded_with_the_user_message() {
+        struct ReqStore {
+            inner: MemStore,
+            seen: Vec<(String, MessageId)>,
+        }
+
+        impl HistoryStore for ReqStore {
+            fn append_unit(&mut self, session: SessionId, unit: &AtomicUnit) -> Result<(), String> {
+                self.inner.append_unit(session, unit)
+            }
+
+            fn load_units(&self, session: SessionId) -> Result<Vec<AtomicUnit>, String> {
+                self.inner.load_units(session)
+            }
+
+            fn record_request(
+                &mut self,
+                request_id: &str,
+                _session: SessionId,
+                message: &MessageId,
+                _at: i64,
+            ) -> Result<(), String> {
+                self.seen.push((request_id.to_string(), message.clone()));
+                Ok(())
+            }
+        }
+
+        let (_dir, workspace, policy) = setup();
+        let mut store = ReqStore {
+            inner: MemStore::default(),
+            seen: Vec::new(),
+        };
+        let session = SessionId::new();
+        let transport = Scripted::new(vec![text_body("收到")]);
+        let client = ChatClient::new(transport);
+        let registry = ToolRegistry::workspace_defaults();
+        let config = SessionConfig {
+            request_id: Some("req-42"),
+            ..SessionConfig::default()
+        };
+        run_session_turn(
+            &client,
+            &base_request(),
+            &mut store,
+            session,
+            "在吗",
+            &registry,
+            &policy,
+            Some(&workspace),
+            &config,
+            2_000,
+        )
+        .unwrap();
+
+        assert_eq!(store.seen.len(), 1, "一轮只记一条");
+        assert_eq!(store.seen[0].0, "req-42");
+        let units = store.load_units(session).unwrap();
+        let user = units
+            .iter()
+            .flat_map(|unit| unit.messages.iter())
+            .find(|message| message.role == Role::User)
+            .expect("用户消息落了库");
+        assert_eq!(store.seen[0].1, user.id, "记的是落库那条用户消息的 id");
+    }
+
     /// 用户最痛的那个场景（P4.1）：库里躺着一个"调用发出去了、结果没回来"的单元，
     /// 下一次发消息上游直接 400。修复之后这一轮必须能正常跑完。
     #[test]

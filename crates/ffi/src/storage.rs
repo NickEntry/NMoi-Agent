@@ -427,6 +427,35 @@ pub extern "C" fn nmoi_storage_interrupts_json(handle: u64, session: *const c_ch
     })
 }
 
+/// 这个 request_id 对应的用户消息还在不在（D632）。
+///
+/// 出参：`{"saved":true}`。发送失败之后界面拿它判"这一轮那句话到底落库没有"——
+/// 以前比最后一条用户消息的正文，同一句话发第二遍就分不清。
+#[no_mangle]
+pub extern "C" fn nmoi_storage_request_saved_json(
+    handle: u64,
+    request: *const c_char,
+) -> *mut c_char {
+    run_json(|| {
+        let text = read_str(request, "request")?;
+        let root: Value = serde_json::from_str(text).map_err(|error| {
+            FfiError::new("bad_argument", format!("request 不是合法 JSON：{error}"))
+        })?;
+        let request_id = root
+            .get("request_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| FfiError::new("bad_argument", "缺少 request_id"))?;
+        let saved = with_storage(handle, |storage| {
+            storage
+                .turn_request_saved(request_id)
+                .map_err(storage_error)
+        })?;
+        Ok(json!({ "saved": saved }))
+    })
+}
+
 /// 读一条会话的待办清单（D541）。只读。
 ///
 /// 出参：`{"revision":12,"items":[{id,text,state,created_at,updated_at,note?}],"pending":3}`。

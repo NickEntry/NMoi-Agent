@@ -676,3 +676,23 @@ CREATE TABLE sync_exported (
     at      INTEGER NOT NULL
 );
 "#;
+
+/// v28（D632）：发送请求 id → 用户消息。
+///
+/// 发送失败之后界面要判"这一轮那句话到底落库没有"。以前拿最后一条用户消息的正文比：
+/// 同一句话发第二遍、或者上一轮恰好也是这句时，比得上但这一轮其实没落库，界面就不会
+/// 把字还回输入框。现在界面每次发送带一个 `request_id`，core 落用户消息的同一处把它
+/// 记下来，失败之后按 id 查——查的是"这一轮那条消息还在不在"。
+///
+/// 单独一张表而不是 `messages` 加列：只给"刚发出去这一轮"用，不进消息的序列化、
+/// 合并与同步（别的设备没有这个 id，也不需要）。
+pub const SCHEMA_V28: &str = r#"
+CREATE TABLE turn_requests (
+    request_id TEXT PRIMARY KEY,
+    conv_id    TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    at         INTEGER NOT NULL
+);
+
+CREATE INDEX turn_requests_by_conv ON turn_requests(conv_id);
+"#;

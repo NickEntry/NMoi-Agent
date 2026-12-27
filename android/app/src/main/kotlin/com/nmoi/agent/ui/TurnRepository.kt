@@ -136,7 +136,7 @@ internal data class ShrunkRow(
  *    真被 401 打回来时错误会带着状态码，那时候才知道是钥匙的问题。
  * 3. **落库**——不用我们写：`run_session_turn` 第一步就把用户那句话存进去，
  *    再发请求。所以**失败时用户的话可能已经进库了**，这一点必须回给界面
- *    （[wasUserTextSaved]），否则要么丢字，要么重复发两条一样的话。
+ *    （[wasRequestSaved]），否则要么丢字，要么重复发两条一样的话。
  */
 /**
  * 这个会话欠着什么（D323）。
@@ -238,6 +238,11 @@ internal object TurnRepository {
          * 置了之后那条用户消息落 `source = watch`，界面上有左侧竖线。
          */
         programmatic: Boolean = false,
+        /**
+         * 这次发送的请求 id（D632）：core 落用户消息时记下来，失败之后按它查
+         * "这一轮那句话落库没有"。空 = 不记（界面那条路都会给）。
+         */
+        requestId: String = "",
     ): Result<TurnOutcome> = runTurn(
         context = context,
         databasePath = databasePath,
@@ -246,6 +251,7 @@ internal object TurnRepository {
             config.put("user_text", text)
             if (watchToken.isNotEmpty()) config.put("watch_token", watchToken)
             if (programmatic) config.put("programmatic_user", true)
+            if (requestId.isNotEmpty()) config.put("request_id", requestId)
             if (images.isNotEmpty()) {
                 val array = org.json.JSONArray()
                 for (image in images) {
@@ -806,25 +812,20 @@ internal object TurnRepository {
         NmoiFfi.turnCancel(sessionId).map { envelope -> envelope.optBoolean("cancelled", false) }
 
     /**
-     * 这一轮失败之后：用户那句话到底进库没有？
+     * 这一轮失败之后：这次发送的那条用户消息到底进库没有？（D632）
      *
-     * 判据是**现读库**：最后一条消息是不是用户消息、正文是否与刚发的完全一样
-     * （`run_session_turn` 原样存，不做 trim/改写，所以能这么比）。
+     * 判据是**请求 id**（core 落用户消息时记的 `turn_requests` 那张表），不是正文：
+     * 同一句话发第二遍、或者上一轮恰好也是这句时，正文比得上但这一轮其实没落库，
+     * 界面就不会把字还回输入框——那句话就这么没了。
+     *
      * 读不出来就保守当成"没存"——宁可让用户看到重复的一句话，也不要让他以为存了其实丢了。
      */
-    suspend fun wasUserTextSaved(
-        databasePath: String,
-        sessionId: String,
-        text: String,
-    ): Boolean = withContext(Dispatchers.IO) {
-        val snapshot = ChatRepository.load(databasePath, sessionId, limit = 16L)
-        // 这一句已经进库：找**最后一条用户消息**，不是最后一条消息——
-        // 一轮跑起来之后最后一条是助手的（或工具卡），拿它比永远不相等，
-        // 于是停止时会把已经发出去的字又塞回输入框（D588）。
-        val lastUser = snapshot.page?.units
-            ?.flatMap { unit -> unit.messages }
-            ?.lastOrNull { it.isUser }
-        lastUser != null && lastUser.content == text
+    suspend fun wasRequestSaved(databasePath: String, requestId: String): Boolean {
+        if (requestId.isBlank()) return false
+        return withStorageHandle(databasePath) { handle ->
+            NmoiFfi.requestSaved(handle, requestId)
+                .map { envelope -> envelope.optBoolean("saved", false) }
+        }.getOrDefault(false)
     }
 
     /**

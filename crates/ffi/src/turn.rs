@@ -442,6 +442,9 @@ struct TurnInput {
     /// 与 `watch_token` 分开：那个是崩溃对账用的令牌（只有托管那一支有），
     /// 这个是**来源标记**——定时任务也要置它，而它没有令牌。
     programmatic_user: bool,
+    /// 这次发送的请求 id（D632）：界面生成，core 落用户消息时记下来，
+    /// 失败之后按它查"这一轮那句话落库没有"。空 = 调用方没给。
+    request_id: String,
     /// 代码托管平台的凭据（D549）：`[{forge, token, allow_write}]`。
     ///
     /// **令牌明文在这里出现一次**——这是它从 Keystore 解出来之后的唯一落脚点，
@@ -810,6 +813,8 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
             .get("programmatic_user")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        // 请求 id（D632）：没传就是空串（测试、老客户端）。
+        request_id: optional_str(&root, "request_id")?.unwrap_or_default(),
     })
 }
 
@@ -1940,6 +1945,7 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
             watch: Some(&watch_stop),
             watch_running,
             programmatic_user: input.programmatic_user,
+            request_id: Some(input.request_id.as_str()).filter(|id| !id.is_empty()),
             forge_credentials: &input.forge_credentials,
             turn: TurnConfig {
                 max_rounds: input.max_rounds,
@@ -2425,6 +2431,8 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
             // 所以没有"程序替用户说"这回事——即使它是托管触发的重试也一样，
             // 那一条用户消息在更早那一轮就落过了，来源不该被改写。
             programmatic_user: false,
+            // 重试 / 续话不发新用户消息（D632）：没有新的 request_id 可记。
+            request_id: None,
             // 重试 / 续话这一条也要带凭据：用户可能只是重发一次，而那一轮里
             // 模型照样可能调 `GitHub`。不带的话会出现"第一次能调、重试不能"。
             forge_credentials: &input.forge_credentials,

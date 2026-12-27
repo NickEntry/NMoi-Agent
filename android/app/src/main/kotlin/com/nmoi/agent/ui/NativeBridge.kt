@@ -357,6 +357,14 @@ internal object NativeBridge {
      */
     external fun storageInterruptsJson(handle: Long, session: String): String
 
+    /**
+     * 这个 request_id 对应的用户消息还在不在（D632）：`{"saved":bool}`。
+     *
+     * 发送失败之后用它判"这一轮那句话落库没有"——以前比最后一条用户消息的正文，
+     * 同一句话发第二遍就分不清。`request` 是 `{"request_id":"…"}`。
+     */
+    external fun storageRequestSavedJson(handle: Long, request: String): String
+
     /** 删会话（0.15d）。回 `{"deleted":bool}`；`false` = 本来就没有（不算错）。 */
     external fun deleteConversationJson(handle: Long, session: String): String
 

@@ -568,6 +568,33 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_storageInterruptsJson
     to_jstring(&mut env, text)
 }
 
+/// 这个 request_id 对应的用户消息还在不在（D632）：发送失败之后界面拿它判。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_storageRequestSavedJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    request: JString<'local>,
+) -> jstring {
+    let request = read_string(&mut env, &request);
+    let text = guarded(move || match request {
+        Some(request) => {
+            let Ok(c_request) = CString::new(request) else {
+                return take_json(crate::json::err_json(
+                    "bad_argument",
+                    "参数 `request` 含 NUL 字节",
+                ));
+            };
+            take_json(crate::storage::nmoi_storage_request_saved_json(
+                handle as u64,
+                c_request.as_ptr(),
+            ))
+        }
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
 // ---- 设置面（D86）--------------------------------------------------------
 //
 // 四个动词照着 C ABI 抄，**scope 是参数而不是函数名**：在 Kotlin 侧再包一层
