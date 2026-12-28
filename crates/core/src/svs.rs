@@ -240,14 +240,11 @@ pub fn durations_ms_to_frames(durations_ms: &[f64], frame_ms: f64) -> Result<Vec
 fn round_half_even(value: f64) -> i64 {
     let floor = value.floor();
     let diff = value - floor;
-    if diff > 0.5 {
-        floor as i64 + 1
-    } else if diff < 0.5 {
-        floor as i64
-    } else if (floor as i64) % 2 == 0 {
-        floor as i64
+    let base = floor as i64;
+    if diff > 0.5 || (diff == 0.5 && base % 2 != 0) {
+        base + 1
     } else {
-        floor as i64 + 1
+        base
     }
 }
 
