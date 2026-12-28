@@ -640,8 +640,11 @@ mod tests {
             .invoke(&json!({"path": "/chat/gone.wav"}), &ctx)
             .text();
         assert!(missing.contains("没有这个文件"), "{missing}");
+        // 会话目录之外的真实文件（绝对路径，两个平台都认）：必须被拒绝。
+        let outside_path = dir.join("outside.wav");
+        std::fs::write(&outside_path, b"RIFFx").unwrap();
         let outside = TranscribeTool
-            .invoke(&json!({"path": "/etc/passwd"}), &ctx)
+            .invoke(&json!({"path": outside_path.to_string_lossy()}), &ctx)
             .text();
         assert!(outside.contains("不在"), "{outside}");
         let format = TranscribeTool
