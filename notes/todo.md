@@ -75,7 +75,7 @@ D633 起同一处还写三份诱饵凭据。
 | 2 | 公式排版（阶段 0–6 全部完成：D579–D587、表格内公式 D591、任务列表与图片占位 D607、矩阵/分段/重音/极限 D609） | 无（完全自研，D569） | 部分（真机看效果） | 中 |
 | 3 | ~~P11 README 双语 + 名字由来~~（已完成，D606） | 无 | 能（纯文档） | 小 |
 | 4 | 代理 HTTPS「本地凭据」（**已完成**，D611：只信用户导入的 PEM，不读系统根） | 无 | **不能**（真机：自签代理 + 导入 PEM） | 中 |
-| 5 | 唱歌引擎运行时 | 引 onnxruntime + warpx 那套流程 | **不能** | 大 |
+| 5 | 唱歌引擎运行时 | **确定性那一半已落**（D636：`crates/core/src/svs.rs`）；ONNX 运行时未接（`ort` crate 或 Kotlin ORT + JNI 未定） | **不能** | 大 |
 | 6 | 本地推理 | **搁置**（D634）：接口已留（`crates/core/src/local.rs`），运行时未选 | **不能** | 大 |
 | 7 | P8 云同步（变更日志） | **已落**（D614–D623）：存储 / FFI / 同步页 / 接管 / 编辑 op / 重试与切版本 op / 附件 blob / 清理缓存；只剩**真机 SAF 追加**要验（V269 第 6 条） | 真机 | 大 |
 
@@ -352,5 +352,8 @@ schema **v28**，JNI 122；`wasUserTextSaved` → `wasRequestSaved`；真机未�
    含 SAF 追加、清理缓存）、193（debug/release 互装）、194（覆盖导入回滚）、195（请求 id
    与 v27→v28 迁移）、196（蜜罐诱饵）；性能用 `/workspace/NMoi-Agent-release.apk` 测
    （debug 对照 `/workspace/NMoi-Agent-debug.apk`，两包同签名可互相覆盖安装）。
-2. 老遗留：唱歌引擎运行时（大，真机）、本地推理（**已搁置**，接口在 `crates/core/src/local.rs`）、
-   R8（release 仍关混淆，开 R8 前要真机验反射/JNI）。
+2. **唱歌引擎**：接 ONNX 运行时（先定路：`ort` crate 要动 `Cargo.lock`；或 Kotlin onnxruntime AAR +
+   已有 `jni` 回调），再补 `Speak` 的 `sing` 模式、声库 `runtime.json`、`VoiceScreen` 状态行。
+   确定性那一半在 `crates/core/src/svs.rs`（D636）。
+3. **R8 已开**（D635）：release 包要真机冒烟（verification-sheet 197）；资源缩小（`isShrinkResources`）没开。
+4. 本地推理：**已搁置**，接口在 `crates/core/src/local.rs`（D634）。

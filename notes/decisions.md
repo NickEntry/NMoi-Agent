@@ -13782,3 +13782,42 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
 - 没有接 FFI / JNI / UI：存储页那张灰着的「本地模型」卡（「还没接 · 等本地推理那一层」）照旧。
   运行时选型（llama.cpp 的 Android 绑定 / onnxruntime）与模型怎么进包仍未定（`notes/todo.md` §三 第 6 条）。
 - 单测 `local.rs` 3 条：默认错误那句话、trait 形状可用（假后端逐字吐增量）、取消能传到引擎。
+
+## D635 release 开 R8（2026-12-28）
+
+- 用户 2026-12-28 定：「有什么能做的能实现的就先做出来，都做完我再真机测试」——release 不再关混淆。
+- `android/app/build.gradle.kts`：`release.isMinifyEnabled = true` + `proguardFiles(proguard-android-optimize.txt, proguard-rules.pro)`；
+  **资源不缩**（`isShrinkResources = false`）：一次只动一样，等真机把混淆这一刀验过再说。
+- 新 `android/app/proguard-rules.pro`（只写"改名就会坏"的几样）：
+  - `-keep class com.nmoi.agent.ui.NativeBridge { *; }`：`.so` 里的符号名就是
+    `Java_com_nmoi_agent_ui_NativeBridge_<方法名>`，类名或方法名改一个字符 → 122 个 native 方法全找不到；
+  - `-keepclasseswithmembernames,includedescriptorclasses class * { native <methods>; }`（标准规则）；
+  - `-keep class com.nmoi.agent.MainActivity { *; }`：`TerminalService` 里 `Class.forName("com.nmoi.agent.MainActivity")`。
+  - Compose / 协程 / androidx 自带 consumer 规则，不重复写。
+- 结果：release APK **17,982,192 → 11,874,697** 字节；`classes.dex` 13.5 MB → 4.7 MB；
+  包里 `NativeBridge` / `MainActivity` / `TerminalService` 三个类名都还在（`strings classes.dex` 核过）。
+- CI：`ci` 52219042260 绿、`android-check` 52219042241 绿（verify 未跑：Rust 未动）。
+  APK debug **23,435,886 / 66b2470487b8467ff78f911e135058ae3a14a9d36bd7e63de434fbb26999a34d**；
+  release **11,874,697 / f02057cb6a534ad1988e3eac5d9da9f2436fc09090cd491585313e7a536ce5fb**；
+  两包七样/四件齐全、`cmp` 一致、JNI 122、versionName 1.0 / versionCode 1。
+- 真机未验：release 包（开了 R8）启动、聊天、终端、语音、备份整条跑一遍（verification-sheet 197）。
+
+## D636 唱歌引擎的确定性那一半（2026-12-28）
+
+- **唱歌引擎运行时**还差 ONNX 那一层；这一轮先把**不碰 ONNX 的部分**钉下来（两条路都要用，且能单测）：
+  新 `crates/core/src/svs.rs`：
+  - `DsConfig` + `parse_dsconfig`：`dsconfig.yaml` 的我们要用的那些键（acoustic / vocoder / phonemes /
+    speakers / hidden_size / use_*_embed / use_continuous_acceleration / use_lang_id / use_variable_depth /
+    max_depth / sample_rate / hop_size / num_mel_bins / mel_base / mel_scale /
+    augmentation_args.random_pitch_shifting.range / predict_*），默认值照 OpenUtau 的 `DiffSingerConfig`；
+    带一个只认 dsconfig 那个形状的极小 YAML 子集解析器（不引 YAML 库）。
+  - `PhonemeTable`：`phonemes.txt`（行号 = id，重复以后出现为准）/ `phonemes.json`（名 → id）。
+  - `Segment` + `padded_segments(notes)`：头尾各 8 帧 SP；每个音符的帧数按音素均分（真时长是 `dsdur` 那一步）。
+  - `durations_ms_to_frames`（累计取整、四舍六入五成双）、`tone_to_freq`、`sampling_feeds`、
+    `speedup_for_steps`、`resample_curve`——口径照 `erz0r/warble`（MIT，移植自 OpenUtau MIT）。
+  - `SvsRequest` / `SvsAudio` / `SvsError`（`NotAvailable` 是默认那一条）/ `trait SvsEngine`。
+- **没接**：ONNX 运行时。两条路还没定：① Rust 引 `ort` crate（`Cargo.lock` 要动，
+  本机不跑 cargo，见 D498）；② Kotlin 用 onnxruntime-android AAR + `jni`（ffi 已有）回调。
+  定了之后要补的是：`Speak` 的 `sing` 模式、声库 `runtime.json`、`VoiceScreen` 的状态行。
+- 单测 `svs.rs` 9 条：dsconfig 读键 / 默认值 / phonemes.txt / phonemes.json / 累计取整 /
+  头尾 SP 与均分 / tone_to_freq / 采样参数 / 重采样。

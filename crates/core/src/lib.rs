@@ -83,6 +83,8 @@ pub mod speech;
 pub mod sse;
 pub mod stream;
 pub mod summary;
+/// 唱歌引擎（DiffSinger）的确定性那一半（D636）：配置、音素表、帧数与采样参数。
+pub mod svs;
 pub mod thinkparse;
 pub mod todo;
 pub mod todo_tool;
