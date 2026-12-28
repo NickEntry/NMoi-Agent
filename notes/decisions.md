@@ -13821,3 +13821,50 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   定了之后要补的是：`Speak` 的 `sing` 模式、声库 `runtime.json`、`VoiceScreen` 的状态行。
 - 单测 `svs.rs` 9 条：dsconfig 读键 / 默认值 / phonemes.txt / phonemes.json / 累计取整 /
   头尾 SP 与均分 / tone_to_freq / 采样参数 / 重采样。
+
+## D637 唱歌引擎的 ONNX 那一半（2026-12-28）
+
+- 用户 2026-12-28 选 A：Rust `ort` crate（`load-dynamic`），允许本地跑 cargo 到这块收尾。
+- 依赖：workspace 加 `ort = "=2.0.0-rc.9"`（`default-features = false`，`features = ["load-dynamic", "ndarray"]`）
+  与 `ndarray = "=0.16.1"`；`ort-sys` 用 `cargo update -p ort-sys --precise 2.0.0-rc.9` 钉住
+  （rc.9 要 ONNX Runtime **1.20.0**；rc.10 要 1.22.0，与 Maven 的 `onnxruntime-android:1.20.0` 对不上）。
+- 新 `crates/core/src/svs_onnx.rs`：
+  - `Tensor::{I64,F32,Bool}`、`trait OnnxRunner{input_names,run}`、`OrtRunner`（session 按模型路径缓存；
+    `OrtRunner::shared()` 进程共用；`init(library)` 走 `ort::init_from(library).commit()`，OnceLock 只设一次）；
+  - `onnx_input_names(bytes)`：手读 ONNX protobuf（`graph.input` 减 `initializer`）——rc.9 没有列输入名的公开接口；
+  - `render(runner, &SvsRequest)`：`dsconfig.yaml` → `padded_segments` → token/帧数/f0 →
+    `linguistic.onnx`（`tokens` + `word_div`/`word_dur`，没有就 `ph_dur`）→ `encoder_out` →
+    `spk_embed`（`speakers[0]` + `.emb`，**相对 `dsvariance/` 目录**，1024 字节 = 256 f32）→
+    声学图要 `tension` 时跑 `dsvariance/variance.onnx` 取 `tension_pred` → `acoustic.onnx` 出 `mel`
+    （`tokens`/`durations`/`f0` + 可选 `tension`/`gender`/`velocity`/`spk_embed`/`depth`/`steps`）→
+    `dsvocoder`（`mel` + `f0`，按 `mel_base` 缩放）→ `audio::encode_wav`。
+  - 单测 4 条（`onnx_input_names_skip_initializers`、`word_division_splits_into_two_words`、
+    `mel_base_scale_is_ln10_or_identity`、`render_with_real_onnx_runtime`——只在 `ORT_DYLIB_PATH` 与
+    `NMOI_SVS_BANK` 都有时跑）。
+- `crates/core/src/svs.rs`：`DsConfig` 加 `linguistic: Option<String>`（`parse_dsconfig` 读它）。
+- `crates/core/src/voice.rs`：`track_from_spec(&Value)`——`score` 谱面文本或 `notes` + `bpm`/`tempo_bpm` +
+  `lang`（每项 `{lyric, midi|hz, beats}`）；单测 2 条。
+- `Speak` 的 `sing` 模式（`crates/core/src/speak.rs`）：`Request` 三选一（`text` / `script` / `sing`）；
+  `sing_outcome` 查 `policy.sing_enabled`（唱歌开关）与 `voice.sing`（`ready` + `bank_dir`）→
+  `track_from_spec` → `phonemize`（帧长取声库 `dsconfig.yaml` 的 `frame_ms`）→ `svs_onnx::render` →
+  归一/淡入淡出 → `sessions/<id>/audio/<hash>.wav`；回包 `{path, bytes, duration_ms, sample_rate, notes, engine, bank, post}`；
+  schema 加 `sing`；单测 4 条（开关、未就绪原因、坏音符点名、与 text 并存）+ 真运行时 1 条。
+- `voicecaps.rs`：`SingStatus` 加 `bank_dir`（只给 core 找模型，`to_json` 不发给模型）。
+- FFI：`nmoi_svs_init_json(path)`、`nmoi_svs_render_json(spec)`（`{bank_dir, out, score|notes, bpm, lang, steps, depth, seed}`）；
+  JNI `svsInitJson` / `svsRenderJson`（**122 → 124**）；ffi 单测 3 条（缺库点名、缺 `bank_dir`、坏音符先于落盘）。
+- Kotlin：新 `SvsRuntime.kt`（`refresh(context)`：选中的声库有 `dsconfig.yaml` + `libonnxruntime.so` 在 +
+  `init` 成功 → 写 `voice/svs/runtime.json` `{engine:"diffsinger-onnx", ort:"1.20.0", bank}`，否则删掉；
+  内容没变不重写）；`NmoiApp.onCreate` 与 `VoiceScreen` 选/装/删后调它；`VoiceRepository.singStatus` 带 `bank_dir`；
+  `TurnRepository` 下发 `sing` 开关；`VoiceScreen` 状态行按实际状态写；`ToolsScreen` 灰字改说"没装声库或运行时没就绪"。
+- Gradle：`implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")` +
+  `defaultConfig.ndk { abiFilters += "arm64-v8a" }`；许可 `LICENSES/MIT-onnxruntime.txt`，
+  `THIRD-PARTY-NOTICES.md` §3 / §4 记上。
+- 本机实测（`ORT_DYLIB_PATH=…/libonnxruntime.so.1.32.0`、`NMOI_SVS_BANK=…/EcklDaTiger`）：
+  `svs_onnx::tests::render_with_real_onnx_runtime` 与 `speak::tests::sing_with_real_onnx_runtime` 都过
+  （wav `RIFF` / 44100 Hz / >500 ms / 2 音符）；`cargo check -p nmoi-core -p nmoi-ffi`、clippy 1.75 `-D warnings`、rustfmt 全过。
+- CI：`verify` 52368188472 绿、`android-check` 52368188389 绿、`ci` 52368188855 绿（10m0s）。
+  APK debug **31,908,050 / cb8110d9f0d0615eabbaa6badc757a69963c3e95a5807b3ddf130629c221dda0**；
+  release **19,503,461 / 4d2c9011024f4fa7f6bee97ebfee31b303b4af2bc8ad404831c77882bebd1262**；
+  两包七样/四件齐全、`cmp` 一致、JNI 124、签名指纹不变、`lib/` 只有 `arm64-v8a`（含 `libonnxruntime.so` 17,571,160
+  与 `libonnxruntime4j_jni.so` 915,968）。
+- 真机未验：唱歌开关不再灰、`Speak` sing 的听感与基频偏差（verification-sheet 198）。
