@@ -62,6 +62,7 @@ Feather 派生清单与 MIT 全文，所以这次追加**不新增许可文件**
 | `androidx.activity:activity-compose` | `1.9.2` | Apache-2.0 | 进 |
 | `androidx.core:core-ktx` | `1.13.1` | Apache-2.0 | 进 |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android` | `1.8.1` | Apache-2.0 | 进 |
+| `com.microsoft.onnxruntime:onnxruntime-android`（D637 唱歌引擎运行时） | `1.20.0` | **MIT**，Copyright (c) Microsoft Corporation，全文 `LICENSES/MIT-onnxruntime.txt` | 进（只留 `lib/arm64-v8a/libonnxruntime.so`，`abiFilters` 过滤其余 ABI） |
 | Kotlin 标准库（随 KGP 进包） | `2.0.21` | Apache-2.0 | 进 |
 | `androidx.compose.ui:ui-tooling` | 同上 BOM | Apache-2.0 | 只进 **debug** 包（`debugImplementation`） |
 
@@ -91,6 +92,10 @@ Google 的 Material Design 3 **规范文档**不是随包分发的软件，不�
 名称/版本/许可，或 `cargo-about` 生成独立文件，挂进打包流程。
 **没做就是没做**：现在这份文件覆盖图标（§1/§2）与 Android / Kotlin 运行期依赖（§3），
 **不覆盖 Rust crate** —— `Cargo.lock` 里那几十个还没有清单。
+
+D637 新增的 crate（同样待并入清单）：`ort`（MIT）、`ndarray`（MIT OR Apache-2.0）、
+`libloading`（ISC）、`matrixmultiply`（MIT OR Apache-2.0）、`num-complex`（MIT OR Apache-2.0）、
+`autocfg`（MIT OR Apache-2.0）。`ort` 以 `load-dynamic` 方式使用，不静态链接 ONNX Runtime。
 
 ## 5. 每个产物里放哪里
 

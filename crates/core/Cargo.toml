@@ -29,6 +29,9 @@ webpki-roots = { workspace = true, optional = true }
 tiktoken-rs = { workspace = true, optional = true }
 # 7z 写入器（D425）：只有 LZMA2 编码器，解压不需要（这一版只写不读）。
 lzma-rust = { workspace = true }
+# 唱歌引擎的 ONNX 运行时（D637）：`svs` 的推理那一半。load-dynamic，见 workspace 那一行。
+ort = { workspace = true }
+ndarray = { workspace = true }
 
 [dev-dependencies]
 tempfile.workspace = true

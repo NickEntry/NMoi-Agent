@@ -53,8 +53,8 @@ impl Tool for SpeakTool {
     fn description(&self) -> &str {
         concat!(
             "把一段文字合成音频，落到这条会话的 audio 目录，返回路径、字节数与时长。\n",
-            "两种写法（二选一）：`text` 一句话；`script` 分段（每段自己的语速与停顿，",
-            "段间按 pause_ms 补静音）。\n",
+            "三种写法（三选一）：`text` 一句话；`script` 分段（每段自己的语速与停顿，",
+            "段间按 pause_ms 补静音）；`sing` 唱歌（谱面文本或音符表，走装好的 DiffSinger 声库）。\n",
             "参数按 Voice-Caps 返回的 supports 来：这一条不支持 speed 时别填 rate。\n",
             "当前只支持 OpenAI 形状的端点；别的提供方会明确回\"还没接\"。",
             "产物是 wav，写完会顺手做归一与淡入淡出。"
@@ -96,6 +96,37 @@ impl Tool for SpeakTool {
                 "rate": {
                     "type": "number",
                     "description": "语速倍率 0.25–4，默认 1"
+                },
+                "sing": {
+                    "type": "object",
+                    "description": "唱歌（与 text / script 三选一）：谱面文本或音符表，要装好声库并打开唱歌开关",
+                    "properties": {
+                        "score": {
+                            "type": "string",
+                            "description": "谱面文本：bpm 96 / lang zh|ja|en / 一 C4 1（与 notes 二选一）"
+                        },
+                        "notes": {
+                            "type": "array",
+                            "description": "音符表（与 score 二选一）：每项 {lyric, midi|hz, beats}",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "lyric": { "type": "string", "description": "这一音唱的字或音素" },
+                                    "midi": { "type": "number", "description": "音高（0–127）" },
+                                    "hz": { "type": "number", "description": "频率（没有 midi 时用）" },
+                                    "beats": { "type": "number", "description": "拍数，要大于 0" }
+                                },
+                                "required": ["lyric", "beats"],
+                                "additionalProperties": false
+                            }
+                        },
+                        "bpm": { "type": "integer", "description": "notes 的拍速 20–400，默认 120" },
+                        "lang": { "type": "string", "description": "notes 的语言：zh / ja / en" },
+                        "steps": { "type": "integer", "description": "采样步数 1–100，默认 20" },
+                        "depth": { "type": "number", "description": "深度 0–1，默认 1" },
+                        "seed": { "type": "integer", "description": "随机种子（可空）" }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -113,9 +144,13 @@ impl Tool for SpeakTool {
         // 参数先看，再看环境：参数写错了与"这一轮没有语音"是两种问题。
         let Some(request) = Request::parse(args) else {
             return ToolOutcome::failed(
-                "参数要么给 text（一句话），要么给 script（分段），二选一、不能都给也不能都不给",
+                "参数要么给 text（一句话）、要么给 script（分段）、要么给 sing（谱面或音符），\
+                 三选一、不能都给也不能都不给",
             );
         };
+        if let Some(sing) = request.sing.as_ref() {
+            return sing_outcome(sing, ctx);
+        }
         let Some(slot) = ctx.voice.and_then(|caps| caps.tts.as_ref()) else {
             return ToolOutcome::failed(
                 "还没选文字转语音：设置 → 工具与工作区 → 语音 → 语音服务里加一条并选中它",
@@ -242,6 +277,141 @@ pub fn speak_text(
     }))
 }
 
+/// 唱歌那一支（D637）：`sing` 参数 → 谱面 → 音素 → ONNX 声库 → wav。
+///
+/// 与念白那条路分开走：不碰 TTS 那一条（不需要 provider / 密钥 / 传输层），
+/// 要的是唱歌开关、装好的声库与引擎运行时。
+fn sing_outcome(spec: &Value, ctx: &ToolContext<'_>) -> ToolOutcome {
+    if !ctx.policy.sing_enabled {
+        return ToolOutcome::failed("唱歌开关没开：设置 → 工具与工作区 → 唱歌");
+    }
+    let Some(sing) = ctx.voice.and_then(|caps| caps.sing.as_ref()) else {
+        return ToolOutcome::failed(
+            "这一轮没有唱歌配置：设置 → 工具与工作区 → 语音 → 语音服务里装一个声库并选中",
+        );
+    };
+    if !sing.ready {
+        let reason = if sing.reason.trim().is_empty() {
+            "引擎或声库没准备好"
+        } else {
+            sing.reason.trim()
+        };
+        return ToolOutcome::failed(format!("唱歌还不能用：{reason}"));
+    }
+    let track = match crate::voice::track_from_spec(spec) {
+        Ok(track) => track,
+        Err(message) => return ToolOutcome::failed(message),
+    };
+    let steps = spec.get("steps").and_then(Value::as_u64).unwrap_or(20);
+    if !(1..=100).contains(&steps) {
+        return ToolOutcome::failed(format!("sing.steps {steps} 不在 1–100"));
+    }
+    let depth = spec.get("depth").and_then(Value::as_f64).unwrap_or(1.0);
+    if !(0.0..=1.0).contains(&depth) {
+        return ToolOutcome::failed(format!("sing.depth {depth} 不在 0–1"));
+    }
+    let seed = spec.get("seed").and_then(Value::as_u64);
+    if sing.bank_dir.trim().is_empty() {
+        return ToolOutcome::failed(
+            "还没选声库：设置 → 工具与工作区 → 语音 → 语音服务里装一个并选中",
+        );
+    }
+    let bank_dir = PathBuf::from(sing.bank_dir.trim());
+    let config_path = bank_dir.join("dsconfig.yaml");
+    let config_text = match std::fs::read_to_string(&config_path) {
+        Ok(text) => text,
+        Err(error) => {
+            return ToolOutcome::failed(format!(
+                "读不了声库配置 {}：{error}",
+                config_path.display()
+            ))
+        }
+    };
+    let config = crate::svs::parse_dsconfig(&config_text);
+    let Some(dir) = ctx.session_audio else {
+        return ToolOutcome::failed("这条会话没有音频目录：合成得在一条具体的会话里");
+    };
+    if ctx.call.map(|call| call.cancelled()).unwrap_or(false) {
+        return ToolOutcome::failed("这一条被取消了");
+    }
+    let notes = match crate::voice::phonemize(&track, config.frame_ms() as f32) {
+        Ok(notes) => notes,
+        Err(message) => return ToolOutcome::failed(message),
+    };
+    let request = crate::svs::SvsRequest {
+        bank_dir: bank_dir.clone(),
+        notes: notes.clone(),
+        steps: steps as u32,
+        depth,
+        seed,
+    };
+    let rendered = match crate::svs_onnx::render(crate::svs_onnx::OrtRunner::shared(), &request) {
+        Ok(audio) => audio,
+        Err(error) => return ToolOutcome::failed(format!("唱歌渲染失败：{error}")),
+    };
+    let mut wav = match audio::parse_wav(&rendered.wav) {
+        Ok(wav) => wav,
+        Err(error) => return ToolOutcome::failed(format!("渲染结果不是 16-bit PCM WAV：{error}")),
+    };
+    audio::normalize(&mut wav, PEAK, true);
+    audio::fade(&mut wav, 8, 8);
+    let bytes = audio::encode_wav(&wav);
+    let hash = sing_fingerprint(&bank_dir, &track, steps, depth, seed);
+    let path = dir.join(format!("{hash}.wav"));
+    if let Err(error) = write_atomic(&path, &bytes) {
+        return ToolOutcome::failed(format!("写 {} 失败：{error}", path.display()));
+    }
+    let note_list: Vec<Value> = notes
+        .iter()
+        .map(|note| {
+            json!({
+                "lyric": note.lyric,
+                "midi": note.midi,
+                "frames": note.frames,
+                "phonemes": note.phonemes,
+            })
+        })
+        .collect();
+    ToolOutcome::ok(
+        json!({
+            "path": path.to_string_lossy(),
+            "bytes": bytes.len(),
+            "duration_ms": duration_ms(&wav),
+            "sample_rate": wav.sample_rate,
+            "notes": note_list,
+            "engine": sing.engine,
+            "bank": sing.bank,
+            "post": ["normalize", "fade"],
+        })
+        .to_string(),
+    )
+}
+
+fn sing_fingerprint(
+    bank: &Path,
+    track: &crate::voice::Track,
+    steps: u64,
+    depth: f64,
+    seed: Option<u64>,
+) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |text: &str| {
+        for byte in text.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    feed(&bank.to_string_lossy());
+    feed(track.lang.as_str());
+    feed(&track.bpm.to_string());
+    for note in &track.notes {
+        feed(&note.lyric);
+        feed(&format!("{}|{};", note.midi, note.beats));
+    }
+    feed(&format!("{steps}|{depth:?}|{seed:?}"));
+    format!("{hash:016x}")
+}
+
 /// 这一条能不能走这条链。不能的话把"现在支持哪一种"一起说出来。
 fn supported(slot: &VoiceSlot) -> Result<(), String> {
     match slot.provider.as_str() {
@@ -275,11 +445,12 @@ struct Segment {
     pause_ms: u32,
 }
 
-/// 解析后的入参。两种形状在这里就分开，后面只认 `Segment`。
+/// 解析后的入参。三种形状在这里就分开，后面只认 `Segment` 或 `sing`。
 #[derive(Debug, Clone, PartialEq)]
 struct Request {
     text: Option<String>,
     script: Vec<Value>,
+    sing: Option<Value>,
     voice: Option<String>,
     rate: Option<f32>,
 }
@@ -302,10 +473,13 @@ impl Request {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let sing = args.get("sing").filter(|value| !value.is_null()).cloned();
         let has_text = text.is_some();
         let has_script = !script.is_empty();
-        if has_text == has_script {
-            // 两个都有、或者两个都没有
+        let has_sing = sing.is_some();
+        let forms = u8::from(has_text) + u8::from(has_script) + u8::from(has_sing);
+        if forms != 1 {
+            // 多于一个、或者一个都没有
             return None;
         }
         let voice = args
@@ -318,6 +492,7 @@ impl Request {
         Some(Self {
             text,
             script,
+            sing,
             voice,
             rate,
         })
@@ -777,7 +952,121 @@ mod tests {
                 &context(&policy, &voice, &dir, &transport),
             )
             .text();
-        assert!(text.contains("二选一"), "{text}");
+        assert!(text.contains("三选一"), "{text}");
+    }
+
+    fn sing_policy() -> AssistantPolicy {
+        let mut policy = policy();
+        policy.sing_enabled = true;
+        policy
+    }
+
+    fn sing_caps(ready: bool, bank_dir: &str, reason: &str) -> VoiceCaps {
+        VoiceCaps {
+            sing: Some(crate::voicecaps::SingStatus {
+                ready,
+                engine: "diffsinger-onnx".into(),
+                bank: "EcklDaTiger".into(),
+                bank_dir: bank_dir.into(),
+                reason: reason.into(),
+            }),
+            ..VoiceCaps::default()
+        }
+    }
+
+    #[test]
+    fn sing_without_the_switch_is_refused_by_name() {
+        let policy = policy();
+        let voice = sing_caps(true, "/nonexistent", "");
+        let transport = PlainHttpTransport::new();
+        let dir = std::env::temp_dir();
+        let text = SpeakTool
+            .invoke(
+                &json!({"sing": {"score": "lang en\nla C4 1"}}),
+                &context(&policy, &voice, &dir, &transport),
+            )
+            .text();
+        assert!(text.contains("唱歌开关"), "{text}");
+    }
+
+    #[test]
+    fn sing_without_a_ready_engine_says_why() {
+        let policy = sing_policy();
+        let voice = sing_caps(false, "", "还没装声库");
+        let transport = PlainHttpTransport::new();
+        let dir = std::env::temp_dir();
+        let text = SpeakTool
+            .invoke(
+                &json!({"sing": {"score": "lang en\nla C4 1"}}),
+                &context(&policy, &voice, &dir, &transport),
+            )
+            .text();
+        assert!(text.contains("还没装声库"), "{text}");
+    }
+
+    #[test]
+    fn sing_with_bad_notes_names_the_note() {
+        let policy = sing_policy();
+        let voice = sing_caps(true, "/nonexistent", "");
+        let transport = PlainHttpTransport::new();
+        let dir = std::env::temp_dir();
+        let text = SpeakTool
+            .invoke(
+                &json!({"sing": {"lang": "en", "notes": [{"lyric": "la", "midi": 300, "beats": 1}]}}),
+                &context(&policy, &voice, &dir, &transport),
+            )
+            .text();
+        assert!(text.contains("第 1 个"), "{text}");
+    }
+
+    #[test]
+    fn sing_and_text_together_are_refused() {
+        let policy = sing_policy();
+        let voice = sing_caps(true, "/nonexistent", "");
+        let transport = PlainHttpTransport::new();
+        let dir = std::env::temp_dir();
+        let text = SpeakTool
+            .invoke(
+                &json!({"text": "x", "sing": {"score": "lang en\nla C4 1"}}),
+                &context(&policy, &voice, &dir, &transport),
+            )
+            .text();
+        assert!(text.contains("三选一"), "{text}");
+    }
+
+    /// 真的 ONNX 运行时只在有 `ORT_DYLIB_PATH` 与 `NMOI_SVS_BANK` 时才测（CI 没有 .so 与声库）。
+    #[test]
+    fn sing_with_real_onnx_runtime() {
+        let (Ok(library), Ok(bank)) = (
+            std::env::var("ORT_DYLIB_PATH"),
+            std::env::var("NMOI_SVS_BANK"),
+        ) else {
+            return;
+        };
+        if library.is_empty() || bank.is_empty() {
+            return;
+        }
+        crate::svs_onnx::OrtRunner::init(&library).expect("ONNX 运行时加载");
+        let policy = sing_policy();
+        let voice = sing_caps(true, &bank, "");
+        let transport = PlainHttpTransport::new();
+        let dir = std::env::temp_dir().join(format!("nmoi-speak-sing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let outcome = SpeakTool.invoke(
+            &json!({"sing": {"score": "bpm 120\nlang en\nla C4 1\nla D4 1"}}),
+            &context(&policy, &voice, &dir, &transport),
+        );
+        let text = outcome.text();
+        assert!(outcome.is_ok(), "{text}");
+        let result: Value = serde_json::from_str(&text).expect("结果是 JSON");
+        let path = PathBuf::from(result["path"].as_str().unwrap());
+        assert!(path.is_file(), "文件要真的写下来：{}", path.display());
+        let wav = audio::parse_wav(&std::fs::read(&path).unwrap()).expect("产物还是 wav");
+        assert_eq!(wav.channels, 1);
+        assert!(result["duration_ms"].as_u64().unwrap() > 500, "{result}");
+        assert_eq!(result["notes"].as_array().unwrap().len(), 2);
+        assert_eq!(result["engine"], json!("diffsinger-onnx"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

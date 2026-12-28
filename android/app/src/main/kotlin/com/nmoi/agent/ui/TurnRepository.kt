@@ -475,6 +475,8 @@ internal object TurnRepository {
                     // 语音现状（0.17c）：`Voice-Caps` 只读这一段。没配就不发——
                     // core 那边"没这一段"= 不声明这个工具。
                     .also { row -> VoiceRepository.turnJson(context)?.let { row.put("voice", it) } }
+                    // 唱歌开关（D637）：`Speak` 的 `sing` 那一支要它，默认关。
+                    .put("sing", ToolingRepository.sing(context))
                     // 代码托管凭据（D549）：`[{forge, token, allow_write}]`。
                     // 没配就不发——core 那边空表等于"两个工具都回'还没配'"。
                     //

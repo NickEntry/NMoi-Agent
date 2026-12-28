@@ -41,8 +41,9 @@ import kotlinx.coroutines.launch
  * 现在只有「歌唱声库」这一段：装、选、删。声库本体**不随包发**——各家授权都禁止再分发，
  * 所以来源是作者发布页的 zip 链接或者你自己打的包。
  *
- * 底下那句"运行时未接"必须留着，而且**不留占位开关**：装上了也还不能唱，
- * 摆一个能拨的开关等于骗人。等引擎运行时进仓，那一行才让人拨。
+ * 引擎运行时（D637）已经接上：选中声库 + `libonnxruntime.so` 在 + `ort` 加载成功，
+ * `SvsRuntime.refresh` 会写 `voice/svs/runtime.json`，工具页那个「唱歌」开关才亮。
+ * 缺一样就是灰的——判据是"有没有东西可跑"。
  */
 @Composable
 internal fun VoiceScreen(onBack: () -> Unit) {
@@ -69,6 +70,7 @@ internal fun VoiceScreen(onBack: () -> Unit) {
     fun refresh() {
         banks = VoiceBankRepository.installed(context)
         selected = VoiceBankRepository.selected(context)
+        SvsRuntime.refresh(context)
         tts = VoiceRepository.entries(context, VoiceRepository.Direction.Tts)
         asr = VoiceRepository.entries(context, VoiceRepository.Direction.Asr)
         ttsSelected = VoiceRepository.selected(context, VoiceRepository.Direction.Tts)
@@ -193,6 +195,7 @@ internal fun VoiceScreen(onBack: () -> Unit) {
                                 .clickable {
                                     VoiceBankRepository.select(context, bank.id)
                                     selected = bank.id
+                                    SvsRuntime.refresh(context)
                                 }
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                         )
@@ -295,9 +298,22 @@ internal fun VoiceScreen(onBack: () -> Unit) {
 
             VoiceSectionLabel("状态")
             VoiceCard {
+                val engineReady = ToolingRepository.svsEngine(context) != null
+                val current = banks.firstOrNull { it.id == selected }
+                val status = when {
+                    engineReady && current != null ->
+                        "引擎已就绪（DiffSinger ONNX）· 当前声库：${current.name}。" +
+                            "去 工具与工作区 打开「唱歌」开关，Speak 的 sing 模式就能用。"
+                    engineReady && current == null ->
+                        "引擎已就绪，但还没选声库——在上面选一个。"
+                    current != null ->
+                        "选了声库「${current.name}」，但引擎运行时没就绪" +
+                            "（APK 里没有 libonnxruntime.so，或者初始化失败）。"
+                    else ->
+                        "还没装声库：装一个并选中，引擎运行时会在下次启动时初始化。"
+                }
                 Text(
-                    text = "声库装得进来，但**引擎运行时还没接进这个 App**——" +
-                        "所以「唱歌」那个开关现在仍然是灰的。等运行时进仓，这里装好的声库直接可用。",
+                    text = status,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),

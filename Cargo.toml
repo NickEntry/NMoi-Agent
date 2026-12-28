@@ -44,6 +44,11 @@ jni = "=0.21.1"
 # 7z 的 LZMA2 编解码（D425）。**不是 zip 系 crate**，那条禁令管的是 zip 容器。
 # 0.1.7 是能在 rustc 1.75 上编过的版本，已实测；只有 `encoder` 这个 feature 用得上。
 lzma-rust = { version = "=0.1.7", default-features = false, features = ["encoder"] }
+# 唱歌引擎的 ONNX 运行时（D637）。`load-dynamic` = 运行时 dlopen `libonnxruntime.so`
+# （APK 里由 onnxruntime-android 那个 AAR 带进来），不静态链接、不在构建期下载二进制。
+# 2.0.0-rc.9 对的是 ONNX Runtime 1.20.0；MSRV 1.70，能在 1.75 上编。
+ort = { version = "=2.0.0-rc.9", default-features = false, features = ["load-dynamic", "ndarray"] }
+ndarray = "=0.16.1"
 
 nmoi-core = { path = "crates/core" }
 nmoi-storage = { path = "crates/storage" }

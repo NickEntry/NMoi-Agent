@@ -113,6 +113,9 @@ pub struct SingStatus {
     pub ready: bool,
     pub engine: String,
     pub bank: String,
+    /// 选中声库的目录（`voice/svs/<id>`）。渲染要靠它找模型；不进 `to_json`——
+    /// 模型不需要本地路径，它只需要知道能不能唱。
+    pub bank_dir: String,
     /// 不可用时的一句话原因。`ready` 时为空。
     pub reason: String,
 }
@@ -126,6 +129,7 @@ impl SingStatus {
             ready: flag(object, key, "ready")?,
             engine: text(object, key, "engine", false)?,
             bank: text(object, key, "bank", false)?,
+            bank_dir: text(object, key, "bank_dir", false)?,
             reason: text(object, key, "reason", false)?,
         })
     }
@@ -342,6 +346,7 @@ mod tests {
                 ready: false,
                 engine: String::new(),
                 bank: "EcklDaTiger".into(),
+                bank_dir: String::new(),
                 reason: "引擎运行时还没接".into(),
             }),
             ..VoiceCaps::default()

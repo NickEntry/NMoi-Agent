@@ -2522,6 +2522,44 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_speakJson<'local>(
     to_jstring(&mut env, text)
 }
 
+/// `NativeBridge.svsInitJson(path)`：告诉 `ort` 去哪儿找 `libonnxruntime.so`（D637）。
+///
+/// 与 C ABI 的 `nmoi_svs_init_json` 同一份实现；启动时调用一次，失败会带出那句原因。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_svsInitJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    path: JString<'local>,
+) -> jstring {
+    let path = read_string(&mut env, &path);
+    let text = guarded(move || match path {
+        Some(path) => match c_string(path, "path") {
+            Ok(c_path) => take_json(crate::tools::nmoi_svs_init_json(c_path.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
+/// `NativeBridge.svsRenderJson(spec)`：直接把一份谱渲染成 wav（D637）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_svsRenderJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    spec: JString<'local>,
+) -> jstring {
+    let spec = read_string(&mut env, &spec);
+    let text = guarded(move || match spec {
+        Some(spec) => match c_string(spec, "spec") {
+            Ok(c_spec) => take_json(crate::tools::nmoi_svs_render_json(c_spec.as_ptr())),
+            Err(message) => take_json(crate::json::err_json("bad_argument", &message)),
+        },
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
 /// `NativeBridge.mcpProbeJson(spec)`：连一个 MCP 服务器，把工具清单交回界面（D505）。
 ///
 /// 与 C ABI 的 `nmoi_mcp_probe_json` 是同一份实现。这一层只做转发——

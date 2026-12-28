@@ -85,6 +85,8 @@ pub mod stream;
 pub mod summary;
 /// 唱歌引擎（DiffSinger）的确定性那一半（D636）：配置、音素表、帧数与采样参数。
 pub mod svs;
+/// 唱歌引擎的 ONNX 那一半（D637）：语言 → 方差 → 声学 → 声码器。
+pub mod svs_onnx;
 pub mod thinkparse;
 pub mod todo;
 pub mod todo_tool;

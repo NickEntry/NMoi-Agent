@@ -180,7 +180,7 @@ internal fun ToolsScreen(
                     ToolSwitchRow(
                         title = "唱歌",
                         subtitle = if (singEngine == null) {
-                            "还没有装歌唱引擎，这一行先灰着。"
+                            "还没装声库或引擎运行时没就绪——先去语音服务里装一个声库。"
                         } else {
                             "按音符唱：给它歌词语句和音高，它出一段人声。"
                         },

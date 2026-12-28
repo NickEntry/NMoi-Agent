@@ -98,6 +98,20 @@ internal object NativeBridge {
      */
     external fun speakJson(config: String): String
 
+    /**
+     * 唱歌引擎（D637）：告诉 `ort` 去哪儿找 `libonnxruntime.so`。
+     *
+     * `path` 是 APK 的 `lib/arm64-v8a/libonnxruntime.so` 绝对路径；启动时调一次。
+     */
+    external fun svsInitJson(path: String): String
+
+    /**
+     * 唱歌引擎（D637）：直接把一份谱渲染成 wav。
+     *
+     * `spec` 是 `{bank_dir, out, score|notes, bpm, lang, steps, depth, seed}`。
+     */
+    external fun svsRenderJson(spec: String): String
+
     external fun sevenzWriteJson(spec: String): String
 
     /**

@@ -75,7 +75,7 @@ D633 起同一处还写三份诱饵凭据。
 | 2 | 公式排版（阶段 0–6 全部完成：D579–D587、表格内公式 D591、任务列表与图片占位 D607、矩阵/分段/重音/极限 D609） | 无（完全自研，D569） | 部分（真机看效果） | 中 |
 | 3 | ~~P11 README 双语 + 名字由来~~（已完成，D606） | 无 | 能（纯文档） | 小 |
 | 4 | 代理 HTTPS「本地凭据」（**已完成**，D611：只信用户导入的 PEM，不读系统根） | 无 | **不能**（真机：自签代理 + 导入 PEM） | 中 |
-| 5 | 唱歌引擎运行时 | **确定性那一半已落**（D636：`crates/core/src/svs.rs`）；ONNX 运行时未接（`ort` crate 或 Kotlin ORT + JNI 未定） | **不能** | 大 |
+| 5 | 唱歌引擎运行时 | **已完成**（D637）：`ort` crate（load-dynamic）+ `onnxruntime-android:1.20.0` AAR；`Speak` 的 `sing` 模式、`runtime.json`、FFI/JNI、`VoiceScreen` 状态行全接上；真机听感未验（verification-sheet 198） | **不能** | 大 |
 | 6 | 本地推理 | **搁置**（D634）：接口已留（`crates/core/src/local.rs`），运行时未选 | **不能** | 大 |
 | 7 | P8 云同步（变更日志） | **已落**（D614–D623）：存储 / FFI / 同步页 / 接管 / 编辑 op / 重试与切版本 op / 附件 blob / 清理缓存；只剩**真机 SAF 追加**要验（V269 第 6 条） | 真机 | 大 |
 
@@ -135,14 +135,16 @@ network_security_config"。设计文档（`notes/proxy.md` §1）写了两条路
 **这一条必须真机验**（设计原话），而且要动 manifest 与 `network_security_config.xml`。
 排在这里是因为它不阻塞别人，但也不能本机收口——一轮只能做到"代码写完、等真机"。
 
-### 5. 唱歌引擎运行时
+### 5. 唱歌引擎运行时（**已完成**，D637）
 
-声库的装/选/删、歌词→音素→音符两步都已落地（2026-11-14），缺的是运行时：
-Android 上的 onnxruntime + warble 那套音素/时长/音高流程。体积账也在 `notes/voice.md` §3.6
-（四段式声库 448–526 MB，用户已把预算放到 0.7 GB）。
-
-体量大、必须真机、还要先选 onnxruntime 的 Android 发行版（APK 里塞 .so）。
-排在 4 之后是因为它更重，且和 6 抢同一套运行时。
+路线定的是 A：Rust `ort` crate（`=2.0.0-rc.9`，`load-dynamic`）+ `ort-sys` 钉在 rc.9
+（对应 ONNX Runtime **1.20.0**）；APK 里 `lib/onnxruntime.so` 由 Gradle 依赖
+`com.microsoft.onnxruntime:onnxruntime-android:1.20.0` 带进来，`abiFilters` 只留 `arm64-v8a`。
+`crates/core/src/svs_onnx.rs` 是推理管线（语言 → 方差张力 → 声学 → 声码器）；
+`Speak` 的 `sing` 模式、`nmoi_svs_init_json` / `nmoi_svs_render_json`（JNI 124）、
+`SvsRuntime.refresh` 写 `voice/svs/runtime.json`、`VoiceScreen` 状态行都接上了。
+真机听感与基频偏差未验（verification-sheet 198）。本地推理仍搁置（D634），
+两者共用同一套原生运行时这件事还没做。
 
 ### 6. 本地推理（**搁置**，D634）
 
@@ -347,13 +349,15 @@ schema **v28**，JNI 122；`wasUserTextSaved` → `wasRequestSaved`；真机未�
 **已做**（D633，2026-12-28）：P7.5 第 7 步蜜罐——容器里三份诱饵凭据，网关认出来就 403 +
 `honeypot` 审计；真机未验（verification-sheet 196）。
 
+**已做**（D637，2026-12-28）：唱歌引擎 ONNX 那一半——`svs_onnx.rs`、`Speak` 的 `sing` 模式、
+`runtime.json`、FFI/JNI（124）、`VoiceScreen`/`ToolsScreen` 状态、Gradle 依赖
+`onnxruntime-android:1.20.0` + `abiFilters arm64-v8a`；真机未验（verification-sheet 198）。
+
 **下一轮按这个顺序**：
 1. **真机回归**：`notes/verification-sheet.md` 的 V267–V270（代理 PEM、许可证页、同步整条
    含 SAF 追加、清理缓存）、193（debug/release 互装）、194（覆盖导入回滚）、195（请求 id
-   与 v27→v28 迁移）、196（蜜罐诱饵）；性能用 `/workspace/NMoi-Agent-release.apk` 测
+   与 v27→v28 迁移）、196（蜜罐诱饵）、197（R8 release 冒烟）、198（唱歌）；
+   性能用 `/workspace/NMoi-Agent-release.apk` 测
    （debug 对照 `/workspace/NMoi-Agent-debug.apk`，两包同签名可互相覆盖安装）。
-2. **唱歌引擎**：接 ONNX 运行时（先定路：`ort` crate 要动 `Cargo.lock`；或 Kotlin onnxruntime AAR +
-   已有 `jni` 回调），再补 `Speak` 的 `sing` 模式、声库 `runtime.json`、`VoiceScreen` 状态行。
-   确定性那一半在 `crates/core/src/svs.rs`（D636）。
-3. **R8 已开**（D635）：release 包要真机冒烟（verification-sheet 197）；资源缩小（`isShrinkResources`）没开。
-4. 本地推理：**已搁置**，接口在 `crates/core/src/local.rs`（D634）。
+2. **R8 已开**（D635）：资源缩小（`isShrinkResources`）没开。
+3. 本地推理：**已搁置**，接口在 `crates/core/src/local.rs`（D634）。

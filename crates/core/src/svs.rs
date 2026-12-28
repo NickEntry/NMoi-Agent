@@ -37,6 +37,9 @@ pub struct DsConfig {
     /// 声学模型相对路径（`dsconfig.yaml` 所在目录为基准）。
     pub acoustic: Option<String>,
     pub vocoder: Option<String>,
+    /// 语言模型（`linguistic.onnx`）的相对路径。顶层 `dsconfig.yaml` 一般没有这一项，
+    /// 它写在 `dsvariance/dsconfig.yaml` 里（相对那个子目录）。
+    pub linguistic: Option<String>,
     pub phonemes: String,
     pub languages: Option<String>,
     pub speakers: Vec<String>,
@@ -74,6 +77,7 @@ impl Default for DsConfig {
         Self {
             acoustic: None,
             vocoder: None,
+            linguistic: None,
             phonemes: "phonemes.txt".to_string(),
             languages: None,
             speakers: Vec::new(),
@@ -528,6 +532,7 @@ pub fn parse_dsconfig(text: &str) -> DsConfig {
     };
     config.acoustic = text_of("acoustic");
     config.vocoder = text_of("vocoder");
+    config.linguistic = text_of("linguistic");
     if let Some(path) = text_of("phonemes") {
         config.phonemes = path;
     }

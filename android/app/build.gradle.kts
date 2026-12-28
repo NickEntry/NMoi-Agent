@@ -67,6 +67,11 @@ android {
         targetSdk = 34
         versionCode = versionCodeOverride ?: 1
         versionName = versionNameOverride ?: "1.0"
+        // 唱歌引擎（D637）：`ort` 走 load-dynamic，只认 arm64-v8a 的 libonnxruntime.so。
+        // 不写这一行，AAR 自带的 x86 / x86_64 / armeabi-v7a 也会进包，白涨十几 MB。
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     // 声明进 assets/notices/（由上面的 syncNotices 生成）。assets 在合并阶段就进包，
@@ -177,6 +182,10 @@ dependencies {
     // 显式声明协程：`Dispatchers.IO` 现在只靠 Compose 的传递依赖能编过，
     // 哪天上游把这条依赖挪走，编译会在一个很奇怪的地方断掉。
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // 唱歌引擎（D637）：Rust 侧的 `ort` 用 load-dynamic，运行时 dlopen 这个 AAR 带进来的
+    // `lib/arm64-v8a/libonnxruntime.so`。版本必须与 `ort-sys` 的 ONNXRUNTIME_VERSION 对齐
+    // （`ort 2.0.0-rc.9` ↔ ONNX Runtime 1.20.0；rc.10 要 1.22.0）。
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     // 纯逻辑的单测（JVM，不需要设备）。JUnit 还留着：下一个纯逻辑件（预设四态、

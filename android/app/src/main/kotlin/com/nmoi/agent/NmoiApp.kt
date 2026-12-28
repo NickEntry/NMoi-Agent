@@ -3,6 +3,7 @@ package com.nmoi.agent
 import android.app.Application
 import com.nmoi.agent.ui.BackupImport
 import com.nmoi.agent.ui.NLog
+import com.nmoi.agent.ui.SvsRuntime
 
 /**
  * 进程级初始化（D596）。
@@ -27,5 +28,9 @@ class NmoiApp : Application() {
         if (rolledBack != null) NLog.i("Storage", rolledBack)
         val restored = BackupImport.applyPendingDatabase(filesDir, this)
         if (restored != null) NLog.i("Storage", restored)
+        // 唱歌引擎（D637）：选中了声库且 libonnxruntime.so 在就初始化 ONNX 运行时，
+        // 写好 `voice/svs/runtime.json`；缺一样就删掉它（灰的判据是"有没有东西可跑"）。
+        runCatching { SvsRuntime.refresh(this) }
+            .onFailure { NLog.i("Voice", "唱歌引擎初始化失败：${it.message ?: it.javaClass.simpleName}") }
     }
 }

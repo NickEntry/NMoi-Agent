@@ -453,6 +453,95 @@ fn parse_pitch(text: &str) -> Option<u8> {
     (0..=127).contains(&value).then_some(value as u8)
 }
 
+/// 从 `sing` 那段 JSON 里读出一份谱：`score` 谱面文本，或者 `notes` + `bpm` + `lang`。
+///
+/// 两种写法二选一：`score` 走 [`parse_score`]（跟 `Speak` 的谱面文本同一套语法）；
+/// `notes` 是音符表，每一项 `{lyric, midi|hz, beats}`，`bpm` 缺省 120。
+pub fn track_from_spec(spec: &serde_json::Value) -> Result<Track, String> {
+    let object = spec
+        .as_object()
+        .ok_or_else(|| "sing 要是对象（score 谱面文本，或者 notes + bpm + lang）".to_string())?;
+    let score = object
+        .get("score")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let notes_value = object.get("notes").and_then(serde_json::Value::as_array);
+    match (score, notes_value) {
+        (Some(_), Some(_)) => Err("sing 里 score 与 notes 二选一，不能都给".into()),
+        (None, None) => Err("sing 里要有 score（谱面文本）或 notes（音符表）".into()),
+        (Some(text), None) => parse_score(text),
+        (None, Some(items)) => {
+            let lang_text = object
+                .get("lang")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .ok_or_else(|| "sing 用 notes 时要给 lang（zh / ja / en）".to_string())?;
+            let lang = Lang::parse(lang_text)
+                .ok_or_else(|| format!("sing.lang 只认 zh / ja / en，拿到 {lang_text}"))?;
+            let bpm = object
+                .get("bpm")
+                .or_else(|| object.get("tempo_bpm"))
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(120) as u32;
+            if !(20..=400).contains(&bpm) {
+                return Err(format!("sing.bpm {bpm} 不在 20–400"));
+            }
+            if items.is_empty() {
+                return Err("sing.notes 是空的".into());
+            }
+            let mut notes = Vec::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                let position = index + 1;
+                let lyric = item
+                    .get("lyric")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .ok_or_else(|| format!("sing.notes 第 {position} 个缺 lyric"))?;
+                let midi = match item.get("midi").and_then(serde_json::Value::as_f64) {
+                    Some(value) => {
+                        if !(0.0..=127.0).contains(&value) {
+                            return Err(format!(
+                                "sing.notes 第 {position} 个的 midi {value} 不在 0–127"
+                            ));
+                        }
+                        value.round() as u8
+                    }
+                    None => match item.get("hz").and_then(serde_json::Value::as_f64) {
+                        Some(hz) if hz > 0.0 => {
+                            let value = 69.0 + 12.0 * (hz / 440.0).log2();
+                            if !(0.0..=127.0).contains(&value) {
+                                return Err(format!(
+                                    "sing.notes 第 {position} 个的 hz {hz} 超出人声范围"
+                                ));
+                            }
+                            value.round() as u8
+                        }
+                        _ => {
+                            return Err(format!("sing.notes 第 {position} 个缺 midi（0–127）或 hz"))
+                        }
+                    },
+                };
+                let beats = item
+                    .get("beats")
+                    .and_then(serde_json::Value::as_f64)
+                    .ok_or_else(|| format!("sing.notes 第 {position} 个缺 beats"))?;
+                if beats <= 0.0 {
+                    return Err(format!("sing.notes 第 {position} 个的 beats 要大于 0"));
+                }
+                notes.push(Note {
+                    lyric: lyric.to_string(),
+                    midi,
+                    beats: beats as f32,
+                });
+            }
+            Ok(Track { lang, bpm, notes })
+        }
+    }
+}
+
 /// 音符 → 帧数 + 音素。时长先按拍子平均分：辅音占一成、元音分剩下的（`dsdur` 接上之后换成模型）。
 pub fn phonemize(track: &Track, frame_ms: f32) -> Result<Vec<SungNote>, String> {
     if frame_ms <= 0.0 {
@@ -540,5 +629,54 @@ mod tests {
         let sung = phonemize(&score, 5.0).unwrap();
         assert_eq!(sung[0].frames, 125);
         assert_eq!(sung[0].phonemes, vec!["s", "a"]);
+    }
+
+    #[test]
+    fn track_from_spec_takes_the_score_or_the_notes() {
+        let from_score = track_from_spec(&serde_json::json!({
+            "score": "bpm 96\nlang zh\n一 C4 1"
+        }))
+        .unwrap();
+        assert_eq!(from_score.bpm, 96);
+        assert_eq!(from_score.notes[0].midi, 60);
+
+        let from_notes = track_from_spec(&serde_json::json!({
+            "lang": "en",
+            "bpm": 100,
+            "notes": [
+                { "lyric": "la", "midi": 60, "beats": 1.0 },
+                { "lyric": "la", "hz": 440.0, "beats": 0.5 }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(from_notes.lang, Lang::En);
+        assert_eq!(from_notes.notes.len(), 2);
+        assert_eq!(from_notes.notes[1].midi, 69);
+    }
+
+    #[test]
+    fn track_from_spec_names_what_is_wrong() {
+        let both = track_from_spec(&serde_json::json!({
+            "score": "lang en\nla C4 1",
+            "notes": [{ "lyric": "la", "midi": 60, "beats": 1.0 }]
+        }))
+        .unwrap_err();
+        assert!(both.contains("二选一"), "{both}");
+
+        let neither = track_from_spec(&serde_json::json!({})).unwrap_err();
+        assert!(neither.contains("score"), "{neither}");
+
+        let no_lang = track_from_spec(&serde_json::json!({
+            "notes": [{ "lyric": "la", "midi": 60, "beats": 1.0 }]
+        }))
+        .unwrap_err();
+        assert!(no_lang.contains("lang"), "{no_lang}");
+
+        let bad_note = track_from_spec(&serde_json::json!({
+            "lang": "en",
+            "notes": [{ "lyric": "la", "midi": 200, "beats": 1.0 }]
+        }))
+        .unwrap_err();
+        assert!(bad_note.contains("第 1 个"), "{bad_note}");
     }
 }

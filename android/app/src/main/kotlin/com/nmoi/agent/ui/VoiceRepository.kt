@@ -217,8 +217,8 @@ internal object VoiceRepository {
         val selected = VoiceBankRepository.selected(context)
         val bank = VoiceBankRepository.installed(context).firstOrNull { it.id == selected }
         val reason = when {
-            bank == null && engineDir == null -> "引擎运行时还没接，也还没装声库"
-            engineDir == null -> "引擎运行时还没接（装了声库也唱不了）"
+            bank == null && engineDir == null -> "还没装声库，引擎运行时也没就绪"
+            engineDir == null -> "引擎运行时没就绪（装好声库后重启应用再试）"
             bank == null -> "还没选声库"
             else -> ""
         }
@@ -226,6 +226,7 @@ internal object VoiceRepository {
             .put("ready", engineDir != null && bank != null)
             .put("engine", engine)
             .put("bank", bank?.name.orEmpty())
+            .put("bank_dir", bank?.dir?.absolutePath.orEmpty())
             .put("reason", reason)
     }
 

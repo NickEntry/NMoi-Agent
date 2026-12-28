@@ -1560,3 +1560,16 @@
     3. **终端**：开容器终端 `ls`。**判据**：能进（`proot` 那三个 .so 还在 `lib/arm64-v8a`）。
     4. **备份页 / 设置页 / 语音页**各点一遍。**判据**：没有"点了没反应"或空屏。
     5. **体积**：release 应比 debug 小一截（R8 之后约 11.9 MB vs 23.4 MB）。
+
+198. **唱歌（DiffSinger ONNX）**（D637）。前提：装一个 DiffSinger 声库（`dsconfig.yaml` 在根）。
+     1. **开关不再灰**：装好声库 → 杀掉应用重开 → 工具与工作区「唱歌」能拨。
+        **判据**：灰字消失；`filesDir/voice/svs/runtime.json` 里有 `engine` / `ort` / `bank`。
+     2. **Speak 唱歌**：聊天里让模型调 `Speak`，参数
+        `{"sing":{"score":"bpm 120\nlang en\nla C4 1\nla D4 1"}}`。
+        **判据**：回包有 `path` / `duration_ms` / `notes`；产物能在工具详情里播放；时长 > 1 秒；
+        听起来是两个音高（不是念白），基频与谱面偏差 ≤ 50 音分。
+     3. **关掉开关**：把「唱歌」关掉再调 `sing`。**判据**：报「唱歌开关没开」。
+     4. **没声库 / 没引擎**：删掉声库（或换一台没装 .so 的包）。**判据**：开关灰着；
+        `Voice-Caps` 的 `sing.ready=false` 且 `reason` 点名缺什么。
+     5. **ABI 与体积**：`unzip -l` 看 `lib/` 下只有 `arm64-v8a`（含 `libonnxruntime.so`），
+        没有 x86 / x86_64 / armeabi-v7a。**判据**：只多出 arm64 那一份。

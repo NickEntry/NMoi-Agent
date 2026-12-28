@@ -243,9 +243,9 @@ variance 18 + vocoder 56 ≈ **526 MB**。
 为什么不内置声库：DiffSinger / UTAU 的声库授权普遍禁止再分发。所以内置的只能是**作者页面的链接**，
 不能是文件本体。
 
-**还没接的**：引擎运行时（Android 上的 onnxruntime + warble 那套音素/时长流程）。
-所以「唱歌」那个开关现在还是灰的——装了声库也唱不了，界面在"状态"那段直说。
-按老规矩，这个开关不提前点亮。
+**引擎运行时**：D637 接上了（见 §3.13）。`SvsRuntime.refresh` 在启动与选/装/删声库时
+检查三样（选中的声库有 `dsconfig.yaml`、APK 里有 `libonnxruntime.so`、`ort` 加载成功），
+齐了就写 `voice/svs/runtime.json`，缺一样就删掉——「唱歌」开关的灰/亮认它。
 
 ## 3.8 歌词 → 音素 → 音符（已落地，2026-11-14）
 
@@ -332,10 +332,10 @@ core **748**（+8）。这些函数还没挂成工具：挂上去要等 `Speak` 
   没配的那一条显式给 `null`——缺字段与"没有"是两件事。
 - **`known_*` 是快捷清单，不是白名单**：账号后台多出来的音色照样能写进 `Speak`。
 - **`has_key` 只说有没有**，密钥不出 `Vault`：core 收到的是布尔值。
-- **`sing`**：`{ready, engine, bank, reason}`。判据与工具页那一行**同源**
+- **`sing`**：`{ready, engine, bank, bank_dir, reason}`。判据与工具页那一行**同源**
   （`svsEngine()` + `VoiceBankRepository.installed`）——两处各写一套的话，
-  界面能拨、模型却问不出，迟早对不上。只装了声库没有引擎时 `ready:false`，
-  `reason` 直说"引擎运行时还没接"。
+  界面能拨、模型却问不出，迟早对不上。`bank_dir` 只在 core 里用（找模型），
+  `to_json` 不发给模型。缺一样时 `ready:false`，`reason` 直说缺什么。
 - **只装了声库不算"有东西可问"**：`ready:false` 时它不参与声明。一个只会回"唱不了"的
   工具占着声明位，模型会去试，用户会看到一串没结果的过程块。
 
@@ -367,6 +367,41 @@ core **748**（+8）。这些函数还没挂成工具：挂上去要等 `Speak` 
 三家不支持的 provider 各自点名、缺密钥 / 缺基址、两种写法同时给、`rate` 不被支持、
 回包不是 WAV 时带开场字节、能力位关着不声明、密钥不出 `Voice-Caps`）。
 core **767**、ffi **69**。真机 **V140**。
+
+## 3.13 唱歌引擎 ONNX 那一半（已落地，D637，2026-12-28）
+
+路线 A：Rust `ort` crate + `load-dynamic`。
+
+- **依赖对齐**：`ort = "=2.0.0-rc.9"`、`ort-sys` 钉在 `2.0.0-rc.9`（要 ONNX Runtime **1.20.0**；
+  rc.10 要 1.22.0，与 Maven 对不上）。APK 里 `lib/onnxruntime.so` 来自
+  `com.microsoft.onnxruntime:onnxruntime-android:1.20.0`，`ndk { abiFilters += "arm64-v8a" }`
+  只留 arm64。许可：MIT，`LICENSES/MIT-onnxruntime.txt`。
+- **`crates/core/src/svs_onnx.rs`**：`Tensor`（I64/F32/Bool）、`OnnxRunner` 口子、`OrtRunner`
+  （session 按模型路径缓存；`OrtRunner::shared()` 进程共用；`init(library)` 走
+  `ort::init_from(library).commit()`，OnceLock 只设一次）；`onnx_input_names` 手读 ONNX
+  protobuf（`graph.input` 减 `initializer`，rc.9 没有列输入名的公开接口）；`render` 管线：
+  `dsconfig.yaml` → `padded_segments` → token/帧数/f0 → `linguistic.onnx` → `spk_embed`
+  （`speakers[0]` + `.emb`，路径相对 `dsvariance/`）→ `variance.onnx` 取 `tension_pred` →
+  `acoustic.onnx` 出 `mel` → `dsvocoder` 出波形 → `audio::encode_wav`。
+- **`Speak` 的 `sing` 模式**：`{sing: {score | notes+bpm+lang, steps, depth, seed}}`，
+  与 `text` / `script` 三选一；`sing_outcome` 查 `policy.sing_enabled`（唱歌开关）与
+  `voice.sing`（`ready` + `bank_dir`），`voice::track_from_spec` → `voice::phonemize`
+  （帧长取声库 `dsconfig.yaml` 的 `frame_ms`）→ `svs_onnx::render` → 归一/淡入淡出 →
+  `sessions/<id>/audio/<hash>.wav`；回包 `{path, bytes, duration_ms, sample_rate, notes, engine, bank, post}`。
+- **FFI / JNI**：`nmoi_svs_init_json(path)`（`OrtRunner::init`）、
+  `nmoi_svs_render_json(spec)`（`{bank_dir, out, score|notes, ...}` → 写 wav，回路径与时长）；
+  JNI `svsInitJson` / `svsRenderJson`（**122 → 124**）。
+- **Kotlin**：`SvsRuntime.refresh(context)` 在 `NmoiApp.onCreate` 与选/装/删声库时跑：
+  选中的声库有 `dsconfig.yaml` + `libonnxruntime.so` 在 + `init` 成功 → 写
+  `voice/svs/runtime.json`（`{engine:"diffsinger-onnx", ort:"1.20.0", bank}`），否则删掉；
+  `VoiceRepository.singStatus` 多带 `bank_dir`；`TurnRepository` 下发 `sing` 开关；
+  `VoiceScreen` 状态行按实际状态写；`ToolsScreen` 灰字改说"没装声库或运行时没就绪"。
+- **本机实测**（`ORT_DYLIB_PATH=…/libonnxruntime.so.1.32.0`、`NMOI_SVS_BANK=…/EcklDaTiger`）：
+  `svs_onnx::tests::render_with_real_onnx_runtime` 与
+  `speak::tests::sing_with_real_onnx_runtime` 都过（wav 44100 Hz、>500 ms、2 个音符）。
+  CI 没有 .so 与声库，这两条直接 return。
+- **还没做**：时长模型（`dsdur`）与音高模型（`dspitch`）没接（现在时长均分、音高按音符网格）；
+  `vibrato` / `velocity` 没接；真机听感与基频偏差未验（verification-sheet 198）。
 
 ## 4. 复杂编排：一个工具，两种写法
 

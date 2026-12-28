@@ -694,6 +694,120 @@ pub extern "C" fn nmoi_speak_json(config: *const c_char) -> *mut c_char {
     })
 }
 
+/// 告诉 `ort` 去哪儿找 ONNX 运行时（D637）。Android 上是 APK 的
+/// `lib/arm64-v8a/libonnxruntime.so` 的绝对路径，启动时由界面调一次。
+///
+/// 入参：`path`（.so 的绝对路径）。出参：`{ "library": … }`；失败走 `error` 信封。
+#[no_mangle]
+pub extern "C" fn nmoi_svs_init_json(path: *const c_char) -> *mut c_char {
+    run_json(|| {
+        let library = read_str(path, "path")?;
+        nmoi_core::svs_onnx::OrtRunner::init(library)
+            .map(|_| json!({ "library": library }))
+            .map_err(|error| FfiError::new("svs", error))
+    })
+}
+
+/// 直接把一份谱渲染成 wav（D637）。`Speak` 的 `sing` 模式走的是同一份
+/// `svs_onnx::render`；这一条给界面/脚本一个不经模型循环的入口。
+///
+/// 入参：`{ "bank_dir": "…", "out": "…", "score" | "notes", "bpm", "lang",
+/// "steps", "depth", "seed" }`（`score` / `notes` 二选一，同 `voice::track_from_spec`）。
+/// 出参：`{ "path", "bytes", "sample_rate", "duration_ms", "notes": [...] }`。
+#[no_mangle]
+pub extern "C" fn nmoi_svs_render_json(spec: *const c_char) -> *mut c_char {
+    run_json(|| {
+        let text = read_str(spec, "spec")?;
+        let root: Value = serde_json::from_str(text)
+            .map_err(|error| FfiError::new("bad_argument", format!("不是 JSON：{error}")))?;
+        let bank_dir = root
+            .get("bank_dir")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty())
+            .ok_or_else(|| FfiError::new("bad_argument", "缺 bank_dir（声库目录）"))?;
+        let out = root
+            .get("out")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| FfiError::new("bad_argument", "缺 out（写到哪个 wav）"))?;
+        let steps = root.get("steps").and_then(Value::as_u64).unwrap_or(20);
+        if !(1..=100).contains(&steps) {
+            return Err(FfiError::new(
+                "bad_argument",
+                format!("steps {steps} 不在 1–100"),
+            ));
+        }
+        let depth = root.get("depth").and_then(Value::as_f64).unwrap_or(1.0);
+        if !(0.0..=1.0).contains(&depth) {
+            return Err(FfiError::new(
+                "bad_argument",
+                format!("depth {depth} 不在 0–1"),
+            ));
+        }
+        let seed = root.get("seed").and_then(Value::as_u64);
+        let bank = std::path::Path::new(bank_dir);
+        let track = nmoi_core::voice::track_from_spec(&root)
+            .map_err(|error| FfiError::new("bad_argument", error))?;
+        let config_path = bank.join("dsconfig.yaml");
+        let config_text = std::fs::read_to_string(&config_path).map_err(|error| {
+            FfiError::new(
+                "svs",
+                format!("读不了声库配置 {}：{error}", config_path.display()),
+            )
+        })?;
+        let config = nmoi_core::svs::parse_dsconfig(&config_text);
+        let notes = nmoi_core::voice::phonemize(&track, config.frame_ms() as f32)
+            .map_err(|error| FfiError::new("bad_argument", error))?;
+        let request = nmoi_core::svs::SvsRequest {
+            bank_dir: bank.to_path_buf(),
+            notes: notes.clone(),
+            steps: steps as u32,
+            depth,
+            seed,
+        };
+        let rendered =
+            nmoi_core::svs_onnx::render(nmoi_core::svs_onnx::OrtRunner::shared(), &request)
+                .map_err(|error| FfiError::new("svs", error.to_string()))?;
+        let mut wav = nmoi_core::audio::parse_wav(&rendered.wav)
+            .map_err(|error| FfiError::new("svs", format!("渲染结果不是 WAV：{error}")))?;
+        nmoi_core::audio::normalize(&mut wav, 0.95, true);
+        nmoi_core::audio::fade(&mut wav, 8, 8);
+        let bytes = nmoi_core::audio::encode_wav(&wav);
+        let path = std::path::Path::new(out);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                FfiError::new("io", format!("建不了目录 {}：{error}", parent.display()))
+            })?;
+        }
+        let temp = path.with_extension("part");
+        std::fs::write(&temp, &bytes)
+            .map_err(|error| FfiError::new("io", format!("写不了 {}：{error}", temp.display())))?;
+        std::fs::rename(&temp, path).map_err(|error| {
+            FfiError::new("io", format!("改名到 {} 失败：{error}", path.display()))
+        })?;
+        let note_list: Vec<Value> = notes
+            .iter()
+            .map(|note| {
+                json!({
+                    "lyric": note.lyric,
+                    "midi": note.midi,
+                    "frames": note.frames,
+                    "phonemes": note.phonemes,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "path": out,
+            "bytes": bytes.len(),
+            "sample_rate": rendered.sample_rate,
+            "duration_ms": rendered.duration_ms,
+            "notes": note_list,
+        }))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -787,6 +901,51 @@ mod tests {
                 .unwrap()
                 .contains("call_id"),
             "报错要点名缺的是哪一格：{value}"
+        );
+    }
+
+    #[test]
+    fn svs_init_names_a_missing_library() {
+        let path = CString::new("/nonexistent/libonnxruntime.so").unwrap();
+        let value = read(nmoi_svs_init_json(path.as_ptr()));
+        assert_eq!(value["ok"], json!(false), "{value}");
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("libonnxruntime.so"),
+            "报错要点名是哪个库：{value}"
+        );
+    }
+
+    #[test]
+    fn svs_render_names_the_missing_bank_dir() {
+        let spec = CString::new(r#"{"out":"/tmp/x.wav","score":"lang en\nla C4 1"}"#).unwrap();
+        let value = read(nmoi_svs_render_json(spec.as_ptr()));
+        assert_eq!(value["ok"], json!(false), "{value}");
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("bank_dir"),
+            "{value}"
+        );
+    }
+
+    #[test]
+    fn svs_render_refuses_bad_notes_before_touching_the_disk() {
+        let spec = CString::new(
+            r#"{"bank_dir":"/nonexistent","out":"/tmp/x.wav","lang":"en","notes":[{"lyric":"la","midi":300,"beats":1}]}"#,
+        )
+        .unwrap();
+        let value = read(nmoi_svs_render_json(spec.as_ptr()));
+        assert_eq!(value["ok"], json!(false), "{value}");
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("第 1 个"),
+            "{value}"
         );
     }
 }
