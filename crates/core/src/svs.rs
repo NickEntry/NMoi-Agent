@@ -458,14 +458,16 @@ fn parse_block(lines: &[(usize, String)], index: &mut usize, indent: usize) -> Y
         *index += 1;
         let value = if rest.is_empty() {
             // 值在下面：可能更深缩进，也可能是同缩进的 `- item` 列表。
-            match lines.get(*index) {
-                Some((next_indent, next)) if *next_indent > indent => {
-                    parse_block(lines, index, *next_indent)
-                }
+            let nested = match lines.get(*index) {
+                Some((next_indent, _)) if *next_indent > indent => Some(*next_indent),
                 Some((next_indent, next)) if *next_indent == indent && next.starts_with('-') => {
-                    parse_block(lines, index, indent)
+                    Some(indent)
                 }
-                _ => Yaml::Scalar(String::new()),
+                _ => None,
+            };
+            match nested {
+                Some(inner) => parse_block(lines, index, inner),
+                None => Yaml::Scalar(String::new()),
             }
         } else if rest.starts_with('[') && rest.ends_with(']') {
             let inner = &rest[1..rest.len() - 1];
@@ -697,9 +699,14 @@ win_size: 2048
 
     #[test]
     fn durations_round_cumulatively_half_to_even() {
-        // 12.5 ms 一帧 → 每段 1 帧；累计取整不会把误差攒起来
-        let frames = durations_ms_to_frames(&[12.5, 12.5, 12.5, 12.5], 12.5).unwrap();
-        assert_eq!(frames, vec![1, 1, 1, 1]);
+        // 累计取整：6 ms 一段、10 ms 一帧 → 1、1、0（逐段取整会得到 1、1、1，多出两帧）
+        assert_eq!(
+            durations_ms_to_frames(&[6.0, 6.0, 6.0], 10.0).unwrap(),
+            vec![1, 1, 0]
+        );
+        // 正好落在半帧上 → 取偶（2.5 → 2，3.5 → 4）
+        assert_eq!(durations_ms_to_frames(&[20.0], 10.0).unwrap(), vec![2]);
+        assert_eq!(durations_ms_to_frames(&[30.0], 10.0).unwrap(), vec![4]);
         assert!(durations_ms_to_frames(&[-1.0], 10.0).is_err());
     }
 
