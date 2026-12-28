@@ -13868,3 +13868,31 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   两包七样/四件齐全、`cmp` 一致、JNI 124、签名指纹不变、`lib/` 只有 `arm64-v8a`（含 `libonnxruntime.so` 17,571,160
   与 `libonnxruntime4j_jni.so` 915,968）。
 - 真机未验：唱歌开关不再灰、`Speak` sing 的听感与基频偏差（verification-sheet 198）。
+
+## D638 `Transcribe`（模型侧 ASR）+ release 资源缩小（2026-12-28）
+
+- **`Transcribe`**（`voice.md` §3.9 挂着的最后一件）：新 `crates/core/src/transcribe.rs`——
+  模型侧的 ASR，只接 OpenAI 形状 `POST /audio/transcriptions`（multipart：`file` / `model` /
+  `response_format=json` / 可选 `language`）。门控 `Capability::Voice`；
+  `ctx.voice.asr` 给 provider / base_url / model / key；`ctx.transport` 发请求。
+  - 路径只认四处：`/chat/<文件名>`、`/audio/<文件名>`、会话目录里的绝对路径（canonical 前缀核对）、
+    工作区相对路径；任意绝对路径拒绝。格式 wav / mp3 / m4a / ogg / flac / webm；单份 ≤ 25 MB。
+  - 密钥只在有 key 时发 `Authorization`（本机 whisper 不需要）；回包必须是 JSON 且有 `text`，
+    空转写点名；回执 `{text, chars, model, provider, language}`。
+  - 注册进 `workspace_defaults`（名单测试加 `Transcribe`）；`ToolGroups.kt` 语音组加一行
+    （显示名「语音转文字」），`ToolGroupsTest` 改 15 个（语音组 3）。
+  - Kotlin：`VoiceRepository.slotJson` 把 ASR 的 key 也往前递；`turnJson` 在语音服务列表没有
+    ASR 条目、但 `files/asr.json`（D528 语音输入页）配过时，用 `asrFallback` 折成同形状的条目。
+  - 单测 7 条（multipart 全字段 + Authorization、`/audio` 路径、没配 ASR 点名设置、
+    system/local 不支持、坏路径/格式/空文件、回包缺 `text`、能力位关着不声明）。
+    第一次 `verify` 在 windows 红：越界路径测试用了 `/etc/passwd`（Windows 上不是绝对路径），
+    改成临时目录里的真实文件（绝对路径）后绿（`19fdd21`）。
+- **release 资源缩小**（D635 留的那一刀）：`android/app/build.gradle.kts` 的
+  `release.isShrinkResources = true`。代码里没有 `getIdentifier`（按名字现查资源的地方为零），
+  清单 / XML / Compose 引用的资源由 shrinker 保留。release **19,503,461 → 19,243,992**（-259,469 字节）；
+  `res/pj.xml`（应用图标）在包里，`NativeBridge` / `MainActivity` 类名仍在。
+- CI：`verify` 52384897266 绿、`android-check` 52383896521 绿、`ci` 52384897379 绿（11m23s）。
+  APK debug **31,921,234 / d51dfa25b1e0330555739a89be38405415518fbb9a924d586d445da5ea3e8930**；
+  release **19,243,992 / 3c1b772b9119cdd0dd31ab956d045902d075b1a7fe302fe18e2dbb5d9b241b31**；
+  两包七样/四件齐全、`cmp` 一致、JNI 124、签名不变、`lib/` 只有 `arm64-v8a`。
+- 真机未验：`Transcribe` 转写（verification-sheet 199）；release 资源缩小后的启动冒烟（197 补一条）。

@@ -353,11 +353,16 @@ schema **v28**，JNI 122；`wasUserTextSaved` → `wasRequestSaved`；真机未�
 `runtime.json`、FFI/JNI（124）、`VoiceScreen`/`ToolsScreen` 状态、Gradle 依赖
 `onnxruntime-android:1.20.0` + `abiFilters arm64-v8a`；真机未验（verification-sheet 198）。
 
+**已做**（D638，2026-12-28）：`Transcribe`（模型侧 ASR，OpenAI 形状 `/audio/transcriptions`，
+`crates/core/src/transcribe.rs`，单测 7 条；Kotlin ASR key 下发 + `files/asr.json` 桥接；
+工具面板多一行「语音转文字」）+ release `isShrinkResources = true`（19,503,461 → 19,243,992）；
+真机未验（verification-sheet 199）。
+
 **下一轮按这个顺序**：
 1. **真机回归**：`notes/verification-sheet.md` 的 V267–V270（代理 PEM、许可证页、同步整条
    含 SAF 追加、清理缓存）、193（debug/release 互装）、194（覆盖导入回滚）、195（请求 id
-   与 v27→v28 迁移）、196（蜜罐诱饵）、197（R8 release 冒烟）、198（唱歌）；
-   性能用 `/workspace/NMoi-Agent-release.apk` 测
+   与 v27→v28 迁移）、196（蜜罐诱饵）、197（R8 release 冒烟，含资源缩小）、198（唱歌）、
+   199（Transcribe）；性能用 `/workspace/NMoi-Agent-release.apk` 测
    （debug 对照 `/workspace/NMoi-Agent-debug.apk`，两包同签名可互相覆盖安装）。
-2. **R8 已开**（D635）：资源缩小（`isShrinkResources`）没开。
-3. 本地推理：**已搁置**，接口在 `crates/core/src/local.rs`（D634）。
+2. 本地推理：**已搁置**，接口在 `crates/core/src/local.rs`（D634）。
+3. D637 的唱歌质量：时长模型 `dsdur` 与音高模型 `dspitch` 还没接（现在均分时长 + 音符网格音高）。
