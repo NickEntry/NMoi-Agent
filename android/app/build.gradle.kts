@@ -124,8 +124,14 @@ android {
             }
         }
         release {
-            // 不混淆（R8 没在真机验过反射/JNI，D626 的决定沿用）。
-            isMinifyEnabled = false
+            // R8 开（D635）。规则在 `proguard-rules.pro`：JNI 那一层（`NativeBridge` 的
+            // 类名与方法名就是 .so 里的符号名）必须整类保留，改名就是 UnsatisfiedLinkError。
+            // 资源不缩（`isShrinkResources = false`）：一次只动一样，等真机把混淆这一刀验过再说。
+            isMinifyEnabled = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             // 非 debuggable（AGP 默认）。签名与 debug 用同一把（D628）：
             // 两个包同 applicationId 同签名，可以互相覆盖安装，真机上直接切 debug / release 对比性能。
             signingConfig = if (fixedSigning) {
