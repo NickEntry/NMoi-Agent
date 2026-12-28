@@ -94,6 +94,7 @@ pub mod tokens;
 pub mod tooldefs;
 pub mod toolparse;
 pub mod tools;
+pub mod transcribe;
 pub mod transport;
 pub mod turn;
 pub mod vars;

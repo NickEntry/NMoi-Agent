@@ -296,8 +296,7 @@ variance 18 + vocoder 56 ≈ **526 MB**。
 | xAI | `grok-voice` | eve（未核实） |
 | Groq | `playai-tts` | Arista-PlayAI / Atlas-PlayAI |
 
-`Voice-Caps`（§3.11）与 `Speak`（§3.12）已落地。还没做的：`Transcribe`、以及 `Speak` 的
-唱歌那一支（要 SVS 引擎）。
+`Voice-Caps`（§3.11）、`Speak`（§3.12，含 `sing`）与 `Transcribe`（§3.14）都已落地。
 条目先能配、能选，是因为工具声明要按"选中的那一条"现生成——那一层依赖这个。
 
 ## 3.10 音频小工具（已落地，2026-11-14）
@@ -402,6 +401,26 @@ core **767**、ffi **69**。真机 **V140**。
   CI 没有 .so 与声库，这两条直接 return。
 - **还没做**：时长模型（`dsdur`）与音高模型（`dspitch`）没接（现在时长均分、音高按音符网格）；
   `vibrato` / `velocity` 没接；真机听感与基频偏差未验（verification-sheet 198）。
+
+## 3.14 `Transcribe`（已落地，D638，2026-12-28）
+
+`crates/core/src/transcribe.rs`：模型侧的 ASR。只接 **OpenAI 形状**
+（`POST /audio/transcriptions`，multipart：`file` / `model` / `response_format=json` /
+可选 `language`）。门控 `Capability::Voice`，与 `Speak` / `Voice-Caps` 同一道。
+
+- **路径只认四处**：`/chat/<文件名>`（用户发来的）、`/audio/<文件名>`（`Speak` 的产物）、
+  会话目录里的绝对路径、工作区相对路径。任意绝对路径（如 `/etc/passwd`）一律拒绝。
+- **格式**：wav / mp3 / m4a / ogg / flac / webm；单份 ≤ 25 MB（OpenAI 上限）；空文件点名。
+- **密钥**：`Authorization: Bearer …` 只在有 key 时发（本机 whisper 不需要）；
+  密钥不进结果、不进日志。`VoiceRepository.slotJson` 现在把 ASR 的 key 也往前递。
+- **两套 ASR 配置的桥**：`files/asr.json`（D528，语音输入页）配过、但「语音服务」列表里
+  没有 ASR 条目时，`VoiceRepository.turnJson` 用 `asrFallback` 把它折成同形状的条目递进去——
+  用户配的是哪一处都认。列表里有条目时按条目走（`Voice-Caps` 显示的那一份）。
+- **回包**：必须是 JSON 且有 `text`；空转写点名"这段可能没人说话"；不是 JSON 时带开场 120 字。
+- **回执**：`{text, chars, model, provider, language}`。
+- **工具面板**：`ToolGroups.kt` 语音组加了 `Transcribe`（显示名「语音转文字」）。
+- 单测 7 条：multipart 全字段 + Authorization、`/audio` 路径、没配 ASR 点名设置、
+  system/local 不支持、坏路径/格式/空文件、回包缺 `text`、能力位关着不声明。
 
 ## 4. 复杂编排：一个工具，两种写法
 

@@ -168,19 +168,46 @@ internal object VoiceRepository {
         val tts = active(context, Direction.Tts)
         val asr = active(context, Direction.Asr)
         val sing = singStatus(context)
-        if (tts == null && asr == null && !sing.optBoolean("ready")) return null
+        // 语音输入页（D528）配过 ASR、但「语音服务」这条列表里没建条目时，拿它顶上：
+        // 两套配置各存各的，模型调 `Transcribe` 时不能因为用户配的是另一处就说"没配"。
+        val asrJson = asr?.let { slotJson(context, it) } ?: asrFallback(context)
+        if (tts == null && asrJson == null && !sing.optBoolean("ready")) return null
         return JSONObject().apply {
             tts?.let { put("tts", slotJson(context, it)) }
-            asr?.let { put("asr", slotJson(context, it)) }
+            asrJson?.let { put("asr", it) }
             put("sing", sing)
         }
     }
 
     /**
+     * `files/asr.json`（D528）那一份折成同形状的 ASR 条目。
+     *
+     * 只在「语音服务」列表里没有选中的 ASR 时用；有条目就按条目走（那一条才是
+     * `Voice-Caps` 与界面显示的那一份）。
+     */
+    private fun asrFallback(context: Context): JSONObject? {
+        if (!AsrRepository.configured(context)) return null
+        val settings = AsrRepository.load(context) ?: return null
+        val key = AsrRepository.key(context)
+        return JSONObject()
+            .put("name", "语音输入 ASR")
+            .put("provider", "custom")
+            .put("model", settings.model)
+            .put("voice", "")
+            .put("language", settings.language.ifBlank { "auto" })
+            .put("supports", JSONArray())
+            .put("known_voices", JSONArray())
+            .put("known_languages", JSONArray())
+            .put("has_key", key.isNotBlank())
+            .put("base_url", settings.baseUrl.trim())
+            .also { row -> if (key.isNotBlank()) row.put("api_key", key) }
+    }
+
+    /**
      * 这一条要发出去时的那份形状。
      *
-     * **密钥只给 TTS**：`Speak` 要拼 `Authorization`，而 ASR 那条链还没接——
-     * 用不上的东西不往前递，多递一次就多一个可能被看到的地方。
+     * **密钥给 TTS 与 ASR**：`Speak` / `Transcribe` 要拼 `Authorization`。
+     * 它只活到 core 收走为止——`Voice-Caps` 的回包里没有它。
      */
     private fun slotJson(context: Context, entry: Entry): JSONObject {
         val preset = preset(entry.provider)
@@ -196,7 +223,7 @@ internal object VoiceRepository {
             .put("has_key", entry.hasKey)
             .put("base_url", entry.baseUrl.trim())
             .also { row ->
-                if (entry.direction == Direction.Tts) {
+                if (entry.direction == Direction.Tts || entry.direction == Direction.Asr) {
                     Vault.load(context, keyId(entry.id))?.let { row.put("api_key", it) }
                 }
             }

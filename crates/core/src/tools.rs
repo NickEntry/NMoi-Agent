@@ -645,6 +645,8 @@ impl ToolRegistry {
         registry.register(Box::new(crate::voicecaps::VoiceCapsTool));
         // 合成一段话（0.17d）：同一道门；只接 OpenAI 形状，别的明确回"还没接"。
         registry.register(Box::new(crate::speak::SpeakTool));
+        // 转写一段音频（D638）：同一道门；只接 OpenAI 形状的 `/audio/transcriptions`。
+        registry.register(Box::new(crate::transcribe::TranscribeTool));
         // 代码托管平台（D549）：两个工具而不是一个带 `platform` 参数——
         // 两家的 API 形状差得远，合成一个会让 `schema` 里得为每个动作写两套说明。
         registry.register(Box::new(crate::forge_tools::GitHubTool));
@@ -2970,6 +2972,7 @@ mod tests {
             "Watch",
             "Voice-Caps",
             "Speak",
+            "Transcribe",
             // 代码托管平台（D549）：两个工具，不是一��带 `platform` 参数的。
             "GitHub",
             "Codeberg",

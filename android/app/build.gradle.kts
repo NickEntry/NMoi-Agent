@@ -131,8 +131,10 @@ android {
         release {
             // R8 开（D635）。规则在 `proguard-rules.pro`：JNI 那一层（`NativeBridge` 的
             // 类名与方法名就是 .so 里的符号名）必须整类保留，改名就是 UnsatisfiedLinkError。
-            // 资源不缩（`isShrinkResources = false`）：一次只动一样，等真机把混淆这一刀验过再说。
+            // 资源也缩（D638）：代码里没有按名字现查资源（`getIdentifier` 一个都没有），
+            // 清单 / XML / Compose 引用到的资源会被 shrinker 留着，其余丢掉。
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

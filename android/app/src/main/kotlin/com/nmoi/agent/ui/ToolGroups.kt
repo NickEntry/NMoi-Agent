@@ -15,7 +15,7 @@ private val GROUPS: List<Pair<String, List<String>>> = listOf(
         "View-Media", "Media-Frames",
     ),
     "写" to listOf("write_file", "edit_file", "edit_unit"),
-    "语音" to listOf("Voice-Caps", "Speak"),
+    "语音" to listOf("Voice-Caps", "Speak", "Transcribe"),
     "命令" to listOf("System-Shell", "WorkSpace-EnvirShell", "Session-Files"),
 )
 
@@ -56,6 +56,7 @@ internal fun toolDisplayName(name: String): String = when (name) {
     "Session-Files" -> "读别的会话"
     "Voice-Caps" -> "语音能力"
     "Speak" -> "文字转语音"
+    "Transcribe" -> "语音转文字"
     else -> name
 }
 

@@ -1573,3 +1573,12 @@
         `Voice-Caps` 的 `sing.ready=false` 且 `reason` 点名缺什么。
      5. **ABI 与体积**：`unzip -l` 看 `lib/` 下只有 `arm64-v8a`（含 `libonnxruntime.so`），
         没有 x86 / x86_64 / armeabi-v7a。**判据**：只多出 arm64 那一份。
+
+199. **Transcribe（模型侧 ASR）**（D638）。前提：语音服务里选一条 ASR（或语音输入页配过 `files/asr.json`）。
+     1. **转写用户发来的音频**：聊天里发一段语音/音频文件 → 让模型调 `Transcribe`，
+        `{"path":"/chat/<文件名>"}`。**判据**：回包有 `text` 与 `chars`；文字与录音内容一致。
+     2. **转写 Speak 的产物**：先让模型 `Speak` 出一段 wav，再 `Transcribe` 它的 `/audio/<hash>.wav`。
+        **判据**：能把刚说的那句话转回来。
+     3. **没配 ASR**：清掉 ASR 条目与 `files/asr.json` 再调。**判据**：报「还没选语音识别」并指到设置路径。
+     4. **越界路径**：让它 `Transcribe` `/etc/passwd`。**判据**：拒绝，说清只认 /chat、/audio、会话目录或工作区。
+     5. **工具面板**：设置/工具面板里多出「语音转文字」一行，开关能拨；关掉后这一轮不声明它。

@@ -8,17 +8,17 @@ class ToolGroupsTest {
     private val all = listOf(
         "read_file", "write_file", "edit_file", "list_dir", "find_files", "search",
         "System-Shell", "View-Media", "WorkSpace-EnvirShell", "edit_unit",
-        "Session-Files", "Voice-Caps", "Speak", "Media-Frames",
+        "Session-Files", "Voice-Caps", "Speak", "Transcribe", "Media-Frames",
     )
 
     @Test
-    fun 十四个工具分成读写在语音命令四组() {
+    fun 十五个工具分成读写在语音命令四组() {
         val groups = toolGroups(all)
         assertEquals(listOf("读", "写", "语音", "命令"), groups.map { it.title })
         // 「读」里多了 `Media-Frames`（D529）：一个工具三个动作（info / timeline / 抽帧），
         // 所以清单里只多这一个名字，没有第二个"查看帧范围"（D531）
-        assertEquals(listOf(6, 3, 2, 3), groups.map { it.names.size })
-        assertEquals(14, groups.sumOf { it.names.size })
+        assertEquals(listOf(6, 3, 3, 3), groups.map { it.names.size })
+        assertEquals(15, groups.sumOf { it.names.size })
     }
 
     @Test
