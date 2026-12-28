@@ -541,7 +541,7 @@ pub fn parse_dsconfig(text: &str) -> DsConfig {
             .map(str::to_string)
             .collect();
     }
-    config.hidden_size = yaml_u32(root.get("hidden_size"), config.hidden_size) as usize;
+    config.hidden_size = yaml_u32(root.get("hidden_size"), config.hidden_size as u32) as usize;
     config.use_key_shift_embed = yaml_bool(root.get("use_key_shift_embed"), false);
     config.use_speed_embed = yaml_bool(root.get("use_speed_embed"), false);
     config.use_energy_embed = yaml_bool(root.get("use_energy_embed"), false);
