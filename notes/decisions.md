@@ -13944,4 +13944,11 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   「预设对话信息」卡（角色胶囊切换、第 N 条、删除、正文、添加一条）。
 - 单测：core `preset_messages` 2 条 + `session` 2 条（排在最前且不落库；窗口不够先丢预设）；
   core 全量 **1395**、ffi **121** 全绿；clippy 1.75 `-D warnings` 干净。
+- CI：第一次 `ci` 52419716324 在 Kotlin 编译阶段 OOM（runner 内存抖动；`verify` 52419716215 与
+  `android-check` 52419716207 都绿）。`android/gradle.properties` 显式加
+  `kotlin.daemon.jvmargs=-Xmx3072m` 后重推（`0b435df`）：`ci` 52424900431 绿（5m58s）、
+  `android-check` 52424900481 绿。
+  APK debug **31,938,170 / b59323cab68d1abe2798962454a40fccd21af73929b98e7f771da33cbaafdff2**；
+  release **19,257,704 / 894ca6fb8396ead6daaa3e9f1e19b2091897c7123a1e395919b06e882ae1fa94**；
+  七样/四件齐全、`cmp` 一致、JNI 124、签名不变。
 - 还没做：会话级覆盖（现在只挂在助手上，与用户"界面上只在助手设置里能改"一致）。

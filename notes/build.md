@@ -72,29 +72,25 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      31,929,954
-sha256    bf4bb59edc8c83f54abc3b1e8fed13e4（前 32）
-commit    feat(voice): 唱歌接上 dsdur 与 dspitch 模型（D639）
-CI run   52413278957（ci）；verify 52413278948 绿（Rust 测试 + clippy 1.75）；
-          android-check 未跑（Kotlin 未动）
+字节      31,938,170
+sha256    b59323cab68d1abe2798962454a40fccd（前 32）
+commit    build(android): Kotlin daemon 显式 3G 堆（D640 CI OOM）
+CI run   52424900431（ci）；verify 52419716215 绿、android-check 52424900481 绿
 发布包    /workspace/NMoi-Agent-release.apk（R8 开 + 资源缩小，D635/D638；非 debuggable、同签名）
-          19,251,528 / 49796a56e9a87f755c7818c79329718d / 同一 run 的 nmoi-release-apk
+          19,257,704 / 894ca6fb8396ead6daaa3e9f1e19b2 / 同一 run 的 nmoi-release-apk
 version   versionName = "1.0" / versionCode = 1（构建时可填 -PversionName / -PversionCode）
 schema    v28（D632：turn_requests 表）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
           assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
-          `cmp` 与下载件一致（31,929,954 / bf4bb59e）
+          `cmp` 与下载件一致（31,938,170 / b59323ca）
 快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525）
 词表      assets/tokenizers/builtin-1017.json 在包里
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里；
           assets/notices/LICENSES/MIT-onnxruntime.txt 在包里
 JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **124**，用
           `scripts/check_jni_symbols.sh <so>` 对过，124 个声明全在、0 个 MISSING
-          （+`svsInitJson` / `svsRenderJson`）
-ABI       `lib/` 只有 `arm64-v8a`：`libnmoi_ffi.so` / `libonnxruntime.so` / `libonnxruntime4j_jni.so` /
-          `libnmoi_netshim.so` / `libnmoi_proot*.so` / `libnmoi_talloc.so` / `libandroid-shmem.so` /
-          `libandroidx.graphics.path.so`；没有 x86 / x86_64 / armeabi-v7a（`abiFilters` 过滤，D637）
+ABI       `lib/` 只有 `arm64-v8a`（`abiFilters` 过滤，D637）
 资源      release 开了 `isShrinkResources`（D638）：`res/pj.xml`（应用图标）在包里
 签名      1a29737e0241cba15f2e89d17731d22d176ecc32ef4250b77eafd249f80daaa4（未变）
 权限      照旧（D546–D610 没动 manifest）
@@ -102,6 +98,7 @@ ABI       `lib/` 只有 `arm64-v8a`：`libnmoi_ffi.so` / `libonnxruntime.so` / `
           FOREGROUND_SERVICE(+DATA_SYNC) / RECEIVE_BOOT_COMPLETED /
           MANAGE_EXTERNAL_STORAGE(+两个旧版 SD 卡权限带 maxSdkVersion)。
 
+上一份（D639）  31,929,954 / bf4bb59edc8c83f54abc3b1e8fed13e4 / run 52413278957
 上一份（D638）  31,921,234 / d51dfa25b1e0330555739a89be384054 / run 52384897379
 上一份（D637）  31,908,050 / cb8110d9f0d0615eabbaa6badc757a6 / run 52368188855
 上一份（D636）  23,437,374 / 74e6ebe39355b135bb251c542ef2b79f / run 52224200409
