@@ -774,8 +774,7 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
             _ => None,
         },
         user_time_suffix: optional_str(&root, "user_time_suffix")?
-            .map(|text| text.trim().to_string())
-            .filter(|text| !text.is_empty()),
+            .filter(|text| !text.trim().is_empty()),
         // 预设对话信息（D640）：字符串（数组的 JSON）或直接数组都收；坏字段点名。
         preset_messages: match root.get("preset_messages") {
             None | Some(Value::Null) => None,
