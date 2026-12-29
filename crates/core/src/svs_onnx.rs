@@ -11,10 +11,11 @@
 //! `ORT_DYLIB_PATH`）。Android 上那个 .so 由 `onnxruntime-android` 的 AAR 带进 APK，
 //! 界面在启动时用它的绝对路径调一次 [`OrtRunner::init`]。
 //!
-//! # 什么没做
+//! # 子模型
 //!
-//! 音高模型（`dspitch`）还没接：先用 `rule_pitch`（音符网格 + S 形过渡）。
-//! 时长模型（`dsdur`）也没接：时长来自 `voice::phonemize` 的均分（见 `svs.rs`）。
+//! 声库里带 `dsdur/dur.onnx` 就用时长模型（每个音素的相对帧数按音符自己的帧数缩放）；
+//! 带 `dspitch/pitch.onnx` 就用音高模型（逐帧 midi 曲线）；缺哪一样就退回
+//! `voice::phonemize` 的均分时长与音符网格音高。
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,8 +25,8 @@ use ort::session::Session;
 use ort::value::{DynValue, Tensor as OrtTensor};
 
 use crate::svs::{
-    padded_segments, parse_dsconfig, tone_to_freq, DsConfig, PhonemeTable, SvsAudio, SvsError,
-    SvsRequest,
+    padded_segments, parse_dsconfig, round_half_even, tone_to_freq, DsConfig, PhonemeTable,
+    Segment, SvsAudio, SvsError, SvsRequest, HEAD_FRAMES, TAIL_FRAMES,
 };
 
 /// 送进 ONNX 图的一只张量。三种类型够这一条管线用（i64 / f32 / bool）。
@@ -315,21 +316,16 @@ pub fn onnx_input_names(bytes: &[u8]) -> Result<Vec<String>, String> {
 // ------------------------------------------------------------ 渲染管线
 
 /// 用 [runner] 把一次请求渲染成 wav。
+///
+/// 有 `dsdur` / `dspitch` 子模型就用它们（时长按音符缩放、音高曲线按帧取）；
+/// 没有就退回均分时长与音符网格音高。
 pub fn render(runner: &dyn OnnxRunner, request: &SvsRequest) -> Result<SvsAudio, SvsError> {
     let bank = &request.bank_dir;
     let config = read_config(&bank.join("dsconfig.yaml"))?;
     let table = load_phonemes(&bank.join(&config.phonemes))?;
-    let segments = padded_segments(&request.notes);
-    if segments.len() <= 2 {
+    let mut segments = padded_segments(&request.notes);
+    if segments.len() <= 2 || request.notes.is_empty() {
         return Err(SvsError::Bank("没有可唱的音符".to_string()));
-    }
-    let durations: Vec<i64> = segments
-        .iter()
-        .map(|segment| segment.frames as i64)
-        .collect();
-    let total_frames: usize = segments.iter().map(|segment| segment.frames).sum();
-    if total_frames == 0 {
-        return Err(SvsError::Bank("音符的总帧数是 0".to_string()));
     }
     let mut tokens = Vec::with_capacity(segments.len());
     for segment in &segments {
@@ -339,11 +335,12 @@ pub fn render(runner: &dyn OnnxRunner, request: &SvsRequest) -> Result<SvsAudio,
         tokens.push(i64::from(id));
     }
     let token_count = segments.len();
+    let groups = note_groups(&segments);
 
-    // 音高：每个音符自己的 midi；SP 段跟最近的那个音符（先向前找，找不到向后找）。
-    let mut frame_midi: Vec<f64> = Vec::with_capacity(total_frames);
-    for (index, segment) in segments.iter().enumerate() {
-        let midi = if segment.note >= 0 {
+    // 音符网格：每个音符自己的 midi；SP 段跟最近的那个音符（先向前找，找不到向后找）。
+    let note_midi_of = |segments: &[Segment], index: usize| -> f64 {
+        let segment = &segments[index];
+        if segment.note >= 0 {
             request.notes[segment.note as usize].midi as f64
         } else {
             let previous = segments[..index].iter().rev().find(|s| s.note >= 0);
@@ -352,22 +349,19 @@ pub fn render(runner: &dyn OnnxRunner, request: &SvsRequest) -> Result<SvsAudio,
                 .or(next)
                 .map(|s| request.notes[s.note as usize].midi as f64)
                 .unwrap_or(60.0)
-        };
-        for _ in 0..segment.frames {
-            frame_midi.push(midi);
         }
-    }
-    let f0: Vec<f32> = frame_midi
-        .iter()
-        .map(|midi| tone_to_freq(*midi) as f32)
-        .collect();
+    };
 
-    // 语言模型（encoder_out）：声学与方差都要它。
+    // 语言模型（encoder_out）：声学、方差、时长与音高模型都要它。
     let linguistic_path = linguistic_path(bank, &config)?;
     let linguistic_names = runner
         .input_names(&linguistic_path)
         .map_err(SvsError::Backend)?;
-    let (word_div, word_dur) = word_division(&durations);
+    let mut durations: Vec<i64> = segments
+        .iter()
+        .map(|segment| segment.frames as i64)
+        .collect();
+    let (word_div, word_dur) = note_word_division(&groups, &durations, token_count);
     let mut linguistic_feeds: Vec<(&str, Tensor)> = Vec::new();
     linguistic_feeds.push(("tokens", Tensor::i64(vec![1, token_count], tokens.clone())));
     if linguistic_names.iter().any(|name| name == "word_div") {
@@ -392,6 +386,157 @@ pub fn render(runner: &dyn OnnxRunner, request: &SvsRequest) -> Result<SvsAudio,
         .get("encoder_out")
         .cloned()
         .ok_or_else(|| SvsError::Backend("语言模型没有 encoder_out".to_string()))?;
+    let x_masks = linguistic
+        .get("x_masks")
+        .cloned()
+        .unwrap_or_else(|| Tensor::bool(vec![1, token_count], vec![false; token_count]));
+
+    // 时长模型（`dsdur`）：预测每个音素的相对帧数，按音符自己的帧数缩放。
+    if let Some(model) = submodel(bank, "dsdur", "dur") {
+        let sub_cfg = read_config_optional(&bank.join("dsdur").join("dsconfig.yaml"));
+        let hidden = sub_cfg.hidden_size.max(1);
+        let speaker = speaker_embed(&bank.join("dsdur"), &sub_cfg, hidden)?;
+        let mut spk_flat = Vec::with_capacity(token_count * hidden);
+        for _ in 0..token_count {
+            spk_flat.extend_from_slice(&speaker);
+        }
+        let ph_midi: Vec<i64> = (0..segments.len())
+            .map(|index| note_midi_of(&segments, index).round() as i64)
+            .collect();
+        let names = runner.input_names(&model).map_err(SvsError::Backend)?;
+        let has = |name: &str| names.iter().any(|item| item == name);
+        let mut feeds: Vec<(&str, Tensor)> = vec![
+            ("encoder_out", encoder_out.clone()),
+            ("x_masks", x_masks.clone()),
+            ("ph_midi", Tensor::i64(vec![1, token_count], ph_midi)),
+        ];
+        if has("word_div") {
+            feeds.push((
+                "word_div",
+                Tensor::i64(vec![1, word_div.len()], word_div.clone()),
+            ));
+            feeds.push((
+                "word_dur",
+                Tensor::i64(vec![1, word_dur.len()], word_dur.clone()),
+            ));
+        }
+        if has("spk_embed") {
+            feeds.push((
+                "spk_embed",
+                Tensor::f32(vec![1, token_count, hidden], spk_flat),
+            ));
+        }
+        let out = runner.run(&model, &feeds).map_err(SvsError::Backend)?;
+        let pred = out
+            .values()
+            .find_map(|tensor| tensor.as_f32())
+            .ok_or_else(|| SvsError::Backend("时长模型没有 f32 输出".to_string()))?;
+        if pred.len() >= token_count {
+            let mut next = durations.clone();
+            for (start, end) in &groups {
+                let note = segments[*start].note;
+                if note < 0 {
+                    continue;
+                }
+                let target = request.notes[note as usize].frames;
+                let values: Vec<f64> = pred[*start..*end].iter().map(|v| *v as f64).collect();
+                let scaled = rescale_group(&values, target);
+                for (offset, frames) in scaled.into_iter().enumerate() {
+                    next[start + offset] = frames as i64;
+                }
+            }
+            durations = next;
+        }
+    }
+    for (segment, frames) in segments.iter_mut().zip(durations.iter()) {
+        segment.frames = *frames as usize;
+    }
+    let total_frames: usize = segments.iter().map(|segment| segment.frames).sum();
+    if total_frames == 0 {
+        return Err(SvsError::Bank("音符的总帧数是 0".to_string()));
+    }
+
+    // 音符网格音高（没有 `dspitch` 时就用它）。
+    let mut frame_midi: Vec<f64> = Vec::with_capacity(total_frames);
+    for (index, segment) in segments.iter().enumerate() {
+        let midi = note_midi_of(&segments, index);
+        for _ in 0..segment.frames {
+            frame_midi.push(midi);
+        }
+    }
+
+    // 音高模型（`dspitch`）：出逐帧的 midi 曲线。
+    if let Some(model) = submodel(bank, "dspitch", "pitch") {
+        let sub_cfg = read_config_optional(&bank.join("dspitch").join("dsconfig.yaml"));
+        let hidden = sub_cfg.hidden_size.max(1);
+        let speaker = speaker_embed(&bank.join("dspitch"), &sub_cfg, hidden)?;
+        let mut spk_flat = Vec::with_capacity(total_frames * hidden);
+        for _ in 0..total_frames {
+            spk_flat.extend_from_slice(&speaker);
+        }
+        let mut note_midi: Vec<f32> = Vec::with_capacity(request.notes.len() + 2);
+        let mut note_dur: Vec<i64> = Vec::with_capacity(request.notes.len() + 2);
+        note_midi.push(request.notes[0].midi as f32);
+        note_dur.push(HEAD_FRAMES as i64);
+        for note in &request.notes {
+            note_midi.push(note.midi as f32);
+            note_dur.push(note.frames as i64);
+        }
+        let last = request.notes.last().expect("已经检查过非空");
+        note_midi.push(last.midi as f32);
+        note_dur.push(TAIL_FRAMES as i64);
+        let names = runner.input_names(&model).map_err(SvsError::Backend)?;
+        let has = |name: &str| names.iter().any(|item| item == name);
+        let mut feeds: Vec<(&str, Tensor)> = vec![
+            ("encoder_out", encoder_out.clone()),
+            (
+                "ph_dur",
+                Tensor::i64(vec![1, token_count], durations.clone()),
+            ),
+            (
+                "note_midi",
+                Tensor::f32(vec![1, note_midi.len()], note_midi),
+            ),
+            ("note_dur", Tensor::i64(vec![1, note_dur.len()], note_dur)),
+            (
+                "pitch",
+                Tensor::f32(vec![1, total_frames], vec![60.0; total_frames]),
+            ),
+            (
+                "retake",
+                Tensor::bool(vec![1, total_frames], vec![true; total_frames]),
+            ),
+        ];
+        if has("spk_embed") {
+            feeds.push((
+                "spk_embed",
+                Tensor::f32(vec![1, total_frames, hidden], spk_flat),
+            ));
+        }
+        if has("steps") {
+            feeds.push(("steps", Tensor::i64(Vec::new(), vec![10])));
+        }
+        if has("depth") {
+            feeds.push(("depth", Tensor::f32(Vec::new(), vec![1.0])));
+        }
+        if has("expr") {
+            feeds.push((
+                "expr",
+                Tensor::f32(vec![1, total_frames], vec![1.0; total_frames]),
+            ));
+        }
+        let out = runner.run(&model, &feeds).map_err(SvsError::Backend)?;
+        if let Some(pred) = out.values().find_map(|tensor| tensor.as_f32()) {
+            if pred.len() >= total_frames {
+                frame_midi = pred.iter().take(total_frames).map(|v| *v as f64).collect();
+            }
+        }
+    }
+
+    let f0: Vec<f32> = frame_midi
+        .iter()
+        .map(|midi| tone_to_freq(*midi) as f32)
+        .collect();
 
     // 声学模型的说话人嵌入（`speakers[0]`）。
     let hidden = config.hidden_size.max(1);
@@ -448,7 +593,7 @@ pub fn render(runner: &dyn OnnxRunner, request: &SvsRequest) -> Result<SvsAudio,
         acoustic_feeds.push(("spk_embed", spk_embed.clone()));
     }
     let depth = if config.use_variable_depth {
-        config.max_depth.clamp(0.0, 1.0)
+        request.depth.clamp(0.0, config.max_depth.max(0.0).min(1.0))
     } else {
         1.0
     };
@@ -503,6 +648,85 @@ pub fn render(runner: &dyn OnnxRunner, request: &SvsRequest) -> Result<SvsAudio,
         sample_rate: wav.sample_rate,
         duration_ms,
     })
+}
+
+/// 每个音符占哪几个 token（头尾 SP 不在里面）。
+fn note_groups(segments: &[Segment]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut current: Option<(i32, usize)> = None;
+    for (index, segment) in segments.iter().enumerate() {
+        if segment.note < 0 {
+            if let Some((_, start)) = current.take() {
+                out.push((start, index));
+            }
+            continue;
+        }
+        match current {
+            Some((note, _)) if note == segment.note => {}
+            Some((_, start)) => {
+                out.push((start, index));
+                current = Some((segment.note, index));
+            }
+            None => current = Some((segment.note, index)),
+        }
+    }
+    if let Some((_, start)) = current {
+        out.push((start, segments.len()));
+    }
+    out
+}
+
+/// 语言模型要的 `word_div` / `word_dur`：每个音符算一个词，头尾 SP 并进首尾那个词。
+fn note_word_division(
+    groups: &[(usize, usize)],
+    durations: &[i64],
+    token_count: usize,
+) -> (Vec<i64>, Vec<i64>) {
+    if groups.is_empty() {
+        return (vec![token_count as i64], vec![durations.iter().sum()]);
+    }
+    let mut div = Vec::with_capacity(groups.len());
+    let mut dur = Vec::with_capacity(groups.len());
+    for (index, (start, end)) in groups.iter().enumerate() {
+        let (from, to) = if index == 0 {
+            (0, *end)
+        } else if index == groups.len() - 1 {
+            (*start, token_count)
+        } else {
+            (*start, *end)
+        };
+        div.push((to - from) as i64);
+        dur.push(durations[from..to].iter().sum());
+    }
+    (div, dur)
+}
+
+/// 把模型预测的相对时长缩放到这个音符的帧数（累计取整，总和正好等于 `target`）。
+fn rescale_group(values: &[f64], target: usize) -> Vec<usize> {
+    if values.is_empty() {
+        return Vec::new();
+    }
+    let sum: f64 = values.iter().map(|v| if *v > 0.0 { *v } else { 0.0 }).sum();
+    if sum <= 0.0 {
+        let each = target / values.len();
+        let mut out = vec![each; values.len()];
+        for item in out.iter_mut().take(target % values.len()) {
+            *item += 1;
+        }
+        return out;
+    }
+    let scale = target as f64 / sum;
+    let mut out = Vec::with_capacity(values.len());
+    let mut acc = 0.0_f64;
+    let mut prev = 0_i64;
+    for value in values {
+        let v = if *value > 0.0 { *value } else { 0.0 };
+        acc += v * scale;
+        let frame = round_half_even(acc);
+        out.push((frame - prev).max(0) as usize);
+        prev = frame;
+    }
+    out
 }
 
 fn read_config(path: &Path) -> Result<DsConfig, SvsError> {
@@ -733,18 +957,42 @@ fn mel_base_scale(acoustic: &str, vocoder: &str) -> f32 {
     }
 }
 
-/// 词划分：按元音切词。没有词典（`dsdict.yaml`）时退回 OpenUtau 的老写法——
-/// 倒数第二个音素之前算一个词、之后算一个词。
-fn word_division(durations: &[i64]) -> (Vec<i64>, Vec<i64>) {
-    let count = durations.len();
-    if count < 3 {
-        return (vec![count as i64], vec![durations.iter().sum()]);
+/// 子模型路径：`<bank>/<dir>/dsconfig.yaml` 里的 `key: <file>`（相对子模型目录）；
+/// 没有那一份就按默认文件名找（`dur.onnx` / `pitch.onnx`）。
+fn submodel(bank: &Path, dir: &str, key: &str) -> Option<PathBuf> {
+    let base = bank.join(dir);
+    let default = match key {
+        "dur" => "dur.onnx",
+        _ => "pitch.onnx",
+    };
+    let mut name = default.to_string();
+    if let Ok(text) = std::fs::read_to_string(base.join("dsconfig.yaml")) {
+        if let Some(value) = yaml_scalar(&text, key) {
+            name = value;
+        }
     }
-    let split = count - 2;
-    let div = vec![split as i64, 2];
-    let first: i64 = durations[..split].iter().sum();
-    let second: i64 = durations[split..].iter().sum();
-    (div, vec![first, second])
+    let path = base.join(name);
+    path.is_file().then_some(path)
+}
+
+fn yaml_scalar(text: &str, key: &str) -> Option<String> {
+    let prefix = format!("{key}:");
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(&prefix) {
+            let value = rest.trim().trim_matches('"').trim_matches('\'');
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn read_config_optional(path: &Path) -> DsConfig {
+    std::fs::read_to_string(path)
+        .map(|text| parse_dsconfig(&text))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -792,10 +1040,73 @@ mod tests {
     }
 
     #[test]
-    fn word_division_splits_into_two_words() {
-        let (div, dur) = word_division(&[10, 5, 4, 3]);
-        assert_eq!(div, vec![2, 2]);
-        assert_eq!(dur, vec![15, 7]);
+    fn note_word_division_covers_every_token() {
+        // 头 SP + 音符1（2 个音素）+ 音符2（2 个音素）+ 尾 SP
+        let segments = vec![
+            Segment {
+                phoneme: "SP".into(),
+                frames: 8,
+                note: -1,
+            },
+            Segment {
+                phoneme: "l".into(),
+                frames: 10,
+                note: 0,
+            },
+            Segment {
+                phoneme: "aa".into(),
+                frames: 10,
+                note: 0,
+            },
+            Segment {
+                phoneme: "l".into(),
+                frames: 10,
+                note: 1,
+            },
+            Segment {
+                phoneme: "aa".into(),
+                frames: 10,
+                note: 1,
+            },
+            Segment {
+                phoneme: "SP".into(),
+                frames: 8,
+                note: -1,
+            },
+        ];
+        let groups = note_groups(&segments);
+        assert_eq!(groups, vec![(1, 3), (3, 5)]);
+        let durations: Vec<i64> = segments.iter().map(|s| s.frames as i64).collect();
+        let (div, dur) = note_word_division(&groups, &durations, segments.len());
+        assert_eq!(div, vec![3, 3], "头 SP 并进第一个词、尾 SP 并进最后一个");
+        assert_eq!(div.iter().sum::<i64>(), segments.len() as i64);
+        assert_eq!(dur, vec![28, 28]);
+    }
+
+    #[test]
+    fn rescale_group_hits_the_note_frames() {
+        let scaled = rescale_group(&[1.0, 2.0, 3.0], 12);
+        assert_eq!(scaled.iter().sum::<usize>(), 12);
+        assert_eq!(scaled, vec![2, 4, 6]);
+        let skewed = rescale_group(&[0.2, 5.0, 0.2], 10);
+        assert_eq!(skewed.iter().sum::<usize>(), 10);
+        assert_eq!(rescale_group(&[0.0, 0.0], 5).iter().sum::<usize>(), 5);
+    }
+
+    #[test]
+    fn submodel_reads_the_file_name_from_the_config() {
+        let dir = std::env::temp_dir().join(format!("nmoi-svs-sub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sub = dir.join("dsdur");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("my_dur.onnx"), b"x").unwrap();
+        std::fs::write(sub.join("dsconfig.yaml"), "dur: my_dur.onnx\n").unwrap();
+        assert_eq!(
+            submodel(&dir, "dsdur", "dur"),
+            Some(sub.join("my_dur.onnx"))
+        );
+        assert_eq!(submodel(&dir, "dspitch", "pitch"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 真的 ONNX 运行时只在有 `ORT_DYLIB_PATH` 时才测（CI 没有那个 .so）。

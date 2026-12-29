@@ -241,7 +241,7 @@ pub fn durations_ms_to_frames(durations_ms: &[f64], frame_ms: f64) -> Result<Vec
 }
 
 /// 四舍六入五成双（C# 的 `Math.Round(x, MidpointRounding.ToEven)`）。
-fn round_half_even(value: f64) -> i64 {
+pub(crate) fn round_half_even(value: f64) -> i64 {
     let floor = value.floor();
     let diff = value - floor;
     let base = floor as i64;
@@ -255,7 +255,8 @@ fn round_half_even(value: f64) -> i64 {
 /// 音符 → 送进声学模型的音素段：头尾各补 [`HEAD_FRAMES`] / [`TAIL_FRAMES`] 帧 SP，
 /// 音符之间有空隙也补 SP。
 ///
-/// 每个音符的帧数按音素**均分**（最后一个拿余数）——真时长是 `dsdur` 模型那一步的事。
+/// 每个音符的帧数按音素**均分**（最后一个拿余数）——声库带 `dsdur` 时由
+/// `svs_onnx::render` 用模型预测的时长按音符缩放覆盖。
 pub fn padded_segments(notes: &[crate::voice::SungNote]) -> Vec<Segment> {
     let mut out = Vec::new();
     out.push(Segment {

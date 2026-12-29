@@ -365,4 +365,4 @@ schema **v28**，JNI 122；`wasUserTextSaved` → `wasRequestSaved`；真机未�
    199（Transcribe）；性能用 `/workspace/NMoi-Agent-release.apk` 测
    （debug 对照 `/workspace/NMoi-Agent-debug.apk`，两包同签名可互相覆盖安装）。
 2. 本地推理：**已搁置**，接口在 `crates/core/src/local.rs`（D634）。
-3. D637 的唱歌质量：时长模型 `dsdur` 与音高模型 `dspitch` 还没接（现在均分时长 + 音符网格音高）。
+3. ~~D637 的唱歌质量：时长模型 `dsdur` 与音高模型 `dspitch`~~ **已接**（D639）：声库带就用，缺了退回均分与音符网格。

@@ -399,8 +399,15 @@ core **767**、ffi **69**。真机 **V140**。
   `svs_onnx::tests::render_with_real_onnx_runtime` 与
   `speak::tests::sing_with_real_onnx_runtime` 都过（wav 44100 Hz、>500 ms、2 个音符）。
   CI 没有 .so 与声库，这两条直接 return。
-- **还没做**：时长模型（`dsdur`）与音高模型（`dspitch`）没接（现在时长均分、音高按音符网格）；
-  `vibrato` / `velocity` 没接；真机听感与基频偏差未验（verification-sheet 198）。
+- **子模型**（D639）：声库带 `dsdur/dur.onnx` 就用时长模型（`encoder_out` / `x_masks` /
+  `ph_midi` / `spk_embed` → `ph_dur_pred`，每个音素的相对帧数按音符自己的帧数缩放，
+  `rescale_group` 累计取整、总和正好等于音符帧数）；带 `dspitch/pitch.onnx` 就用音高模型
+  （`encoder_out` / `ph_dur` / `note_midi` / `note_dur`（头尾各一段休止）/ `pitch=60` /
+  `retake` / `spk_embed` / `steps=10` / `expr=1` → `pitch_pred` 逐帧 midi → `f0`）。
+  缺哪一样退回均分时长与音符网格音高；`word_div` / `word_dur` 改成按音符分组
+  （头尾 SP 并进首尾词）。方差与声学用同一份音高曲线；`depth` 用请求里的值并夹到 `max_depth`。
+- **还没做**：`vibrato` / `velocity` 没接（acoustic 的 `velocity` 恒 1.0）；真机听感与基频偏差未验
+  （verification-sheet 198）。
 
 ## 3.14 `Transcribe`（已落地，D638，2026-12-28）
 
