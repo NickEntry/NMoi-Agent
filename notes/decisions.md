@@ -13968,4 +13968,8 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
 - `AssistantEditScreen`：系统提示词框下两行小字——「变量：…」与「`<cur_date>` … 每轮都在变，
   会打掉提示词缓存」。
 - 测试：`PromptVarsTest` 加一条（`ASSISTANT_VARS` 每个都能被 `fill` 替换）。
+- CI：`verify` 52427809079 同批、`android-check` 52427808980 绿、`ci` 52427809079 绿（7m57s）。
+  APK debug **31,940,446 / 022717ee1627a45ef29a3d11bdf3bf4d89dd65a4f5801080df2e249018a9ec1a**；
+  release **19,259,288 / f5afd49e102ee8f91277e78bfdca5cff8ab6de56287c15b12fbf4c322560cf22**；
+  七样/四件齐全、`cmp` 一致、JNI 124、签名不变。
 - 还没做：`{name}` 语法不认（故意的）；`<nickname>` 没有设置项所以不放。
