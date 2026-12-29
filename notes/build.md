@@ -75,7 +75,7 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 字节      31,942,310
 sha256    bb3789ea560e21306609cc1b96a69db0（前 32）
 commit    fix(core): 恢复 regenerate_turn 的 allow 属性（D642）
-CI run   52432739446（ci）；verify 52432739415 绿、android-check 52429810244 绿
+CI run   52432739446（ci）；verify 52432739415 绿
 发布包    /workspace/NMoi-Agent-release.apk（R8 开 + 资源缩小，D635/D638；非 debuggable、同签名）
           19,260,684 / f521555fc758205a5166f595254e118a / 同一 run 的 nmoi-release-apk
 version   versionName = "1.0" / versionCode = 1（构建时可填 -PversionName / -PversionCode）
@@ -96,7 +96,7 @@ ABI       `lib/` 只有 `arm64-v8a`（`abiFilters` 过滤，D637）
 权限      照旧（D546–D610 没动 manifest）
           INTERNET / ACCESS_NETWORK_STATE / RECORD_AUDIO / POST_NOTIFICATIONS /
           FOREGROUND_SERVICE(+DATA_SYNC) / RECEIVE_BOOT_COMPLETED /
-          MANAGE_EXTERNAL_STORAGE(+两个旧版 SD 卡权限带 maxSdkVersion）。
+          MANAGE_EXTERNAL_STORAGE(+两个旧版 SD 卡权限带 maxSdkVersion)。
 
 上一份（D641）  31,940,446 / 022717ee1627a45ef29a3d11bdf3bf4d / run 52427809079
 上一份（D640）  31,938,170 / b59323cab68d1abe2798962454a40fccd / run 52424900431

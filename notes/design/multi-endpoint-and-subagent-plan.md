@@ -1,95 +1,121 @@
-# 多端点供应商、模型自定义端点、子 AGENT 派遣（计划稿，2026-12-29）
+# 多端点供应商 / 模型覆盖 / 子 AGENT 工具（计划稿，2026-12-29）
 
-> 用户 2026-12-29 提。这份只写方案与口径，不动代码。预览：
-> `/chat/outputs/model-endpoints-preview.html`（单文件，可点）。
+> 用户 2026-12-29 口述，先定形状，不动工。交互预览：
+> `/chat/outputs/model-endpoints-preview.html`（单文件，三个页签：供应商配置 / 模型 / 子 AGENT 工具）。
 
-## 一、供应商：单端点 / 多端点
+---
 
-### 1. 文案与类型
+## 一、供应商：类型改名 + 多端点
 
-- `兼容` → **`OPENAI兼容`**；`Responses` → **`OPENAI(Response)`**（`ProviderKinds.ALL` 的 label）。
-- 加 **`Vertex AI`** 作为独立端点类型（`vertex`）：
-  - 地址：`https://aiplatform.googleapis.com/v1/projects/{project}/locations/{region}/publishers/google/models/{model}:generateContent`；
-  - 认证不是 API Key：服务账号 JSON（换 OAuth access token）或直接填 access token；
-  - 与 `gemini` 共用请求体形状（`contents` / `generationConfig`），只在「地址 + 鉴权」两处不同。
-  - 第一版只做：类型可选、地址/路径可填、鉴权字段（项目 / 区域 / 服务账号 JSON 或 token）；
-    换 token 的刷新逻辑放 Kotlin（和 `Vault` 同层），core 只认最终 `Authorization: Bearer …`。
+### 1.1 文案与类型
 
-### 2. 多端点开关
+- 「兼容」→ **「OPENAI兼容」**；「Responses」→ **「OPENAI(Response)」**。
+- 类型集合：`openai_compatible` / `openai_responses` / `anthropic` / `gemini`，加 **`vertex`**。
+- **Vertex AI** 与 Gemini 分开成两种端点：
+  - 请求体与 Gemini 同形（`generateContent`），差别在 URL（带 `projects/{project}/locations/{region}`）与鉴权。
+  - 鉴权两档：先做「手填 Access Token」（零新依赖）；再做「服务账号 JSON → JWT → 换 token」
+    （Rust 侧 `ring` 已有 RSA 签名能力，不引新 crate；token 缓存到过期前 60 秒）。
+  - 端点卡的字段：`project` / `region` / 鉴权方式 + 凭据（进 Vault）。
+- 供应商类型选择：单端点仍是四选一（Vertex 归在 Gemini 那一族里先不单列，或列出来但标"走 Vertex"），
+  多端点时是**多选**（每个选中的类型一张卡）。
 
-- 供应商配置顶部加「多端点」开关（`ProviderEntry.multiEndpoint: Boolean`，默认关）。
-- 关：老样子——一个 `kind` + 一个 `baseUrl`（再补一个 `apiPath`）。
-- 开：类型变成**多选**（`endpoints: [{kind, baseUrl, apiPath}]`），每个选中的类型一张卡，各自填
-  Base URL 与 API 路径；同一个类型只出现一次（类型即端点身份）。
-- 存储：`settings(provider,<id>)` 文档里加 `multi_endpoint` 与 `endpoints` 数组；
-  老的 `kind` / `base_url` 保留（关掉多端点时还在），**不迁移、不删**。
-- API 路径：单端点与多端点都要有（现在 UI 缺这一格）。默认值按类型给：
-  - `openai_compatible`: `/chat/completions`
-  - `openai_responses`: `/responses`
-  - `anthropic`: `/v1/messages`
-  - `gemini`: `/v1beta/models/{model}:generateContent`
-  - `vertex`: `/v1/projects/{project}/locations/{region}/publishers/google/models/{model}:generateContent`
-  请求地址 = `baseUrl`（去尾斜杠）+ `apiPath`；`{model}` 等占位符在发请求时替换。
+### 1.2 多端点开关
 
-### 3. 模型 → 端点的解析（多端点时）
+- 供应商配置页「供应商类型」上方加一个开关「多端点」。
+- 关：现在的单端点形态，一个 `kind` + 一个 Base URL + 一个 API 路径。
+- 开：类型变成多选；每个选中的类型各有一张卡：**Base URL、API 路径、自定义 KEY（含单 Key / 多 Key 池）**。
+- **API 路径**：单端点也补上（现在 UI 没有）——按类型给默认值
+  （`/chat/completions`、`/responses`、`/v1/messages`、`/v1beta/models/{model}:generateContent`），可手改。
+- 存储（`settings(provider,<id>)`）：
+  - 老字段 `kind` / `base_url` 保留（单端点兼容）；
+  - 新字段 `api_path`（单端点）与 `endpoints: [{kind, base_url, api_path, key_mode, key_id, pool_id}]`；
+  - `key_mode`：`inherit`（跟随供应商级）/ `single` / `multi`；`key_id` / `pool_id` 指向 Vault 里的条目。
+- **KEY 的独立性**（用户明确）：单 Key 与多 Key 池是**两份独立存储**；切模式不搬数据；
+  加入池时当场打码显示（`ms-****9a09`），池里不存明文显示。供应商级、端点级、模型级三层都按这一条。
+- 删端点：把该端点自己的单 Key / 池一起清掉（Vault + prefs）。
+- 删供应商：所有端点 KEY + 模型覆盖数据 + 模型 KEY 池一起清。
 
-1. 只在一个端点出现过的模型 → 直接用那个端点（独有）。
-2. 出现在多个端点 → 按优先级：
-   1) **Gemini**（Gemini 端点必是谷歌模型）；
-   2) **Anthropic**，且模型名含 `claude`（不区分大小写）；
-   3) **OPENAI(Response)**；
-   4) **OPENAI兼容**。
-3. 单端点供应商：模型页显示「跟随供应商设置」。
-4. 多端点：模型页的「端点类型」**只读展示解析结果**（并写原因：独有 / 按优先级），不给自由选；
-   要换地址用模型自定义。
+### 1.3 端点解析优先级（多端点）
 
-实现：解析是纯函数 `resolveEndpoint(provider, modelId)`，发请求前算一次（不落库）；
-结果要能在模型列表与模型设置页指出（铁律②：界面上看得见）。
+同一个模型 ID 出现在多个端点时，按下面顺序取：
 
-### 4. 模型级自定义（三项开关，默认关）
+1. **Gemini**（谷歌模型，没有别家用这个端点）——只要它在这个端点里就选 Gemini；
+2. **Anthropic** 且模型名含 `claude`（不区分大小写）；
+3. **OPENAI(Response)**；
+4. **OPENAI兼容**；
+5. 只在一个端点出现的模型：直接用那个端点（不管名字）；
+6. 都没有：模型不出现 / 标「无端点」。
 
-- 自定义 Base URL；自定义 API 路径；自定义 KEY。
-- 打开才显示输入框；关掉不删已填的值（下次打开还在），但**不生效**。
-- 自定义 KEY 里再套一层「多 Key 模式」：池里存多把，请求按策略挑一把（复用 `KeyPool` 的挑法）。
-- 存储：`model_prefs`（SharedPreferences）里按 `provider/model` 存：
-  `endpoint_base` / `endpoint_path` / `key_pool`（Vault 存密文，prefs 只存 id 与计数）。
-- 清理：删供应商模型 / 删供应商时，同一处把该模型的 endpoint 覆盖与 key 池一起清掉；
-  启动时按现存模型清单 `prune` 一次（沿用 `ModelPrefs.staleKeys` 那套）。
+Vertex 与 Gemini 同时在列时 Gemini 优先；只有 Vertex 列出就用 Vertex。
 
-## 二、子 AGENT 派遣
+- 解析是**发请求前现算**（纯函数，可单测），不落库。
+- 模型设置页的「端点类型」：
+  - 单端点：`跟随供应商设置`；
+  - 多端点：显示解析结果（只读，附原因「按优先级」/「该端点独有」），不给自由选。
 
-### 1. 两种派遣
+### 1.4 模型级覆盖（三个自定义开关）
 
-- `sub_agent(assistant_id, instruction, mode, injections?, session?, inherit?)`
-  - `mode: "blocking"`：等子助手跑完，把摘要 + 变更清单 + `conversation_id` 直接作为工具结果返回。
-  - `mode: "background"`：立刻返回 `{job_id, conversation_id, status:"running"}`；
-    子助手在后台跑，完成后：
-    - 往主会话插一条**系统通知**（`SourceTag::Watch` 或新 `SubAgentDone`）——界面上看得见一张卡；
-    - 主 AGENT 下一次工具调用可用 `sub_agent_list` 看到它已完成；
-    - 不自动把全文塞回主上下文（铁律：主上下文只多摘要）。
-- 深度只到 1：子助手工具面只有只读文件工具 + 不能调 `sub_agent`。
-- `injections`：复用世界书的 `Position` / 深度（`after_system` / `before_chat` / `depth` / `before_end`），
-  每条 `{position, role, content, depth?}`，只在这次派遣的请求里生效，不落库。
+模型设置页加三个开关，打开才显示输入框：
 
-### 2. 读消息的工具
+1. **自定义 Base URL**；
+2. **自定义 API 路径**；
+3. **自定义 KEY**（打开后：单 Key / 多 Key 模式 + 池；与单 Key 独立存储，切模式不搬数据，打码显示）。
 
-- `sub_agent_list(assistant_id, session_id)`：返回该子会话每条消息的
-  `{id, role, chars, head, tail, status}`（头尾各取固定字数，默认 120，可在参数里改）。
-- `sub_agent_read(assistant_id, session_id, message_ids[])`：按 id 列表读正文（上限按条数/字节截断并标明）。
-- 两个工具都是只读、不联网；`assistant_id + session_id` 必须配对（防跨会话乱读）。
+- 生效顺序：模型自定义 > 端点自定义 KEY > 供应商级 KEY；Base URL / 路径同理（模型 > 端点 > 供应商）。
+- 存储：`ModelPrefs` 扩成一张 `model_prefs`（或新 `model_endpoint` 文件）：
+  `endpoint.<provider>/<model>`、`api_path.<provider>/<model>`、`key_mode.<provider>/<model>`，
+  Vault 里 `model-key-<provider>-<model>` 与 `model-pool-<provider>-<model>`。
+- 清理：删模型 / 删供应商当场清；启动时 `prune` 一次（与 `ModelPrefs.prune` 同一个做法）。
 
-### 3. 存储
+---
 
-- 子会话就是普通会话（同一张表），只是 `origin = sub_agent`、`parent_session` 指向主会话，
-  界面上在主会话下挂一层，也可单独打开。
-- 后台任务表：`sub_agent_jobs(id, parent_session, child_session, assistant_id, status, started_at, done_at)`，
-  进程重启后 `running` 一律标 `interrupted`（不假装还在跑）。
+## 二、子 AGENT：工具调用（不是界面）
 
-## 三、落地顺序
+> 用户明确：派遣是**模型通过工具调用**去调子 AGENT，不是 UI 上的表单。
 
-1. 文案 + 单端点 API 路径（最小，不动存储结构）。
-2. 多端点存储 + 解析纯函数 + 配置页多选与每类型 Base URL/路径（core 只认解析后的 `{kind, base_url, api_path}`）。
-3. 模型级三项自定义 + 多 Key 池 + 清理。
-4. Vertex AI 类型（地址/鉴权字段，Kotlin 换 token）。
-5. 子 AGENT：阻塞派遣 + injections + list/read 工具。
-6. 子 AGENT：后台派遣 + 通知卡 + 重启标 interrupted。
+### 2.1 工具面
+
+- **`sub_agent`**：派遣。
+  ```json
+  {
+    "assistant_id": "coder",            // 子助手配置里的 callId
+    "instruction": "…",
+    "mode": "blocking | background",     // 默认 blocking
+    "session": "new | reuse | conversation:<id>",  // 可选，默认按助手配置
+    "injections": [
+      {"position": "after_system | before_chat | depth | before_end",
+       "role": "system | user", "depth": 4, "content": "…"}
+    ]
+  }
+  ```
+  - `injections` 复用 `lorebook::Position` 的语义（系统提示后 / 对话前 / 从末尾数第 N 条前 / 末尾前），
+    只作用于这一次派遣，不落子会话的库。
+  - 阻塞回包（D373）：`{conversation_id, rounds, tokens, truncated, reply, changes[]}`；
+    全文留在子会话，主上下文只多一段摘要 + 变更清单。
+  - 后台回包：`{job_id, conversation_id, status:"running"}`，立刻返回。
+- **`sub_agent_list(assistant_id, conversation_id, before?, limit?)`**：
+  列子会话消息状态：每条 `{id, role, status, chars, head, tail}`（head/tail 各截几十字），
+  外加 `running` / `job` 状态。
+- **`sub_agent_read(assistant_id, conversation_id, message_ids[])`**：
+  按消息 ID 读正文（单条上限截断并标明）。
+
+### 2.2 后台派遣怎么落地
+
+- core 里一个进程级 job 表：`job_id → {parent_session, child_session, assistant_id, status, started_at}`。
+- 派遣时起一个线程跑子会话（与阻塞同一条 `run_session_turn`，只是不等它）。
+- **完成怎么让父会话知道**（可见，不能藏）：
+  - 往父会话写一条**可见的 notice 消息**（`SourceTag::Watch` 或专门 `BackgroundJob` 标签，
+    界面画成一张卡片：「后台子助手完成 · 查看」），下一轮请求里它也在上下文里；
+  - 同时 `sub_agent_list` 能查到 job 状态（轮询兜底）。
+- 深度只到 1（子会话的工具面不含 `sub_agent`）；后台并发上限按父会话设（比如 2），
+  超了明确拒绝并说清在跑哪几个；取消走现有 `kills` 机制。
+- 子会话与父会话的关系：子会话是普通会话（能在会话列表里找到、能点开看），
+  只是 `parent_session` 记了一笔用于卡片跳转。
+
+### 2.3 实现落点（粗估）
+
+- core：`subagent.rs`（工具 + job 表 + 注入拼装）+ `ToolContext.sub_agent: Option<&dyn SubAgentHost>`；
+  host 实现在 `session.rs`/FFI turn 层（能拿到存储、模型配置与传输层）。
+- 子助手配置（`assistant.sub_agent`：enabled / callId / description / session / 模型覆盖）已经在
+  `AssistantRepository` 里，缺的只是把清单递进请求与 host 实现。
+- 阻塞先做（可单测），后台第二步（线程 + notice + 轮询）。
