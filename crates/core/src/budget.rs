@@ -572,6 +572,7 @@ pub fn segment_of(tag: SourceTag) -> Segment {
         // 托管 / 定时任务替用户说的那一句（D546）：它在这一轮上下文里的位置与普通
         // 历史一样（就是一句用户指令），只有界面拿它画竖线。所以归「历史消息」。
         | SourceTag::Watch
+        | SourceTag::Preset
         | SourceTag::ToolCall
         | SourceTag::ToolResult
         | SourceTag::Search => Segment::History,

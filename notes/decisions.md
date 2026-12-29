@@ -13921,3 +13921,27 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   release **19,251,528 / 49796a56e9a87f755c7818c79329718d0c5cac8df672dd72f091a038fef0d86e**；
   七样/四件齐全、`cmp` 一致、JNI 124、签名不变。
 - 还没做：`vibrato` / `velocity`（acoustic 的 `velocity` 恒 1.0）；真机听感与基频偏差未验（198）。
+
+## D640 预设对话信息（2026-12-28）
+
+- 用户 2026-11-26 定的语义落到代码（`notes/design/assistant-subpages-and-context-plan.md` §4.5）：
+  新会话开头插入的几条 user / assistant；**不落 `messages` 表**、不进版本与编辑；每轮请求都带；
+  **优先级最低**（窗口不够时先丢它）；只有 user / assistant 两种角色。
+- 新 `crates/core/src/preset_messages.rs`：`PresetMessage { role, text }` + `PresetMessages`；
+  `from_json` / `from_value`（坏条目按第 N 条点名）、`tokens()`、`to_messages(session, now)`
+  （id 用 `u64::MAX - index`，避免和真实消息撞上——附件按消息 id 取）；
+  新 `SourceTag::Preset`（`source.rs` ALL 15→16；`budget.rs` 归到 History 段；`agent.rs` 算新消息
+  序号时跳过它，不然真消息的 seq 会被顶到高位）。
+- `session.rs`：`SessionConfig.preset_messages: Option<&'a PresetMessages>`（保持 Copy）；
+  `run_session_turn_with_attachments` 在历史最前面插入；有 `budget` 时先算
+  `历史 + 摘要 + 用户这句 + 预设` 是否 ≤ `usable()`，放不下就**跳过预设**（历史照常发）；
+  `regenerate_turn` 也带（重试/续话不能丢它）。
+- FFI：`turn_run` / 重试的输入多 `preset_messages`（字符串或数组都收；坏 role 点名报错）；
+  单测 1 条（字符串 / 数组 / 坏 role / 缺席）。
+- Kotlin：新 `PresetMessages.kt`（`PresetMessage` + `parsePresetMessages` / `presetMessagesJson`）；
+  `AssistantEntry.presetMessages` 存进 `settings(assistant,<id>)` 的 `preset_messages`（空不写）；
+  `TurnRepository` 下发 `preset_messages`；`AssistantEditScreen` 在作者注释卡后面加
+  「预设对话信息」卡（角色胶囊切换、第 N 条、删除、正文、添加一条）。
+- 单测：core `preset_messages` 2 条 + `session` 2 条（排在最前且不落库；窗口不够先丢预设）；
+  core 全量 **1395**、ffi **121** 全绿；clippy 1.75 `-D warnings` 干净。
+- 还没做：会话级覆盖（现在只挂在助手上，与用户"界面上只在助手设置里能改"一致）。

@@ -358,6 +358,9 @@ schema **v28**，JNI 122；`wasUserTextSaved` → `wasRequestSaved`；真机未�
 工具面板多一行「语音转文字」）+ release `isShrinkResources = true`（19,503,461 → 19,243,992）；
 真机未验（verification-sheet 199）。
 
+**已做**（D640，2026-12-28）：预设对话信息（新会话开头那几条 user/assistant，不落库、每轮带、
+窗口不够先丢；助手编辑页可改；core 1395 / ffi 121 全绿）；真机未验（verification-sheet 200）。
+
 **下一轮按这个顺序**：
 1. **真机回归**：`notes/verification-sheet.md` 的 V267–V270（代理 PEM、许可证页、同步整条
    含 SAF 追加、清理缓存）、193（debug/release 互装）、194（覆盖导入回滚）、195（请求 id

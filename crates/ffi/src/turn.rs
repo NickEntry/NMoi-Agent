@@ -359,6 +359,8 @@ struct TurnInput {
     /// 解析失败**点名报错**（与世界书同一条理由）：静默当成没配的话，
     /// 用户配好的那一段话不进请求，而他改的是"内容"、不是"开关"。
     annotations: Option<nmoi_core::annotations::Annotations>,
+    /// 预设对话信息（D640）：整份 JSON（数组），缺省 = 没配。
+    preset_messages: Option<nmoi_core::preset_messages::PresetMessages>,
     /// 内容形态阈值（D275）：小 / 大 / 超大 + 头尾保留量。
     router: nmoi_core::router::RouterConfig,
     /// 索引摘要用哪个模型（D322）。`None` = 这一轮不写摘要，降级之后标记就只是一行标记。
@@ -768,6 +770,20 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
                     .map_err(|error| bad("annotations", &format!("读不出来：{error}")))?,
             ),
             _ => None,
+        },
+        // 预设对话信息（D640）：字符串（数组的 JSON）或直接数组都收；坏字段点名。
+        preset_messages: match root.get("preset_messages") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) if text.trim().is_empty() => None,
+            Some(Value::String(text)) => Some(
+                nmoi_core::preset_messages::PresetMessages::from_json(text)
+                    .map_err(|error| bad("preset_messages", &error))?,
+            ),
+            Some(value) if value.is_array() => Some(
+                nmoi_core::preset_messages::PresetMessages::from_value(value)
+                    .map_err(|error| bad("preset_messages", &error))?,
+            ),
+            Some(_) => return Err(bad("preset_messages", "要是数组或数组的 JSON 字符串")),
         },
         router: parse_router(&root)?,
         summary: parse_summary(&root)?,
@@ -1962,6 +1978,7 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
             router: input.router,
             lorebook: input.lorebook.as_ref(),
             annotations: input.annotations.as_ref(),
+            preset_messages: input.preset_messages.as_ref(),
             summary: input.summary.as_ref(),
             voice: input.voice.as_ref(),
             transport: Some(&voice_transport),
@@ -2458,6 +2475,7 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
             router: input.router,
             lorebook: input.lorebook.as_ref(),
             annotations: input.annotations.as_ref(),
+            preset_messages: input.preset_messages.as_ref(),
             summary: input.summary.as_ref(),
             voice: input.voice.as_ref(),
             transport: Some(&voice_transport),
@@ -3520,6 +3538,36 @@ mod tests {
     ///
     /// `kind` 与别的字段解析错一样是 `bad_argument`（那是绑定层 switch 的稳定词表）；
     /// **字段名在 message 里**——用户看到的是一句人话，不是"配置不对"。
+    /// 预设对话信息（D640）：字符串与数组都收；坏 role 点名报错。
+    #[test]
+    fn preset_messages_parse_from_string_or_array() {
+        let mut as_string: Value = serde_json::from_str(&minimal()).unwrap();
+        as_string["preset_messages"] = json!(r#"[{"role":"user","text":"开场白"}]"#);
+        let input = parse(&as_string.to_string()).expect("字符串该过");
+        assert_eq!(input.preset_messages.as_ref().unwrap().messages.len(), 1);
+
+        let mut as_array: Value = serde_json::from_str(&minimal()).unwrap();
+        as_array["preset_messages"] = json!([{"role": "assistant", "text": "你好"}]);
+        let input = parse(&as_array.to_string()).expect("数组该过");
+        assert_eq!(
+            input.preset_messages.as_ref().unwrap().messages[0].role,
+            "assistant"
+        );
+
+        let mut bad: Value = serde_json::from_str(&minimal()).unwrap();
+        bad["preset_messages"] = json!(r#"[{"role":"system","text":"x"}]"#);
+        let error = parse(&bad.to_string()).expect_err("坏 role 该被拒");
+        assert_eq!(error.kind, "bad_argument");
+        assert!(
+            error.message.contains("preset_messages"),
+            "{}",
+            error.message
+        );
+
+        let input = parse(&minimal()).expect("没传就是 None");
+        assert!(input.preset_messages.is_none());
+    }
+
     #[test]
     fn broken_annotations_are_refused_by_name() {
         let error = parse(&with_annotations("{不是 JSON")).expect_err("坏 JSON 该被拒");

@@ -325,6 +325,7 @@ pub fn run_turn<T: Transport>(
     let mut report = TurnReport::default();
     let mut seq = messages
         .iter()
+        .filter(|message| message.source != crate::source::SourceTag::Preset)
         .map(|message| message.id.seq())
         .max()
         .unwrap_or(0)

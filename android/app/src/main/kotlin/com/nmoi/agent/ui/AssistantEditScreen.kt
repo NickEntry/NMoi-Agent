@@ -97,6 +97,7 @@ internal fun AssistantEditScreen(
      * 它们总是同时进出请求，拆开之后"改了一半崩掉"会留下一个只配了一半的状态。
      */
     var annotations by remember(assistantId) { mutableStateOf(Annotations()) }
+    var presetMessages by remember(assistantId) { mutableStateOf(emptyList<PresetMessage>()) }
     var temperature by remember(assistantId) { mutableStateOf("") }
     var maxOutput by remember(assistantId) { mutableStateOf("") }
     /** 读完了没有：没读完不许自动落库，否则空表单会盖掉库里那一份。 */
@@ -184,6 +185,7 @@ internal fun AssistantEditScreen(
         books = loaded.lorebooks
         systemPrompt = loaded.system
         annotations = loaded.annotations
+        presetMessages = loaded.presetMessages
         temperature = numberText(loaded.temperature) ?: ""
         maxOutput = loaded.maxTokens?.toString().orEmpty()
         loadedOnce = true
@@ -201,6 +203,7 @@ internal fun AssistantEditScreen(
         lorebooks = books,
         system = systemPrompt,
         annotations = annotations,
+        presetMessages = presetMessages,
         temperature = temperature.trim().toDoubleOrNull()?.takeIf { it >= 0.0 },
         maxTokens = maxOutput.trim().toIntOrNull()?.takeIf { it > 0 },
         subAgent = SubAgentSpec(
@@ -261,7 +264,7 @@ internal fun AssistantEditScreen(
 
     LaunchedEffect(
         name, streamOn, workspaceId, thinking, speed, books, systemPrompt, annotations,
-        temperature, maxOutput,
+        presetMessages, temperature, maxOutput,
         subEnabled, subId, subDescription, subSession, subProviderId, subModelId, loadedOnce,
     ) {
         val base = entry ?: return@LaunchedEffect
@@ -505,6 +508,13 @@ internal fun AssistantEditScreen(
                 AnnotationsCard(
                     value = annotations,
                     onChange = { annotations = it },
+                )
+
+                // —— 预设对话信息（D640）——
+                // 新会话开头插入的几条：不是聊天记录，不进版本与编辑范围；窗口不够时先丢它。
+                PresetMessagesCard(
+                    value = presetMessages,
+                    onChange = { presetMessages = it },
                 )
 
                 // —— 采样（D314）——
@@ -1055,6 +1065,62 @@ private fun numberText(value: Double?): String? = when {
  * 用户以为选的是顶部、实际按深度插——所以**设了深度就把那两颗置灰并说一句**，
  * 而不是让它们看起来还能点。
  */
+@Composable
+private fun PresetMessagesCard(
+    value: List<PresetMessage>,
+    onChange: (List<PresetMessage>) -> Unit,
+) {
+    Card {
+        Text(
+            text = "预设对话信息",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = "新会话开头插入的几条：不是聊天记录（不进版本与编辑），窗口不够时先丢它。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+        )
+        value.forEachIndexed { index, item ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Chip(
+                    label = if (item.role == "assistant") "助手" else "用户",
+                    primary = true,
+                ) {
+                    val next = if (item.role == "assistant") "user" else "assistant"
+                    onChange(value.toMutableList().also { it[index] = item.copy(role = next) })
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "第 ${index + 1} 条",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "删除",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .clickable { onChange(value.toMutableList().also { it.removeAt(index) }) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+            AssistantPromptField(
+                value = item.text,
+                onChange = { text ->
+                    onChange(value.toMutableList().also { it[index] = item.copy(text = text) })
+                },
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+        Chip(label = "添加一条", primary = false) {
+            onChange(value + PresetMessage("user", ""))
+        }
+    }
+}
+
 @Composable
 internal fun AnnotationsCard(
     value: Annotations,

@@ -524,6 +524,9 @@ pub struct SessionConfig<'a> {
     /// 用引用而不是内嵌值：`SessionConfig` 是 `Copy` 的，调用点到处在按值传；
     /// 内嵌一个带 `String` 的结构体会让它不再 `Copy`，而那会牵动几十个调用点。
     pub annotations: Option<&'a crate::annotations::Annotations>,
+    /// 预设对话信息（D640）：新会话开头插入的 user / assistant 几条。
+    /// `None` = 没配；不进 `messages` 表，每轮请求都带，窗口不够时先丢它。
+    pub preset_messages: Option<&'a crate::preset_messages::PresetMessages>,
     /// 这个会话用哪个模型写**索引摘要**（D322）。`None` = 这一轮不做摘要，
     /// 降级之后标记就只是一行标记（原文照样在 `/archive` 里）。
     ///
@@ -605,6 +608,7 @@ impl Default for SessionConfig<'_> {
             context_mode: crate::message::ContextMode::Full,
             router: crate::router::RouterConfig::default(),
             annotations: None,
+            preset_messages: None,
             lorebook: None,
             summary: None,
             voice: None,
@@ -1596,6 +1600,27 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
     history.extend(crate::repair::normalize(&units_before));
     history.push(user.clone());
 
+    // 预设对话信息（D640）：会话开头那几条，不进库、每轮都带。
+    // 优先级最低：预算不够时先丢它（再谈历史尾部），所以这里先算它放不放得下。
+    if let Some(preset) = config.preset_messages {
+        if preset.is_set() {
+            let fits = match config.budget {
+                Some(budget) => {
+                    let base = tokens_of(&estimator, &units_before)
+                        + summary_tokens
+                        + u64::from(estimator.estimate(user_text).tokens);
+                    base + preset.tokens() <= budget.usable()
+                }
+                None => true,
+            };
+            if fits {
+                let mut opening = preset.to_messages(session, now);
+                opening.extend(history);
+                history = opening;
+            }
+        }
+    }
+
     // 作者注释与示例消息（D472）：**先于世界书插**，所以在同一个锚点上
     // 它们排在后面（后插的会落在先插的前面）。
     //
@@ -1956,6 +1981,15 @@ pub fn regenerate_turn<T: Transport, S: HistoryStore>(
         history.push(statement);
     }
     history.extend(crate::repair::normalize(&units));
+
+    // 预设对话信息（D640）：重试 / 续话也照常带（它不在库里，不带就丢了）。
+    if let Some(preset) = config.preset_messages {
+        if preset.is_set() {
+            let mut opening = preset.to_messages(session, now);
+            opening.extend(history);
+            history = opening;
+        }
+    }
 
     let mut frozen_base = base.clone();
     // 重试也要带图：用户重试的往往正是"这张图它没看懂"那一轮。
@@ -2835,6 +2869,98 @@ mod tests {
         let policy =
             AssistantPolicy::locked_down().with_binding(WorkspaceBinding::read_write("ws-1"));
         (dir, workspace, policy)
+    }
+
+    /// 预设对话信息（D640）：排在请求最前面、不落库。
+    #[test]
+    fn preset_messages_go_first_and_stay_out_of_storage() {
+        let (_dir, workspace, policy) = setup();
+        let session = SessionId::new();
+        let mut store = EditStore::default();
+        let reply = r#"{"choices":[{"message":{"content":"好"},"finish_reason":"stop"}]}"#;
+        let transport = Scripted::new(vec![reply.to_string()]);
+        let client = ChatClient::new(transport.clone());
+        let base = base_request();
+        let registry = ToolRegistry::workspace_defaults();
+        let preset = crate::preset_messages::PresetMessages::from_json(
+            r#"[{"role":"user","text":"开场白"},{"role":"assistant","text":"你好"}]"#,
+        )
+        .unwrap();
+        let config = SessionConfig {
+            preset_messages: Some(&preset),
+            ..SessionConfig::default()
+        };
+        run_session_turn(
+            &client,
+            &base,
+            &mut store,
+            session,
+            "在吗",
+            &registry,
+            &policy,
+            Some(&workspace),
+            &config,
+            1_000,
+        )
+        .unwrap();
+        let body = transport.requests().join("\n");
+        let opening = body.find("开场白").expect("开场白要进请求");
+        let user = body.find("在吗").expect("用户这句也在");
+        assert!(opening < user, "预设对话信息要排在会话开头：{body}");
+        let stored = store.load_units(session).unwrap();
+        let texts: Vec<String> = stored
+            .iter()
+            .flat_map(|unit| unit.messages.iter().map(|m| m.content().to_string()))
+            .collect();
+        assert!(
+            !texts.iter().any(|text| text == "开场白" || text == "你好"),
+            "预设对话信息不该落库：{texts:?}"
+        );
+    }
+
+    /// 窗口不够时先丢预设对话信息（历史照常发）。
+    #[test]
+    fn preset_messages_are_dropped_first_when_the_window_is_tight() {
+        let (_dir, workspace, policy) = setup();
+        let session = SessionId::new();
+        let mut store = EditStore::default();
+        let reply = r#"{"choices":[{"message":{"content":"好"},"finish_reason":"stop"}]}"#;
+        let transport = Scripted::new(vec![reply.to_string()]);
+        let client = ChatClient::new(transport.clone());
+        let base = base_request();
+        let registry = ToolRegistry::workspace_defaults();
+        let long = "开场白".repeat(30);
+        let preset = crate::preset_messages::PresetMessages::from_json(&format!(
+            r#"[{{"role":"user","text":"{long}"}}]"#
+        ))
+        .unwrap();
+        let budget = crate::budget::Budget::new(10, 10, 0);
+        let trigger = crate::budget::TriggerPolicy::default();
+        let config = SessionConfig {
+            preset_messages: Some(&preset),
+            budget: Some(&budget),
+            trigger: &trigger,
+            ..SessionConfig::default()
+        };
+        run_session_turn(
+            &client,
+            &base,
+            &mut store,
+            session,
+            "在吗",
+            &registry,
+            &policy,
+            Some(&workspace),
+            &config,
+            1_000,
+        )
+        .unwrap();
+        let body = transport.requests().join("\n");
+        assert!(
+            !body.contains("开场白"),
+            "窗口不够时预设信息要先被丢掉：{body}"
+        );
+        assert!(body.contains("在吗"), "历史照常发：{body}");
     }
 
     /// D185：重试用户消息 = 前缀重发。发出去的东西里**不能有**它后面那条回答。

@@ -61,6 +61,11 @@ internal data class AssistantEntry(
      * 形状见 [Annotations]。空 = 没配，`TurnRepository` 那时一个字都不发。
      */
     val annotations: Annotations = Annotations(),
+    /**
+     * 预设对话信息（D640）：新会话开头插入的 user / assistant 几条。
+     * 不进消息表；每轮请求都带；窗口不够时先丢它。
+     */
+    val presetMessages: List<PresetMessage> = emptyList(),
 ) {
     val isRunnable: Boolean get() = providerId.isNotBlank() && modelId.isNotBlank()
 }
@@ -276,6 +281,11 @@ internal object AssistantRepository {
             }
         }
         .also { row ->
+            if (entry.presetMessages.isNotEmpty()) {
+                row.put("preset_messages", presetMessagesJson(entry.presetMessages))
+            }
+        }
+        .also { row ->
             entry.temperature?.let { row.put("temperature", it) }
             entry.maxTokens?.let { row.put("max_tokens", it) }
         }
@@ -430,6 +440,7 @@ internal object AssistantRepository {
             }.orEmpty(),
             system = safe.optString("system", ""),
             annotations = parseAnnotations(safe.optString("annotations", "")),
+            presetMessages = parsePresetMessages(safe.optString("preset_messages", "")),
         )
     }
 

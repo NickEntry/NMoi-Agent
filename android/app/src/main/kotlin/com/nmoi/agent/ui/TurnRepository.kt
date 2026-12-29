@@ -671,6 +671,12 @@ internal object TurnRepository {
                         row.put("annotations", chosen.toJson())
                     }
                 }
+                // 预设对话信息（D640）：助手身上那一份，没配就不发。
+                .also { row ->
+                    if (assistant.presetMessages.isNotEmpty()) {
+                        row.put("preset_messages", presetMessagesJson(assistant.presetMessages))
+                    }
+                }
                 // 索引摘要（D322）：降级过的块要写一行索引，走「摘要」这个角色指定的模型。
                 // 没指定就不发这一块——那时标记只是一行标记，原文照样在 /archive 里（D317）。
                 .also { row -> summaryJson(context, databasePath)?.let { row.put("summary", it) } }

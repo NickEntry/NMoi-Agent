@@ -54,10 +54,15 @@ pub enum SourceTag {
     /// 与 [`SourceTag::History`] 的差别只有这一条，所以路由与压缩都按 `History` 处理
     /// （见 `is_programmatic` 的用法）；写进库时落 `watch`，读回来按它决定左侧那条竖线。
     Watch,
+    /// 预设对话信息（D640）：新会话开头那几条，不进库、每轮注入。
+    ///
+    /// 与 `History` 分开只为两件事：`agent` 算新消息序号时跳过它（它的 id 是高位合成序号，
+    /// 不该把真消息的 seq 顶到高位）；界面上它永远不出现（不落库）。
+    Preset,
 }
 
 impl SourceTag {
-    pub const ALL: [SourceTag; 15] = [
+    pub const ALL: [SourceTag; 16] = [
         SourceTag::System,
         SourceTag::InstructionInjection,
         SourceTag::History,
@@ -73,6 +78,7 @@ impl SourceTag {
         SourceTag::BrokenBlock,
         SourceTag::VisionBridge,
         SourceTag::Watch,
+        SourceTag::Preset,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -92,6 +98,7 @@ impl SourceTag {
             SourceTag::BrokenBlock => "broken_block",
             SourceTag::VisionBridge => "vision_bridge",
             SourceTag::Watch => "watch",
+            SourceTag::Preset => "preset",
         }
     }
 
