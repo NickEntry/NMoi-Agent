@@ -1931,7 +1931,6 @@ pub enum RegenScope {
 /// 否则新消息会落到会话末尾，和用户看到的顺序对不上。
 ///
 /// 这一轮**不改历史**：不发新用户消息、不动旧消息，只按前缀重跑一次。
-#[allow(clippy::too_many_arguments)]
 /// 把发送时间那段接在最后一条用户消息末尾（D642）。只动发出去的那份副本。
 fn append_user_time_suffix(history: &mut [Message], suffix: Option<&str>) {
     let Some(suffix) = suffix.map(str::trim).filter(|text| !text.is_empty()) else {
@@ -1943,6 +1942,7 @@ fn append_user_time_suffix(history: &mut [Message], suffix: Option<&str>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn regenerate_turn<T: Transport, S: HistoryStore>(
     client: &ChatClient<T>,
     base: &ChatRequest,
