@@ -101,6 +101,8 @@ internal fun AppSettingsScreen(
     var absoluteText by remember { mutableStateOf(percentText(AppSettings.absoluteLine(context))) }
     // 自动压缩（D326）：默认关，只在绝对线动手。
     var autoCompress by remember { mutableStateOf(AppSettings.autoCompress(context)) }
+    // 每条用户消息末尾带发送时间（D642）。
+    var appendSendTime by remember { mutableStateOf(AppSettings.appendSendTime(context)) }
     var reserveText by remember { mutableStateOf(AppSettings.reserveOutput(context).toString()) }
     // 上下文档位与内容形态阈值（D275）。
     var contextMode by remember { mutableStateOf(AppSettings.contextMode(context)) }
@@ -688,6 +690,27 @@ internal fun AppSettingsScreen(
                                 onCheckedChange = { on ->
                                     autoCompress = on
                                     AppSettings.setAutoCompress(context, on)
+                                },
+                            )
+                        }
+
+                        // 每条用户消息末尾带发送时间（D642）：只改发出去的那一份，
+                        // 库里的正文不动；时间落在消息末尾，不影响前缀缓存。
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "每条用户消息末尾带上发送时间",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(
+                                checked = appendSendTime,
+                                onCheckedChange = { on ->
+                                    appendSendTime = on
+                                    AppSettings.setAppendSendTime(context, on)
                                 },
                             )
                         }

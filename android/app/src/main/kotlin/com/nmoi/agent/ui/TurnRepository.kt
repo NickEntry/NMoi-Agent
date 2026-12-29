@@ -682,6 +682,14 @@ internal object TurnRepository {
                         row.put("preset_messages", presetMessagesJson(assistant.presetMessages))
                     }
                 }
+                // 发送时间后缀（D642）：只改发出去的那一份，库里的正文不动。
+                .also { row ->
+                    if (AppSettings.appendSendTime(context)) {
+                        val now = java.time.LocalDateTime.now()
+                            .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+                        row.put("user_time_suffix", "\n\n[发送时间：$now]")
+                    }
+                }
                 // 索引摘要（D322）：降级过的块要写一行索引，走「摘要」这个角色指定的模型。
                 // 没指定就不发这一块——那时标记只是一行标记，原文照样在 /archive 里（D317）。
                 .also { row -> summaryJson(context, databasePath)?.let { row.put("summary", it) } }

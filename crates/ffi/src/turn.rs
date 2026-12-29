@@ -361,6 +361,8 @@ struct TurnInput {
     annotations: Option<nmoi_core::annotations::Annotations>,
     /// 预设对话信息（D640）：整份 JSON（数组），缺省 = 没配。
     preset_messages: Option<nmoi_core::preset_messages::PresetMessages>,
+    /// 每条用户消息末尾追加的那一段（D642，发送时刻）。缺省 = 不加。
+    user_time_suffix: Option<String>,
     /// 内容形态阈值（D275）：小 / 大 / 超大 + 头尾保留量。
     router: nmoi_core::router::RouterConfig,
     /// 索引摘要用哪个模型（D322）。`None` = 这一轮不写摘要，降级之后标记就只是一行标记。
@@ -771,6 +773,9 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
             ),
             _ => None,
         },
+        user_time_suffix: optional_str(&root, "user_time_suffix")?
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty()),
         // 预设对话信息（D640）：字符串（数组的 JSON）或直接数组都收；坏字段点名。
         preset_messages: match root.get("preset_messages") {
             None | Some(Value::Null) => None,
@@ -1979,6 +1984,7 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
             lorebook: input.lorebook.as_ref(),
             annotations: input.annotations.as_ref(),
             preset_messages: input.preset_messages.as_ref(),
+            user_time_suffix: input.user_time_suffix.as_deref(),
             summary: input.summary.as_ref(),
             voice: input.voice.as_ref(),
             transport: Some(&voice_transport),
@@ -2476,6 +2482,7 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
             lorebook: input.lorebook.as_ref(),
             annotations: input.annotations.as_ref(),
             preset_messages: input.preset_messages.as_ref(),
+            user_time_suffix: input.user_time_suffix.as_deref(),
             summary: input.summary.as_ref(),
             voice: input.voice.as_ref(),
             transport: Some(&voice_transport),
@@ -3566,6 +3573,22 @@ mod tests {
 
         let input = parse(&minimal()).expect("没传就是 None");
         assert!(input.preset_messages.is_none());
+    }
+
+    /// 发送时间后缀（D642）：给了就带、空串当没给。
+    #[test]
+    fn user_time_suffix_is_optional() {
+        let mut root: Value = serde_json::from_str(&minimal()).unwrap();
+        root["user_time_suffix"] = json!("\n[发送时间：2026-12-29 09:46]");
+        let input = parse(&root.to_string()).expect("该过");
+        assert_eq!(
+            input.user_time_suffix.as_deref(),
+            Some("\n[发送时间：2026-12-29 09:46]")
+        );
+        let mut blank: Value = serde_json::from_str(&minimal()).unwrap();
+        blank["user_time_suffix"] = json!("  ");
+        let input = parse(&blank.to_string()).expect("空串当没给");
+        assert!(input.user_time_suffix.is_none());
     }
 
     #[test]

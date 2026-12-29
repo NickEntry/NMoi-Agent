@@ -13973,3 +13973,15 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   release **19,259,288 / f5afd49e102ee8f91277e78bfdca5cff8ab6de56287c15b12fbf4c322560cf22**；
   七样/四件齐全、`cmp` 一致、JNI 124、签名不变。
 - 还没做：`{name}` 语法不认（故意的）；`<nickname>` 没有设置项所以不放。
+
+## D642 每条用户消息末尾带发送时间（2026-12-28）
+
+- `notes/design/assistant-subpages-and-context-plan.md` §4.3：时间落在**用户消息末尾**（请求末尾），
+  不动系统提示词，所以不影响前缀缓存。
+- core：`SessionConfig.user_time_suffix: Option<&'a str>`；`append_user_time_suffix` 把那段接在
+  历史里最后一条用户消息的**副本**上（`set_text`），库里的正文不动；run 与重试两条路都过。
+- FFI：`turn_run` / 重试输入多 `user_time_suffix`（空串当没给）；单测 1 条。
+- Kotlin：`AppSettings.appendSendTime`（`chat.append_send_time`，默认关）；
+  设置 → 上下文页加开关「每条用户消息末尾带上发送时间」；`TurnRepository` 开着时下发
+  `user_time_suffix = "\n\n[发送时间：yyyy-MM-dd HH:mm]"`。
+- 单测：core `user_time_suffix_rides_only_on_the_outgoing_copy`（请求里有、库里没有）。

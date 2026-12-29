@@ -527,6 +527,9 @@ pub struct SessionConfig<'a> {
     /// 预设对话信息（D640）：新会话开头插入的 user / assistant 几条。
     /// `None` = 没配；不进 `messages` 表，每轮请求都带，窗口不够时先丢它。
     pub preset_messages: Option<&'a crate::preset_messages::PresetMessages>,
+    /// 每条用户消息末尾追加的那一段（D642，例如发送时刻）。
+    /// 只改发出去的那一份副本，库里的正文不动。`None` / 空 = 不加。
+    pub user_time_suffix: Option<&'a str>,
     /// 这个会话用哪个模型写**索引摘要**（D322）。`None` = 这一轮不做摘要，
     /// 降级之后标记就只是一行标记（原文照样在 `/archive` 里）。
     ///
@@ -609,6 +612,7 @@ impl Default for SessionConfig<'_> {
             router: crate::router::RouterConfig::default(),
             annotations: None,
             preset_messages: None,
+            user_time_suffix: None,
             lorebook: None,
             summary: None,
             voice: None,
@@ -1620,6 +1624,8 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
             }
         }
     }
+    // 发送时间后缀（D642）：只改发出去的那一份，库里的正文不动。
+    append_user_time_suffix(&mut history, config.user_time_suffix);
 
     // 作者注释与示例消息（D472）：**先于世界书插**，所以在同一个锚点上
     // 它们排在后面（后插的会落在先插的前面）。
@@ -1926,6 +1932,17 @@ pub enum RegenScope {
 ///
 /// 这一轮**不改历史**：不发新用户消息、不动旧消息，只按前缀重跑一次。
 #[allow(clippy::too_many_arguments)]
+/// 把发送时间那段接在最后一条用户消息末尾（D642）。只动发出去的那份副本。
+fn append_user_time_suffix(history: &mut [Message], suffix: Option<&str>) {
+    let Some(suffix) = suffix.map(str::trim).filter(|text| !text.is_empty()) else {
+        return;
+    };
+    if let Some(last) = history.iter_mut().rev().find(|m| m.role == Role::User) {
+        let text = format!("{}{}", last.content(), suffix);
+        last.set_text(text);
+    }
+}
+
 pub fn regenerate_turn<T: Transport, S: HistoryStore>(
     client: &ChatClient<T>,
     base: &ChatRequest,
@@ -1990,6 +2007,7 @@ pub fn regenerate_turn<T: Transport, S: HistoryStore>(
             history = opening;
         }
     }
+    append_user_time_suffix(&mut history, config.user_time_suffix);
 
     let mut frozen_base = base.clone();
     // 重试也要带图：用户重试的往往正是"这张图它没看懂"那一轮。
@@ -2961,6 +2979,41 @@ mod tests {
             "窗口不够时预设信息要先被丢掉：{body}"
         );
         assert!(body.contains("在吗"), "历史照常发：{body}");
+    }
+
+    /// 发送时间后缀（D642）：只改发出去的那一份，库里的正文不动。
+    #[test]
+    fn user_time_suffix_rides_only_on_the_outgoing_copy() {
+        let (_dir, workspace, policy) = setup();
+        let session = SessionId::new();
+        let mut store = EditStore::default();
+        let reply = r#"{"choices":[{"message":{"content":"好"},"finish_reason":"stop"}]}"#;
+        let transport = Scripted::new(vec![reply.to_string()]);
+        let client = ChatClient::new(transport.clone());
+        let base = base_request();
+        let registry = ToolRegistry::workspace_defaults();
+        let config = SessionConfig {
+            user_time_suffix: Some("\n[发送时间：2026-12-29 09:46]"),
+            ..SessionConfig::default()
+        };
+        run_session_turn(
+            &client,
+            &base,
+            &mut store,
+            session,
+            "在吗",
+            &registry,
+            &policy,
+            Some(&workspace),
+            &config,
+            1_000,
+        )
+        .unwrap();
+        let body = transport.requests().join("\n");
+        assert!(body.contains("[发送时间：2026-12-29 09:46]"), "{body}");
+        let stored = store.load_units(session).unwrap();
+        let user = stored[0].messages[0].content().to_string();
+        assert_eq!(user, "在吗", "库里不能多出那段时间：{user}");
     }
 
     /// D185：重试用户消息 = 前缀重发。发出去的东西里**不能有**它后面那条回答。

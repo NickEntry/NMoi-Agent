@@ -14,6 +14,7 @@ internal object AppSettings {
     private const val KEY_DEFAULT_WINDOW = "default_context_window"
     private const val KEY_IMAGE_COMPRESS = "image.compress"
     private const val KEY_AUTO_COMPRESS = "context.auto_compress"
+    private const val KEY_APPEND_SEND_TIME = "chat.append_send_time"
     private const val KEY_IMAGE_LONG = "image.long_edge"
     private const val KEY_IMAGE_SHORT = "image.short_edge"
     private const val KEY_IMAGE_QUALITY = "image.quality"
@@ -321,6 +322,14 @@ internal object AppSettings {
 
     fun setAutoCompress(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_COMPRESS, value).apply()
+    }
+
+    /** 每条用户消息末尾带上发送时间（D642）。默认关；只改发出去的那一份，库里的正文不动。 */
+    fun appendSendTime(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_APPEND_SEND_TIME, false)
+
+    fun setAppendSendTime(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_APPEND_SEND_TIME, value).apply()
     }
 
     /**
