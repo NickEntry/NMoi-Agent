@@ -126,3 +126,77 @@ Vertex 与 Gemini 同时在列时 Gemini 优先；只有 Vertex 列出就用 Ver
 - 子助手配置（`assistant.sub_agent`：enabled / callId / description / session / 模型覆盖）已经在
   `AssistantRepository` 里，缺的只是把清单递进请求与 host 实现。
 - 阻塞先做（可单测），后台第二步（线程 + notice + 轮询）。
+
+---
+
+## 三、实施计划（2026-12-29 定，按顺序做；用户已点头照预览改）
+
+> 交互预览：`/workspace/preview/model-endpoints-preview.html`（从 /chat/outputs 拷了一份，新会话可看）。
+
+### 阶段 A：供应商多端点 + API 路径 + 模型级覆盖
+
+1. **文案**：`ProviderKinds.ALL` 的 label 改「OPENAI兼容」「OPENAI(Response)」（wire 值不动；
+   同步改所有按 label 断言的地方，先 grep `兼容` / `Responses`）。
+2. **API 路径**（单端点先做）：
+   - core `ProviderConfig` 加 `#[serde(default)] api_path: Option<String>`；
+     `chat_url_with` 优先用 `api_path`（`{model}` 占位替换；Gemini 流式在 api_path 上把
+     `:generateContent` 换 `:streamGenerateContent?alt=sse`）；没有就用 `kind.chat_path()`。
+     注意 core 约定 `base_url` 自带版本段（`/v1`、`/v1beta`），默认路径不带版本前缀
+     （Anthropic 默认 `/messages`，不是 `/v1/messages`；预览里那行要跟着改）。
+   - FFI 解析 provider 的地方透传 `api_path`（`crates/ffi/src/turn.rs` 的 provider 解析 +
+     `provider.rs` 的 serde）。
+   - Kotlin `ProviderEntry` 加 `apiPath`（存 `api_path`）；供应商编辑页单端点加输入框；
+     4 个下发点（`TurnRepository` ×2、`CompressRunner`、`RoleRunner`）都带 `api_path`。
+3. **多端点**：
+   - 数据：`ProviderEntry` 加 `multiEndpoint: Boolean`、`endpoints: List<ProviderEndpoint>`
+     （`kind / baseUrl / apiPath / customKey / multiKey`）；存 `settings(provider,<id>)`：
+     `multi_endpoint`、`endpoints: [{kind, base_url, api_path, key_mode, key_id, pool_id}]`；
+     老字段 `kind / base_url / api_path` 保留（单端点）。
+   - UI：多端点开关 + 多选 chips（选中才出卡）+ 每端点卡（Base URL、API 路径、测试连接、
+     自定义 KEY、多 Key 模式、多Key管理行 / 单 Key 输入）。
+   - Vault：端点单 Key `endpoint-<id>-<kind>.bin`、端点池 `pool-<id>-<kind>.bin`（与供应商级
+     `provider-<id>.bin` / `pool-<id>.bin` 分开）；`Vault` 加对应读写/清理函数。
+   - 删端点 / 删供应商：把该作用域的单 Key、池、模型覆盖一起清（`Vault` + prefs）。
+   - 多Key管理页（`KeyPoolScreen`）的 `providerId` 参数泛化成 `scope`：
+     `provider` / `ep:<kind>` / `model:<provider>/<model>`，`KeyPool` 的存储键同步泛化。
+4. **模型级覆盖 + 端点解析**：
+   - 新 `ModelEndpointPrefs`（或扩 `ModelPrefs`）：`custom_base_url` / `custom_api_path` /
+     `custom_key` 三个开关 + 自定义值；模型单 Key `model-key-<provider>-<model>.bin`、
+     模型池 `pool-model-<provider>-<model>.bin`（单 Key 与池独立，切模式不搬数据）。
+   - 纯函数 `resolveEndpoint(provider, modelId)`：单端点 → follow；多端点 → 独有直接取，
+     多个按 ① Gemini ② Anthropic 且名字含 claude ③ OPENAI(Response) ④ OPENAI兼容；
+     返回 `{kind, baseUrl, apiPath, keyScope, why}`（可单测，放 Kotlin 纯逻辑文件）。
+   - **统一出口**：`ProviderWire.of(context, provider, modelId)` 一处算出 `{kind, base_url,
+     api_path, api_key}`（模型自定义 > 端点自定义 > 供应商级），4 个下发点全改走它——
+     别再各拼一份（`ModelCatalog.fetch` 的测试连接、`CompressRunner`、`RoleRunner` 都算）。
+   - 模型设置页：端点类型只读（单端点「跟随供应商设置」/ 多端点显示解析结果 + 原因）；
+     三个自定义开关（打开才显示输入框）；自定义 KEY 的多 Key 走同一个多Key管理页
+     （scope=`model:<provider>/<model>`）。
+   - 启动 `prune`：删掉的模型/供应商留下的模型覆盖与 Vault 条目一起收（参考 `ModelPrefs.prune`）。
+5. **Vertex AI**（可拆两步）：core 加 `ProviderKind::Vertex`；URL 模板带 `{project}/{region}/{model}`；
+   先做「手填 Access Token」，第二步再做「服务账号 JSON → JWT 换 token」（`ring` 签 RS256，
+   缓存到过期前 60 秒）。
+6. **测试 / 验证**：core 单测（api_path 拼 URL、Gemini 流式替换、Vertex URL）；Kotlin 单测
+   （优先级解析、单 Key/池独立、删模型清理）；真机加一条（多端点切换、每端点 key、模型自定义、
+   删最后一把 key——D643 已修的那条也一起看）。
+
+### 阶段 B：子 AGENT 工具（模型调用，不是界面）
+
+1. **配置递进**：Kotlin 把启用中的子助手清单（`callId / description / session / 模型覆盖`）
+   随 turn 下发（`sub_agents` 字段 FFI 已有解析，Kotlin 侧目前没发）。
+2. **core `subagent.rs`**：`sub_agent`（阻塞/后台 + injections）、`sub_agent_list`、
+   `sub_agent_read` 三个工具；`ToolContext` 加 `sub_agent: Option<&dyn SubAgentHost>`；
+   injections 复用 `lorebook::Position`（after_system / before_chat / depth / before_end），
+   只作用于这一次派遣、不进子会话库；深度只到 1；子会话工具面只给只读文件工具。
+3. **host 实现**（`session.rs` / FFI turn 层，能拿存储、模型配置、传输层）：
+   - 阻塞：同步跑 `run_session_turn`，回 `{conversation_id, rounds, tokens, truncated, reply, changes[]}`
+     （D373 契约，不回全文）。
+   - 后台：进程级 job 表 + 线程；立刻回 `{job_id, conversation_id, status:"running"}`；
+     完成后往父会话写一条**可见 notice**（新 `SourceTag::BackgroundJob` 或复用 Watch 样式 +
+     卡片跳转），同时 `sub_agent_list` 可查 job 状态；并发上限按父会话（默认 2）；
+     取消走 `kills`。
+4. **消息读取**：`sub_agent_list(assistant_id, conversation_id, before?, limit?)` →
+   `[{id, role, status, chars, head, tail}]` + `running/job`；
+   `sub_agent_read(assistant_id, conversation_id, message_ids[])` → 正文（单条截断并标明）。
+5. **测试 / 验证**：core 单测（阻塞回包形状、injections 位置、list 首尾预览、深度 1 拒绝嵌套）；
+   真机条目（阻塞派遣、后台派遣 + notice、list/read）。

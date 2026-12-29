@@ -367,6 +367,10 @@ schema **v28**，JNI 122；`wasUserTextSaved` → `wasRequestSaved`；真机未�
 **已做**（D642，2026-12-28）：每条用户消息末尾带发送时间（设置 → 上下文开关，默认关；
 只改发出去的那一份副本，库里正文不动；core / FFI / Kotlin 三处接上）；真机未验（verification-sheet 202）。
 
+**计划已写**（2026-12-29）：多端点 / 模型级覆盖 / Vertex / 子 AGENT 工具的实施顺序见
+`notes/design/multi-endpoint-and-subagent-plan.md` 第三节（阶段 A 供应商多端点，阶段 B 子 AGENT 工具）；
+交互预览在 `/workspace/preview/model-endpoints-preview.html`。
+
 **下一轮按这个顺序**：
 1. **真机回归**：`notes/verification-sheet.md` 的 V267–V270（代理 PEM、许可证页、同步整条
    含 SAF 追加、清理缓存）、193（debug/release 互装）、194（覆盖导入回滚）、195（请求 id
