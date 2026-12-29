@@ -13999,3 +13999,20 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   APK debug **31,942,310 / bb3789ea560e21306609cc1b96a69db03ac36aaeb26cc702be54ae452d9c3499**；
   release **19,260,684 / f521555fc758205a5166f595254e118a1070390738b053426ab25289ae69ab99**；
   七样/四件齐全、`cmp` 一致、JNI 124、签名不变。
+
+## D643 多 Key 池删最后一把的竞态 + 预览对齐现有多 Key 页（2026-12-28）
+
+- **现象**（用户报）：多 Key 管理只剩 1 把时删不掉。
+- **原因**：`KeyPoolScreen.write` 每次改都 `scope.launch { save(当时的快照) }`——连点删除时两次保存
+  并发写同一个文件，后启动的那次可能先落盘、先启动的后落盘，把「只剩 1 把」的旧快照盖回去；
+  另外 `rememberCoroutineScope` 在离开页面时会取消还没写完的那次保存。
+- **修法**：`KeyPool.saveLatest(context, providerId, pool, onFailure)`：
+  - 进程级 `CoroutineScope(SupervisorJob() + Dispatchers.IO)`，不随页面离开被取消；
+  - `Mutex` 串行化写盘，任务拿到锁时读 `latest[providerId]`（最后一次想写的状态）再写——
+    顺序怎么排都不会写回旧状态（删除最后一把 → 空池也会按最新状态落盘）；
+  - `KeyPool.clear` 也走同一把锁：清空之后不会被排队的旧保存复活；
+  - `KeyPoolScreen` 的 `pool` 改成 `remember(providerId)`（换供应商不沿用上一家的池）。
+- 预览 `/chat/outputs/model-endpoints-preview.html` 按当前版本截图重做多 Key 部分：
+  供应商 / 端点 / 模型三层共用同一个「多Key管理」页（总数 / 正常 / 错误 / 负载均衡策略、
+  状态徽标、标签+打码、开关、收藏、编辑、删除、清空、全部收藏、加一把、加/改面板、策略面板）。
+- 还没做：多端点与模型级 KEY 本身（本轮只修现有池的删除 + 预览）。

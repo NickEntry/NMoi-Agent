@@ -23,7 +23,13 @@
 
 - 供应商配置页「供应商类型」上方加一个开关「多端点」。
 - 关：现在的单端点形态，一个 `kind` + 一个 Base URL + 一个 API 路径。
-- 开：类型变成多选；每个选中的类型各有一张卡：**Base URL、API 路径、自定义 KEY（含单 Key / 多 Key 池）**。
+- 开：类型变成多选；每个选中的类型各有一张卡：**Base URL、API 路径、自定义 KEY**。
+  自定义 KEY 关着 = 跟随供应商级 KEY；打开后可选单 Key / 多 Key 模式：
+  - 单 Key：一个输入框（打码显示）；
+  - 多 Key：一行「多Key管理（N 把 / 还没放 key）」，点进去就是现成的多 Key 管理页
+    （总数 / 正常 / 错误 / 负载均衡策略 + 每行：状态徽标、标签+打码、开关、收藏、编辑、删除；
+    右上角清空 / 全部收藏 / 加一把；加/改是底部面板「key + 标签」；策略是底部面板「轮询 / 顺序」）。
+  - 每个端点各自一套单 Key 与池（独立 scope），与供应商级也不共用。
 - **API 路径**：单端点也补上（现在 UI 没有）——按类型给默认值
   （`/chat/completions`、`/responses`、`/v1/messages`、`/v1beta/models/{model}:generateContent`），可手改。
 - 存储（`settings(provider,<id>)`）：
@@ -59,7 +65,8 @@ Vertex 与 Gemini 同时在列时 Gemini 优先；只有 Vertex 列出就用 Ver
 
 1. **自定义 Base URL**；
 2. **自定义 API 路径**；
-3. **自定义 KEY**（打开后：单 Key / 多 Key 模式 + 池；与单 Key 独立存储，切模式不搬数据，打码显示）。
+3. **自定义 KEY**（打开后：单 Key / 多 Key 模式；单 Key 与池独立存储，切模式不搬数据；
+   多 Key 同样是那一行「多Key管理」→ 现成的多 Key 管理页，作用域是这个模型）。
 
 - 生效顺序：模型自定义 > 端点自定义 KEY > 供应商级 KEY；Base URL / 路径同理（模型 > 端点 > 供应商）。
 - 存储：`ModelPrefs` 扩成一张 `model_prefs`（或新 `model_endpoint` 文件）：

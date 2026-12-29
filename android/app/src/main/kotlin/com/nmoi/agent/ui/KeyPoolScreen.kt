@@ -27,7 +27,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,7 +34,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -51,8 +49,7 @@ internal fun KeyPoolScreen(
     providerId: String,
     onBack: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    var pool by remember { mutableStateOf(KeyPool.Pool()) }
+    var pool by remember(providerId) { mutableStateOf(KeyPool.Pool()) }
     var notice by remember { mutableStateOf<String?>(null) }
     var draft by remember { mutableStateOf<KeyPool.Key?>(null) }
     var strategyOpen by remember { mutableStateOf(false) }
@@ -65,9 +62,11 @@ internal fun KeyPoolScreen(
 
     fun write(next: KeyPool.Pool) {
         pool = next
-        scope.launch {
-            withContext(Dispatchers.IO) { KeyPool.save(context, providerId, next) }
-                .onFailure { notice = "没存上：${it.message}" }
+        // 写盘交给 KeyPool 串行化（最后一次赢）：连点删除时不会被上一次的快照盖回去。
+        KeyPool.saveLatest(context, providerId, next) { message ->
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                notice = "没存上：$message"
+            }
         }
     }
 

@@ -1,8 +1,15 @@
 package com.nmoi.agent.ui
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 一个供应商的一组 API Key（D302）。
@@ -35,6 +42,38 @@ internal object KeyPool {
     }
 
     private val cursors = HashMap<String, Int>()
+
+    /**
+     * 写盘串行化 + 「最后一次写入赢」。
+     *
+     * 以前界面每改一次就 `launch { save(旧快照) }`：删两把 key 连点两下时，两次保存
+     * 各自带着当时的快照并发写同一个文件，后启动的那次可能先落盘、先启动的后落盘——
+     * 结果就是「只剩一把时删不掉」：删完那次被上一次的快照盖回去了。
+     *
+     * 现在只认 `latest` 里那一份：任务拿到锁时读最新值再写，顺序怎么排都不会写回旧状态。
+     * 作用域挂在进程上（不是界面的 rememberCoroutineScope）：删完立刻返回上一页，
+     * 保存照样跑完，不会因为页面离开组合被取消。
+     */
+    private val writes = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val writeLock = Mutex()
+    private val latest = ConcurrentHashMap<String, Pool>()
+
+    fun saveLatest(
+        context: Context,
+        providerId: String,
+        pool: Pool,
+        onFailure: ((String) -> Unit)? = null,
+    ) {
+        latest[providerId] = pool
+        writes.launch {
+            writeLock.withLock {
+                val target = latest[providerId] ?: pool
+                save(context, providerId, target).onFailure {
+                    onFailure?.invoke(it.message ?: "写不进去")
+                }
+            }
+        }
+    }
 
     fun load(context: Context, providerId: String): Pool {
         val text = Vault.loadPool(context, providerId) ?: return Pool()
@@ -102,7 +141,17 @@ internal object KeyPool {
 
     fun clear(context: Context, providerId: String) {
         cursors.remove(providerId)
-        Vault.clearPool(context, providerId)
+        latest[providerId] = Pool()
+        writes.launch {
+            writeLock.withLock {
+                val target = latest[providerId]
+                if (target != null && target.keys.isNotEmpty()) {
+                    save(context, providerId, target)
+                } else {
+                    Vault.clearPool(context, providerId)
+                }
+            }
+        }
     }
 
     fun encode(pool: Pool): String = JSONObject()
