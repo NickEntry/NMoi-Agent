@@ -72,19 +72,19 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      31,921,234
-sha256    d51dfa25b1e0330555739a89be384054（前 32）
-commit    fix(core): Transcribe 的越界路径测试改成跨平台（D638）
-CI run   52384897379（ci）；verify 52384897266 绿（Rust 测试 + clippy 1.75）；
-          android-check 52383896521 绿（Kotlin）
+字节      31,929,954
+sha256    bf4bb59edc8c83f54abc3b1e8fed13e4（前 32）
+commit    feat(voice): 唱歌接上 dsdur 与 dspitch 模型（D639）
+CI run   52413278957（ci）；verify 52413278948 绿（Rust 测试 + clippy 1.75）；
+          android-check 未跑（Kotlin 未动）
 发布包    /workspace/NMoi-Agent-release.apk（R8 开 + 资源缩小，D635/D638；非 debuggable、同签名）
-          19,243,992 / 3c1b772b9119cdd0dd31ab956d045902 / 同一 run 的 nmoi-release-apk
+          19,251,528 / 49796a56e9a87f755c7818c79329718d / 同一 run 的 nmoi-release-apk
 version   versionName = "1.0" / versionCode = 1（构建时可填 -PversionName / -PversionCode）
 schema    v28（D632：turn_requests 表）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
           assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
-          `cmp` 与下载件一致（31,921,234 / d51dfa25）
+          `cmp` 与下载件一致（31,929,954 / bf4bb59e）
 快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525）
 词表      assets/tokenizers/builtin-1017.json 在包里
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里；
@@ -92,18 +92,17 @@ schema    v28（D632：turn_requests 表）
 JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **124**，用
           `scripts/check_jni_symbols.sh <so>` 对过，124 个声明全在、0 个 MISSING
           （+`svsInitJson` / `svsRenderJson`）
-ABI       `lib/` 只有 `arm64-v8a`：`libnmoi_ffi.so` / `libonnxruntime.so`（17,571,160）/
-          `libonnxruntime4j_jni.so`（915,968）/ `libnmoi_netshim.so` / `libnmoi_proot*.so` /
-          `libnmoi_talloc.so` / `libandroid-shmem.so` / `libandroidx.graphics.path.so`；
-          没有 x86 / x86_64 / armeabi-v7a（`abiFilters` 过滤，D637）
-资源      release 开了 `isShrinkResources`（D638）：19,503,461 → 19,243,992；`res/pj.xml`
-          （应用图标）在包里，`NativeBridge` / `MainActivity` 类名仍在
+ABI       `lib/` 只有 `arm64-v8a`：`libnmoi_ffi.so` / `libonnxruntime.so` / `libonnxruntime4j_jni.so` /
+          `libnmoi_netshim.so` / `libnmoi_proot*.so` / `libnmoi_talloc.so` / `libandroid-shmem.so` /
+          `libandroidx.graphics.path.so`；没有 x86 / x86_64 / armeabi-v7a（`abiFilters` 过滤，D637）
+资源      release 开了 `isShrinkResources`（D638）：`res/pj.xml`（应用图标）在包里
 签名      1a29737e0241cba15f2e89d17731d22d176ecc32ef4250b77eafd249f80daaa4（未变）
 权限      照旧（D546–D610 没动 manifest）
           INTERNET / ACCESS_NETWORK_STATE / RECORD_AUDIO / POST_NOTIFICATIONS /
           FOREGROUND_SERVICE(+DATA_SYNC) / RECEIVE_BOOT_COMPLETED /
           MANAGE_EXTERNAL_STORAGE(+两个旧版 SD 卡权限带 maxSdkVersion)。
 
+上一份（D638）  31,921,234 / d51dfa25b1e0330555739a89be384054 / run 52384897379
 上一份（D637）  31,908,050 / cb8110d9f0d0615eabbaa6badc757a6 / run 52368188855
 上一份（D636）  23,437,374 / 74e6ebe39355b135bb251c542ef2b79f / run 52224200409
 上一份（D635）  23,435,886 / 66b2470487b8467ff78f911e135058ae / run 52219042260

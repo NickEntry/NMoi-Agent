@@ -13896,3 +13896,28 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   release **19,243,992 / 3c1b772b9119cdd0dd31ab956d045902d075b1a7fe302fe18e2dbb5d9b241b31**；
   两包七样/四件齐全、`cmp` 一致、JNI 124、签名不变、`lib/` 只有 `arm64-v8a`。
 - 真机未验：`Transcribe` 转写（verification-sheet 199）；release 资源缩小后的启动冒烟（197 补一条）。
+
+## D639 唱歌接上 dsdur 与 dspitch（2026-12-28）
+
+- `crates/core/src/svs_onnx.rs` 的 `render` 重排：`note_groups`（每个音符占哪几个 token）→
+  `note_word_division`（`word_div` / `word_dur` 按音符分组，头尾 SP 并进首尾词）→ 语言模型 →
+  时长模型 → 音高模型 → 方差/声学 → 声码器。
+- **时长模型**（`dsdur/dur.onnx`，配置键 `dur`）：`encoder_out` / `x_masks`（语言模型出的）/
+  `ph_midi`（每个 token 所属音符的 midi）/ `spk_embed`（`dsdur/dsconfig.yaml` 的 `speakers[0]`）→
+  `ph_dur_pred`；每个音符那一组按 `rescale_group` 缩放到该音符的帧数（累计取整、总和正好等于
+  `note.frames`，预测全 0 时均分）。
+- **音高模型**（`dspitch/pitch.onnx`，配置键 `pitch`）：`encoder_out` / `ph_dur` /
+  `note_midi` / `note_dur`（头尾各一段休止，和 = 总帧数）/ `pitch=60` / `retake=true` /
+  `spk_embed`（`dspitch/dsconfig.yaml` 的 `speakers[0]`）/ `steps=10` / `depth=1.0` / `expr=1` →
+  `pitch_pred` 逐帧 midi → `f0`；方差与声学用同一份音高曲线。
+- 声库缺哪个子模型就退回原路（均分时长 / 音符网格音高）；`depth` 改用请求里的值并夹到
+  `config.max_depth`（以前恒等于 `max_depth`）。`svs.rs` 的 `round_half_even` 改 `pub(crate)` 共用。
+- 单测 3 条新增（`note_word_division_covers_every_token`、`rescale_group_hits_the_note_frames`、
+  `submodel_reads_the_file_name_from_the_config`）；真运行时两条（`render_with_real_onnx_runtime`、
+  `speak::tests::sing_with_real_onnx_runtime`）用 `ORT_DYLIB_PATH=…/libonnxruntime.so.1.32.0` 与
+  `NMOI_SVS_BANK=…/EcklDaTiger` 实测过（两条共 136.55s，wav 正常）。
+- CI：`verify` 52413278948 绿、`ci` 52413278957 绿（4m42s；`android-check` 未跑：Kotlin 未动）。
+  APK debug **31,929,954 / bf4bb59edc8c83f54abc3b1e8fed13e4e54109fd6b278daa7f443e17b6ac03b8**；
+  release **19,251,528 / 49796a56e9a87f755c7818c79329718d0c5cac8df672dd72f091a038fef0d86e**；
+  七样/四件齐全、`cmp` 一致、JNI 124、签名不变。
+- 还没做：`vibrato` / `velocity`（acoustic 的 `velocity` 恒 1.0）；真机听感与基频偏差未验（198）。
