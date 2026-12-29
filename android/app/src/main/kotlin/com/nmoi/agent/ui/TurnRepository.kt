@@ -640,7 +640,12 @@ internal object TurnRepository {
                         null,
                         AppSettings.globalSystem(context),
                         PromptVars.compose(assistant.system, skills, null),
-                    )?.let { row.put("system", it) }
+                    )?.let { text ->
+                        row.put(
+                            "system",
+                            PromptVars.fillAssistant(text, context, assistant.name, assistant.modelId),
+                        )
+                    }
                 }
                 // 世界书（D280）：整份 JSON 递进去，core 那边按关键词激活、按位置注入。
                 // 没导入就不发这个字段——省一次解析，也省得 core 判空串。

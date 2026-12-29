@@ -93,7 +93,7 @@
 
 截图里那一页有五块，按**有无必要**排：
 
-### 4.1 可用变量（要做）
+### 4.1 可用变量（**已落**，D641，2026-12-28）
 
 它列了一排 `{cur_date}` `{cur_time}` `{cur_datetime}` `{model_id}` `{model_name}` `{locale}`
 `{timezone}` `{system_version}` `{device_info}` `{battery_level}` `{nickname}` `{assistant_name}`。

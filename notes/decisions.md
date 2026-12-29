@@ -13952,3 +13952,20 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   release **19,257,704 / 894ca6fb8396ead6daaa3e9f1e19b2091897c7123a1e395919b06e882ae1fa94**；
   七样/四件齐全、`cmp` 一致、JNI 124、签名不变。
 - 还没做：会话级覆盖（现在只挂在助手上，与用户"界面上只在助手设置里能改"一致）。
+
+## D641 助手系统提示词的变量表（2026-12-28）
+
+- `notes/design/assistant-subpages-and-context-plan.md` §4.1：统一用 `<Name>` 语法，不引 `{name}`；
+  只列真的能填的（没有昵称设置，不放 `<nickname>`）。
+- `PromptVars.kt`：`ASSISTANT_VARS` = `<cur_date>` `<cur_time>` `<cur_datetime>` `<model_id>`
+  `<model_name>` `<locale>` `<timezone>` `<system_version>` `<device_info>` `<battery_level>`
+  `<assistant_name>`；`VOLATILE_ASSISTANT_VARS`（日期/时间/电量）单独列出来提醒会打掉提示词缓存；
+  `assistantValues(context, assistantName, modelId)` 现算（时间用 `java.time`，电量读
+  `ACTION_BATTERY_CHANGED` 粘性广播，`model_name` 查 `ModelSnapshot.find(modelId)?.family`，
+  查不到退回 modelId）；`fillAssistant(...)` 复用一遍扫完的 `fill`。
+- `TurnRepository`：拼好的系统提示词（全局 → 助手 → 技能块）整段过 `fillAssistant`；
+  未声明的占位符原样留着（与 `<ContextMode>` 同一条规矩）。
+- `AssistantEditScreen`：系统提示词框下两行小字——「变量：…」与「`<cur_date>` … 每轮都在变，
+  会打掉提示词缓存」。
+- 测试：`PromptVarsTest` 加一条（`ASSISTANT_VARS` 每个都能被 `fill` 替换）。
+- 还没做：`{name}` 语法不认（故意的）；`<nickname>` 没有设置项所以不放。

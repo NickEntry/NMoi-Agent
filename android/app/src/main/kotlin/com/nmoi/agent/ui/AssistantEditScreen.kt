@@ -498,6 +498,19 @@ internal fun AssistantEditScreen(
                         value = systemPrompt,
                         onChange = { systemPrompt = it },
                     )
+                    Text(
+                        text = "变量：" + PromptVars.ASSISTANT_VARS.joinToString(" "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                    Text(
+                        text = PromptVars.VOLATILE_ASSISTANT_VARS.joinToString(" ") +
+                            " 每轮都在变，会打掉提示词缓存。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
                 }
 
                 // —— 作者注释与示例消息（D547）——

@@ -54,6 +54,16 @@ class PromptVarsTest {
     }
 
     @Test
+    fun every_assistant_variable_is_replaced() {
+        // 助手系统提示词那组变量（D641）：语法必须和 TOKEN 正则对得上，否则界面列了也填不进去。
+        val filled = PromptVars.fill(
+            PromptVars.ASSISTANT_VARS.joinToString(" "),
+            PromptVars.ASSISTANT_VARS.associateWith { "V" },
+        )
+        assertEquals(false, filled.contains('<'))
+    }
+
+    @Test
     fun every_declared_name_gets_filled() {
         // 声明的名字必须真的能被填——否则界面上那行「变量：…」就是假开关。
         ModelRole.entries.forEach { role ->
