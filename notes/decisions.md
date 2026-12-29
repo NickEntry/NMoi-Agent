@@ -13985,3 +13985,10 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   设置 → 上下文页加开关「每条用户消息末尾带上发送时间」；`TurnRepository` 开着时下发
   `user_time_suffix = "\n\n[发送时间：yyyy-MM-dd HH:mm]"`。
 - 单测：core `user_time_suffix_rides_only_on_the_outgoing_copy`（请求里有、库里没有）。
+- 第一次 `verify` 红：FFI 测试期望保留前导 `\n`，而解析处 `trim()` 掉了；改成只判空不裁剪（`1edb13d`）。
+  第二次 `verify` 红：`append_user_time_suffix` 插在 `#[allow(clippy::too_many_arguments)]` 与
+  `regenerate_turn` 之间，把属性拆开了；挪回函数前（`1cb5c87`）。
+- CI：`verify` 52432739415 绿、`ci` 52432739446 绿（4m13s）。
+  APK debug **31,942,310 / bb3789ea560e21306609cc1b96a69db03ac36aaeb26cc702be54ae452d9c3499**；
+  release **19,260,684 / f521555fc758205a5166f595254e118a1070390738b053426ab25289ae69ab99**；
+  七样/四件齐全、`cmp` 一致、JNI 124、签名不变。
