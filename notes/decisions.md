@@ -14119,3 +14119,31 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
 - CI 先后踩的几处：`Capability` 在 `tools.rs` 是私有导入（改从 `policy` 导）；`AssistantRepository` 缺 `Context` 导入；
   后台线程闭包借了 `&SubAgentSpec`（克隆成 owned）；工具名单测试要补三个新名字；
   clippy 1.75 的三条（job 表没人读的字段、`field_reassign_with_default`、`needless_borrows_for_generic_args`）。
+
+## D646 Vertex 服务账号换 token + 子会话可取消（2026-12-29）
+
+两条尾巴，都是上一轮记下的「还没做」。
+
+- **Vertex 服务账号（D644 的第二步）**：新 `crates/core/src/vertex.rs`。
+  - KEY 那一格填**服务账号 JSON**（以 `{` 开头）时，`ChatClient::auth_headers` 先换 access token
+    再走 `Authorization: Bearer`；手填的 token 照旧直发（`looks_like_service_account` 判形状）。
+  - RS256 JWT：`iss=client_email`、`scope=https://www.googleapis.com/auth/cloud-platform`、
+    `aud=token_uri`（缺省 `https://oauth2.googleapis.com/token`）、`iat` / `exp=+3600`；
+    签名用 `ring`（本来就在依赖树里，rustls 用它；workspace 加了 `ring = "0.17"` 一行，
+    `Cargo.lock` 里 nmoi-core 的依赖表补一条，版本仍是 0.17.14）。
+  - 换 token：`POST token_uri`，`application/x-www-form-urlencoded`，
+    `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=<jwt>`；
+    读 `access_token` / `expires_in`（缺省 3600）。
+  - 缓存：进程级 `Mutex<HashMap<"email|token_uri", (token, expires_at)>>`，
+    **过期前 60 秒**才换新的；报错只说哪一步失败，不带 JSON 原文。
+  - `ChatError::Auth(String)`（「鉴权失败: …」）：换 token 失败与上游 HTTP 错误分开，
+    还没发到模型端点，`http_status()` 是 `None`。
+  - Kotlin：Vertex 端点卡的提示改成「可以填 Access Token，也可以贴服务账号 JSON」。
+- **子会话可取消**：`Registration` / `CancelFlag` 在 FFI 里改成 `pub(crate)`；
+  子会话跑之前登记进**同一张取消表**，`SessionConfig.cancel` 指向它——
+  对那条子会话调 `turn_cancel` 就能停下（界面停止键走的就是这一条）。
+  `BlockingReply` 加 `cancelled`（回执 `status` 是 `cancelled` 而不是 `done`）；
+  后台任务被停时 notice 写「被停掉了（会话 …）」，job 状态 `cancelled`。
+- **单测**：core `vertex.rs` 5 条（缺字段点名、JWT 三段与声明/签名长度、换 token 的表单与拒绝、
+  缓存到过期前 60 秒、服务账号形状判定）。
+- 还没做：真机未验（verification-sheet 210–211）。

@@ -1668,3 +1668,21 @@
      1. **列表形状**：**判据**：每条有 `id / role / status / chars / head / tail`（首尾各几十字）。
      2. **读正文**：拿其中两条 id 调 `sub_agent_read {message_ids:[…]}`。**判据**：回正文；超长的标 `truncated: true`。
      3. **坏 id**：传一个不存在的 id。**判据**：明确说这几条都找不到。
+
+210. **Vertex 服务账号 JSON**（D646）。多端点里勾 Vertex AI，Base URL / 项目 / 区域照 206 填，
+     KEY 那一格贴一整段服务账号 JSON（`client_email` + `private_key` + `token_uri`）。
+     1. **换 token**：发一轮。**判据**：日志里先有一次 `POST https://oauth2.googleapis.com/token`
+        （200），随后模型请求带 `Authorization: Bearer ya29.…`（不是那段 JSON）。
+     2. **缓存**：紧接着再发一轮。**判据**：没有第二笔换 token 请求（同一张 token 继续用）。
+     3. **坏 JSON**：把 `private_key` 删掉再贴。**判据**：报「鉴权失败: 服务账号 JSON 缺 private_key」，
+        不发模型请求。
+     4. **坏密钥**：把 `private_key` 改成一段乱码。**判据**：报「private_key 读不出来（要 PKCS#8 PEM）」。
+     5. **手填 token 照旧**：KEY 换成一个 `ya29.…` 字符串。**判据**：直接用，不换 token。
+
+211. **子 AGENT：取消**（D646）。让模型派一个阻塞子助手（`sub_agent`），子会话跑起来时
+     在会话列表里打开「子助手 · coder」按停止；或派后台子助手后取消。
+     1. **阻塞被停**：**判据**：工具回执 `status: "cancelled"`、`cancelled: true`，
+        子会话那条消息带「没说完」标记；主会话照常继续。
+     2. **后台被停**：**判据**：父会话里的 notice 写「后台子助手「x」被停掉了（会话 …）」
+        （不是「跑完了」）。
+     3. **没在跑时取消**：对没在跑的子会话调停止。**判据**：不报错、无副作用。

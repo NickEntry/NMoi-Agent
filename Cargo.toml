@@ -22,6 +22,8 @@ authors = ["NickEntry"]
 libc = "0.2"
 # TLS（D161）：`ring` 而不是 `aws-lc-rs`——后者要 cmake/Go，Android 交叉编译会掉进坑里。
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# Vertex 服务账号签 RS256 JWT（D646）：ring 本来就在依赖树里（rustls 用它），只借它的 RSA 签名。
+ring = "0.17"
 webpki-roots = "0.26"
 # MSRV 1.75（D10）的 Cargo 解析不了 **edition2024** 的包：`zeroize 1.9` 就是第一个撞上的。
 # 钉在 1.8.1（同样的 API，edition 2021），否则 `cargo check` 连 manifest 都读不进来。

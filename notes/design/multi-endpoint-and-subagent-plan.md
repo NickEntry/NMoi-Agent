@@ -210,4 +210,5 @@ Vertex 与 Gemini 同时在列时 Gemini 优先；只有 Vertex 列出就用 Ver
   `epkey-` / `eppool-` / `mkey-` / `mpool-`（`pool-<id>-<kind>` 会与 id 里带横杠的供应商池撞名）。
 - 阶段 B 已落（D645，2026-12-29）：`sub_agent`（阻塞 / 后台）+ `sub_agent_list` + `sub_agent_read`；
   宿主在 FFI（子会话、深度 1、只读文件工具、注入拼临时世界书、后台 job 表 + 父会话 `Watch` notice）。
-  还没做：后台任务的取消（走现有 kills）。
+  还没做：~~后台任务的取消~~ 已做（D646：子会话登记进取消表，`turn_cancel` 能停）。
+  另：Vertex 的「服务账号 JSON → JWT 换 token」也已做（D646，`crates/core/src/vertex.rs`）。

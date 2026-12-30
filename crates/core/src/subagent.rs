@@ -98,6 +98,8 @@ pub struct BlockingReply {
     pub rounds: u32,
     pub tokens: u64,
     pub truncated: bool,
+    /// 这一轮是被停掉的（用户对子会话按了停止，D646）。
+    pub cancelled: bool,
     pub reply: String,
     pub changes: Vec<String>,
 }
@@ -385,11 +387,12 @@ impl Tool for SubAgentTool {
             Err(message) => ToolOutcome::failed(message),
             Ok(DispatchOutcome::Blocking(reply)) => ToolOutcome::ok(
                 json!({
-                    "status": "done",
+                    "status": if reply.cancelled { "cancelled" } else { "done" },
                     "conversation_id": reply.conversation_id,
                     "rounds": reply.rounds,
                     "tokens": reply.tokens,
                     "truncated": reply.truncated,
+                    "cancelled": reply.cancelled,
                     "reply": reply.reply,
                     "changes": reply.changes,
                 })
@@ -615,6 +618,7 @@ mod tests {
                     rounds: 3,
                     tokens: 1200,
                     truncated: false,
+                    cancelled: false,
                     reply: "做完了".into(),
                     changes: vec!["src/a.rs".into()],
                 }))

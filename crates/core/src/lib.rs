@@ -100,6 +100,7 @@ pub mod transcribe;
 pub mod transport;
 pub mod turn;
 pub mod vars;
+pub mod vertex;
 pub mod view_media;
 pub mod vision;
 pub mod voice;

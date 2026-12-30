@@ -416,6 +416,11 @@ pub enum ChatError {
     /// 请求里出现了这一层还表示不了的东西。**明确报错**，不静默丢。
     #[error("暂不支持: {0}")]
     Unsupported(String),
+    /// 鉴权这一步失败（D646）：服务账号 JSON 换 access token 没换成。
+    ///
+    /// 与 `Http` 分开：这条还没发到模型端点，状态码不是上游的。
+    #[error("鉴权失败: {0}")]
+    Auth(String),
     /// 上游在**流内**报的错（HTTP 200，错误在 body 里）。
     ///
     /// 和 [`ChatError::Http`] 分开：那条是"一个字节都没开始"，这条是"跑到一半"。
@@ -638,6 +643,28 @@ impl<T: Transport> ChatClient<T> {
     ///
     /// 重试只在**一个字节都还没读**的阶段发生：流已经开始就不可能重发，
     /// 那会把前半段和后半段拼成一条不存在的回复。
+    /// 这一次请求要带的鉴权头（D646）。
+    ///
+    /// Vertex AI 的 KEY 填的是**服务账号 JSON**（以 `{` 开头）时，先换一个 access token
+    /// （带缓存，过期前 60 秒才换新的）再走 `Authorization: Bearer`；手填的 token 照旧直发。
+    fn auth_headers(&self, request: &ChatRequest) -> Result<Vec<(String, String)>, ChatError> {
+        if request.provider.kind == ProviderKind::Vertex {
+            if let Some(key) = request.api_key.as_ref().filter(|key| !key.is_empty()) {
+                let text = key.as_str();
+                if crate::vertex::looks_like_service_account(text) {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|elapsed| elapsed.as_secs() as i64)
+                        .unwrap_or(0);
+                    let token = crate::vertex::access_token(&self.transport, text, now)
+                        .map_err(ChatError::Auth)?;
+                    return Ok(vec![("authorization".into(), format!("Bearer {token}"))]);
+                }
+            }
+        }
+        Ok(auth_headers(request))
+    }
+
     fn send(&self, request: &ChatRequest, accept: &str) -> Result<HttpResponse, ChatError> {
         let body = build_body(request)?;
         let url = endpoint(request);
@@ -649,7 +676,8 @@ impl<T: Transport> ChatClient<T> {
                 .map_err(|error| ChatError::Unsupported(format!("请求体序列化失败: {error}")))?,
         )
         .header("accept", accept);
-        for (name, value) in auth_headers(request).into_iter().chain(
+        let auth = self.auth_headers(request)?;
+        for (name, value) in auth.into_iter().chain(
             request
                 .provider
                 .extra_headers

@@ -262,7 +262,7 @@ fn tail(text: &str) -> String {
 }
 
 #[derive(Debug)]
-struct CancelFlag(Arc<CancelState>);
+pub(crate) struct CancelFlag(Arc<CancelState>);
 
 impl Cancellation for CancelFlag {
     fn is_cancelled(&self) -> bool {
@@ -277,12 +277,12 @@ impl Cancellation for CancelFlag {
 /// 开跑前登记。同一会话同时只允许一轮——`busy` 那一层也挡，但这里是更早、更准的一道：
 /// 两个 turn 抢同一个 flag 的话，取消会取消到别人头上。
 #[derive(Debug)]
-struct Registration {
+pub(crate) struct Registration {
     session: String,
 }
 
 impl Registration {
-    fn new(session: &str) -> FfiResult<(Self, CancelFlag)> {
+    pub(crate) fn new(session: &str) -> FfiResult<(Self, CancelFlag)> {
         let mut table = registry_lock();
         if table.contains_key(session) {
             // 忙的时候**不能**清缓冲（D624）：这一句只是来试一下，清掉的话

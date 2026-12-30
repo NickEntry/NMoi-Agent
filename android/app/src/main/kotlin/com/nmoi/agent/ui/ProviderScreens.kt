@@ -1865,7 +1865,10 @@ private fun EndpointCard(
                 placeholder = "us-central1",
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
-            Hint("Vertex AI 的 KEY 填 Access Token（OAuth），走 Authorization: Bearer。")
+            Hint(
+                "Vertex AI 的 KEY 可以填 Access Token（走 Authorization: Bearer），" +
+                    "也可以直接贴服务账号 JSON（以 { 开头，自动换 token，过期前 60 秒续）。",
+            )
         }
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 4.dp),

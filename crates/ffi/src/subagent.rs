@@ -326,6 +326,10 @@ impl SubAgentHostImpl {
         // 子会话：深度 1，工具面只有只读文件工具。
         let registry = ToolRegistry::read_only_files();
         let policy = self.policy.clone().enable_sub_agent(false);
+        // 取消（D646）：子会话登记进同一张取消表——对那条子会话调 `turn_cancel`
+        // 就能把它停下来（界面上的停止键走的就是这一条）。
+        let (_guard, cancel) =
+            crate::turn::Registration::new(&session.to_string()).map_err(|error| error.message)?;
         let config = SessionConfig {
             turn: TurnConfig {
                 max_rounds: 0,
@@ -335,6 +339,7 @@ impl SubAgentHostImpl {
             lorebook: book.as_ref(),
             transport: None,
             sub_agent: None,
+            cancel: &cancel,
             ..SessionConfig::default()
         };
         let client = crate::proxy::client();
@@ -369,6 +374,7 @@ impl SubAgentHostImpl {
             rounds: turn.report.rounds,
             tokens,
             truncated: turn.report.truncated,
+            cancelled: turn.report.cancelled,
             reply: clip(&reply, 2_000),
             changes: turn
                 .report
@@ -475,6 +481,13 @@ impl SubAgentHost for SubAgentHostImpl {
         std::thread::spawn(move || {
             let outcome = host.run_child(&spec, session, &request);
             let (status, notice) = match outcome {
+                Ok(reply) if reply.cancelled => (
+                    "cancelled",
+                    format!(
+                        "后台子助手「{}」被停掉了（会话 {}）",
+                        request.assistant_id, reply.conversation_id
+                    ),
+                ),
                 Ok(reply) => (
                     "done",
                     format!(

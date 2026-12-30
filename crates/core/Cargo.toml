@@ -32,6 +32,8 @@ lzma-rust = { workspace = true }
 # 唱歌引擎的 ONNX 运行时（D637）：`svs` 的推理那一半。load-dynamic，见 workspace 那一行。
 ort = { workspace = true }
 ndarray = { workspace = true }
+# Vertex 服务账号的 RS256 签名（D646）。rustls 已经把它带进来了，这里只是直接用它。
+ring = { workspace = true }
 
 [dev-dependencies]
 tempfile.workspace = true
