@@ -90,6 +90,20 @@ fn b64url(bytes: &[u8]) -> String {
     out
 }
 
+/// PEM（`-----BEGIN PRIVATE KEY-----`）→ DER。ring 的 `from_pkcs8` 只吃 DER。
+fn pkcs8_der(pem: &str) -> Result<Vec<u8>, String> {
+    let text = pem.trim();
+    if !text.starts_with("-----BEGIN") {
+        return Ok(text.as_bytes().to_vec());
+    }
+    let body: String = text
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .map(str::trim)
+        .collect();
+    crate::base64::decode(&body).ok_or_else(|| "private_key 的 base64 解不开".to_string())
+}
+
 /// 签一个 RS256 JWT：`iss` 是服务账号邮箱、`aud` 是换 token 的地址、`scope` 是权限范围。
 pub fn build_jwt(
     account: &ServiceAccount,
@@ -110,7 +124,8 @@ pub fn build_jwt(
         b64url(header.to_string().as_bytes()),
         b64url(claims.to_string().as_bytes())
     );
-    let key = ring::signature::RsaKeyPair::from_pkcs8(account.private_key.as_bytes())
+    let der = pkcs8_der(&account.private_key)?;
+    let key = ring::signature::RsaKeyPair::from_pkcs8(&der)
         .map_err(|error| format!("服务账号的 private_key 读不出来（要 PKCS#8 PEM）：{error}"))?;
     let mut signature = vec![0u8; key.public().modulus_len()];
     key.sign(
