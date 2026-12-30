@@ -14112,3 +14112,10 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
 - **单测**：core `subagent.rs` 9 条（阻塞回执形状、后台 job_id、注入解析与拒绝、临时世界书、未知 id、
   没宿主、能力位关着、list/read 形状、工具名）；ffi `specs_carry_session_and_model_override`。
 - 还没做：后台任务的取消（走现有 kills，下一轮接）；真机未验（verification-sheet 207–209）。
+- CI：`verify` 52762530651 绿、`ci` 52762530541 绿（5m42s）；`android-check` 52698174928 绿（Kotlin 最后一次改动，之后只动 Rust）。
+  APK debug **32,066,962 / 6bb5a474c1ae20d3cac6f9dc73a1bd70baf2c57c2dd3873b6746409b473bca42**；
+  release **19,338,600 / 4054d7860d508be2178786d9c3c1c7a4413c7891f6e63672acbb5fb88284da62**；
+  七样/四件齐全、`cmp` 一致、JNI 124、签名不变。
+- CI 先后踩的几处：`Capability` 在 `tools.rs` 是私有导入（改从 `policy` 导）；`AssistantRepository` 缺 `Context` 导入；
+  后台线程闭包借了 `&SubAgentSpec`（克隆成 owned）；工具名单测试要补三个新名字；
+  clippy 1.75 的三条（job 表没人读的字段、`field_reassign_with_default`、`needless_borrows_for_generic_args`）。
