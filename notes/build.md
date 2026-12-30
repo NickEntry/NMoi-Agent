@@ -72,18 +72,18 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      31,942,994
-sha256    9bfa1d6b134f624769856bdedd103c95（前 32）
-commit    fix(keypool): 删最后一把被旧快照盖回 + 预览对齐多 Key 页（D643）
-CI run   52441973637（ci）；android-check 52441973587 绿
+字节      32,013,898
+sha256    b9a0dbe704d237add127ad22b96f69fc（前 32）
+commit    fix(provider): 补 default_thinking_field 的 Vertex 分支 + 模型页签 2 ->（D644）
+CI run   52649182851（ci）；verify 52649182666、android-check 52649182661 绿
 发布包    /workspace/NMoi-Agent-release.apk（R8 开 + 资源缩小，D635/D638；非 debuggable、同签名）
-          19,261,076 / 37e8490abef40ce6d013602da7092e65 / 同一 run 的 nmoi-release-apk
+          19,291,136 / d14bff1000e42f00af34eaf2f35b37f / 同一 run 的 nmoi-release-apk
 version   versionName = "1.0" / versionCode = 1（构建时可填 -PversionName / -PversionCode）
 schema    v28（D632：turn_requests 表）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
           assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
-          `cmp` 与下载件一致（31,942,994 / 9bfa1d6b）
+          `cmp` 与下载件一致（32,013,898 / b9a0dbe7；release 19,291,136 / d14bff10）
 快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525）
 词表      assets/tokenizers/builtin-1017.json 在包里
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里；
@@ -98,6 +98,7 @@ ABI       `lib/` 只有 `arm64-v8a`（`abiFilters` 过滤，D637）
           FOREGROUND_SERVICE(+DATA_SYNC) / RECEIVE_BOOT_COMPLETED /
           MANAGE_EXTERNAL_STORAGE(+两个旧版 SD 卡权限带 maxSdkVersion)。
 
+上一份（D643）  31,942,994 / 9bfa1d6b134f624769856bdedd103c95 / run 52441973637
 上一份（D642）  31,942,310 / bb3789ea560e21306609cc1b96a69db0 / run 52432739446
 上一份（D641）  31,940,446 / 022717ee1627a45ef29a3d11bdf3bf4d / run 52427809079
 上一份（D640）  31,938,170 / b59323cab68d1abe2798962454a40fccd / run 52424900431

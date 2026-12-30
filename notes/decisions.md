@@ -14069,3 +14069,10 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   ffi `api_path_and_vertex_fields_reach_the_provider`；Kotlin `EndpointResolverTest`（10 条）+
   `ModelPrefsTest` 加 3 条（四前缀识别 / 删模型清四种 / prune 收自定义）。
 - 还没做：服务账号 JSON→JWT；阶段 B 子 AGENT 工具；真机未验（verification-sheet 204–206）。
+- CI：`verify` 52649182666 绿、`android-check` 52649182661 绿、`ci` 52649182851 绿（11m15s）。
+  APK debug **32,013,898 / b9a0dbe704d237add127ad22b96f69fcf07ce874530070e738572f1785987d3c**；
+  release **19,291,136 / d14bff1000e42f00af34eaf2f35b37ff4a26cf616c33a06b59da87f24954e499**；
+  七样/四件齐全、`cmp` 一致、JNI 124、签名不变。
+- 第一次三份全红：① core `default_thinking_field` 漏了 Vertex 分支（编译不过）；
+  ② Kotlin 模型编辑页原来的 `else ->` 被我加的 `3 ->` 顶到前面（`'else' entry must be the last one`）。
+  都改掉后重推（`388f898`）。
