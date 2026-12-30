@@ -3004,6 +3004,10 @@ mod tests {
             // 代码托管平台（D549）：两个工具，不是一��带 `platform` 参数的。
             "GitHub",
             "Codeberg",
+            // 子 AGENT（D645）：派遣 / 列消息 / 读正文。
+            "sub_agent",
+            "sub_agent_list",
+            "sub_agent_read",
         ];
         let mut got = names.clone();
         got.sort_unstable();
