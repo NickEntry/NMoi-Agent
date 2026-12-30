@@ -13,7 +13,8 @@
 use serde_json::{json, Value};
 
 use crate::lorebook::{InjectionRole, LorebookData, LorebookEntry, Position};
-use crate::tools::{required_str, Capability, Lane, Tool, ToolContext, ToolOutcome};
+use crate::policy::Capability;
+use crate::tools::{required_str, Lane, Tool, ToolContext, ToolOutcome};
 
 pub const TOOL_DISPATCH: &str = "sub_agent";
 pub const TOOL_LIST: &str = "sub_agent_list";
