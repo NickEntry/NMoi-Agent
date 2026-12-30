@@ -205,9 +205,7 @@ pub(crate) fn parse_sub_agents(root: &Value) -> Result<Vec<SubAgentSpec>, crate:
 #[derive(Debug, Clone)]
 struct JobRow {
     parent: String,
-    conversation: String,
     status: String,
-    started_at: i64,
     summary: String,
 }
 
@@ -465,9 +463,7 @@ impl SubAgentHost for SubAgentHostImpl {
                 job_id.clone(),
                 JobRow {
                     parent: self.parent_session.clone(),
-                    conversation: session.to_string(),
                     status: "running".to_string(),
-                    started_at: nmoi_core::engine::now_ms(),
                     summary: String::new(),
                 },
             );
@@ -475,7 +471,6 @@ impl SubAgentHost for SubAgentHostImpl {
         let host = self.clone();
         let request = request.clone();
         let job = job_id.clone();
-        let conversation = session.to_string();
         let spec = spec.clone();
         std::thread::spawn(move || {
             let outcome = host.run_child(&spec, session, &request);
@@ -508,7 +503,6 @@ impl SubAgentHost for SubAgentHostImpl {
                     row.summary = summary;
                 }
             }
-            let _ = conversation;
         });
         Ok(DispatchOutcome::Background(BackgroundReply {
             job_id,
@@ -609,19 +603,6 @@ impl SubAgentHost for SubAgentHostImpl {
         }
         Ok(out)
     }
-}
-
-/// 后台任务状态（`sub_agent_list` 之外，界面/测试也读得到）。
-pub(crate) fn job_status(job_id: &str) -> Option<(String, String, String)> {
-    jobs().lock().ok().and_then(|table| {
-        table.get(job_id).map(|row| {
-            (
-                row.status.clone(),
-                row.summary.clone(),
-                row.conversation.clone(),
-            )
-        })
-    })
 }
 
 #[cfg(test)]
