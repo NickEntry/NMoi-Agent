@@ -14147,3 +14147,9 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
 - **单测**：core `vertex.rs` 5 条（缺字段点名、JWT 三段与声明/签名长度、换 token 的表单与拒绝、
   缓存到过期前 60 秒、服务账号形状判定）。
 - 还没做：真机未验（verification-sheet 210–211）。
+- CI：`verify` 52779371270 绿、`ci` 52779371302 绿（5m10s）；`android-check` 52775241228 绿（Kotlin 最后一次改动）。
+  APK debug **32,077,862 / c5cbb2df1ebb1f98f0b730e3efca71255269fdb7d6ed5374442d1e9f205d1226**；
+  release **19,347,412 / d1c4540be439921dc32bcbb751fc3ce0ea48463338704a6b96143dff3372d373**；
+  七样/四件齐全、`cmp` 一致、JNI 124、签名不变。
+- 两次 verify 红都在测试密钥上：第一次是 `"\` 续行把 PEM 的换行吃掉了；第二次是 ring 的
+  `from_pkcs8` 只吃 DER（PEM 报 `InvalidEncoding`）→ 加了 `pkcs8_der`（PEM 剥壳 + base64 解）。
