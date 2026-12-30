@@ -206,7 +206,6 @@ pub(crate) fn parse_sub_agents(root: &Value) -> Result<Vec<SubAgentSpec>, crate:
 struct JobRow {
     parent: String,
     status: String,
-    summary: String,
 }
 
 fn jobs() -> &'static Mutex<HashMap<String, JobRow>> {
@@ -464,7 +463,6 @@ impl SubAgentHost for SubAgentHostImpl {
                 JobRow {
                     parent: self.parent_session.clone(),
                     status: "running".to_string(),
-                    summary: String::new(),
                 },
             );
         }
@@ -474,10 +472,9 @@ impl SubAgentHost for SubAgentHostImpl {
         let spec = spec.clone();
         std::thread::spawn(move || {
             let outcome = host.run_child(&spec, session, &request);
-            let (status, summary, notice) = match outcome {
+            let (status, notice) = match outcome {
                 Ok(reply) => (
                     "done",
-                    clip(&reply.reply, 200),
                     format!(
                         "后台子助手「{}」跑完了（会话 {}）：{}",
                         request.assistant_id,
@@ -487,7 +484,6 @@ impl SubAgentHost for SubAgentHostImpl {
                 ),
                 Err(message) => (
                     "failed",
-                    clip(&message, 200),
                     format!("后台子助手「{}」没跑成：{message}", request.assistant_id),
                 ),
             };
@@ -500,7 +496,6 @@ impl SubAgentHost for SubAgentHostImpl {
             if let Ok(mut table) = jobs().lock() {
                 if let Some(row) = table.get_mut(&job) {
                     row.status = status.to_string();
-                    row.summary = summary;
                 }
             }
         });
