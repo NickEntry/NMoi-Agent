@@ -208,8 +208,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// 一张丢弃用的测试密钥（不是任何真实账号的）。只在单测里签个 JWT。
-    const TEST_KEY: &str = "\
------BEGIN PRIVATE KEY-----
+    const TEST_KEY: &str = r#"-----BEGIN PRIVATE KEY-----
 MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDhfw0ClOmdfGHf
 L7rmknPByeARIzReOz7f0svcw4grCWpNydTciMzy55aF3ktgGL55KMObr2Usr8SD
 i7/hfelT2xxpmTzivzkHO428N4qpTaR1qasra+CNXoPa1NPasris+nmCEWQEyTuq
@@ -236,7 +235,8 @@ qw1Kavx732p6x07RA+lAM23uunoTZeQgIwXO+l0CgYEA6uknUcrtGF5U+qVnlbFJ
 4MIcN6ahAB8Y2pVTbL9Qf64A7ZSwD0txS8MkrJa1y3UGVvOJoNe/MNyTILsDYbJ3
 LR0zXHYeoys1KQjhAUY+BI5/D0fQWbqnIzWEcCz9aE1hfZ9D7mZNN1SFprHl0VeG
 RT5zMSSQK/Qqa/27nKn8Sgk=
------END PRIVATE KEY-----\n";
+-----END PRIVATE KEY-----
+"#;
 
     fn account_json() -> String {
         serde_json::json!({
