@@ -313,7 +313,7 @@ impl SubAgentHostImpl {
                 self.model.clone(),
             )
         };
-        let mut base = nmoi_core::runtime::ChatRequest::new(provider, &model);
+        let mut base = nmoi_core::runtime::ChatRequest::new(provider, model);
         if let Some(key) = api_key.as_deref().filter(|key| !key.trim().is_empty()) {
             base = base.api_key(key);
         }
@@ -326,15 +326,17 @@ impl SubAgentHostImpl {
         // 子会话：深度 1，工具面只有只读文件工具。
         let registry = ToolRegistry::read_only_files();
         let policy = self.policy.clone().enable_sub_agent(false);
-        let mut config = SessionConfig::default();
-        config.turn = TurnConfig {
-            max_rounds: 0,
-            stream: false,
-            ..TurnConfig::default()
+        let config = SessionConfig {
+            turn: TurnConfig {
+                max_rounds: 0,
+                stream: false,
+                ..TurnConfig::default()
+            },
+            lorebook: book.as_ref(),
+            transport: None,
+            sub_agent: None,
+            ..SessionConfig::default()
         };
-        config.lorebook = book.as_ref();
-        config.transport = None;
-        config.sub_agent = None;
         let client = crate::proxy::client();
         let turn = run_session_turn_with_attachments(
             &client,
