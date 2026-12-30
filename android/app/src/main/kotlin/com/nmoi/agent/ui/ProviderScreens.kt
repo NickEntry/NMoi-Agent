@@ -3255,7 +3255,7 @@ private fun ModelEditPage(
                         }
                     }
 
-                    else -> {
+                    2 -> {
                         GroupCard(modifier = Modifier.padding(top = 6.dp)) {
                             ModelFieldHead("自定义 Headers", source(ModelField.HEADERS), dirty(ModelField.HEADERS), top = true) { reset(ModelField.HEADERS) }
                             headers.forEachIndexed { index, header ->

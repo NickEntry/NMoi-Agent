@@ -65,7 +65,7 @@ impl ProviderKind {
             ProviderKind::OpenAiCompatible => ThinkingField::OpenAiEffort,
             ProviderKind::OpenAiResponses => ThinkingField::ResponsesReasoning,
             ProviderKind::Anthropic => ThinkingField::AnthropicThinking,
-            ProviderKind::Gemini => ThinkingField::GeminiThinkingConfig,
+            ProviderKind::Gemini | ProviderKind::Vertex => ThinkingField::GeminiThinkingConfig,
         }
     }
 
