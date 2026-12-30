@@ -588,10 +588,13 @@ mod tests {
     use crate::policy::AssistantPolicy;
     use std::sync::Mutex;
 
+    /// `sub_agent_list` 收到的那一次调用：`(assistant_id, conversation_id, before, limit)`。
+    type ListCall = (String, String, Option<u64>, usize);
+
     #[derive(Default)]
     struct FakeHost {
         dispatched: Mutex<Vec<DispatchRequest>>,
-        lists: Mutex<Vec<(String, String, Option<u64>, usize)>>,
+        lists: Mutex<Vec<ListCall>>,
     }
 
     impl SubAgentHost for FakeHost {

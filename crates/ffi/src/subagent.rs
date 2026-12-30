@@ -476,8 +476,9 @@ impl SubAgentHost for SubAgentHostImpl {
         let request = request.clone();
         let job = job_id.clone();
         let conversation = session.to_string();
+        let spec = spec.clone();
         std::thread::spawn(move || {
-            let outcome = host.run_child(spec, session, &request);
+            let outcome = host.run_child(&spec, session, &request);
             let (status, summary, notice) = match outcome {
                 Ok(reply) => (
                     "done",
