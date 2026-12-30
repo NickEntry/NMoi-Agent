@@ -371,6 +371,8 @@ internal object TurnRepository {
         }
         val temperature = assistant.temperature ?: model.temperature
         val maxTokens = assistant.maxTokens ?: model.maxTokens
+        // 子 AGENT（D645）：启用中的那几个随这一轮下发；空的就不发（FFI 那边没有名单 = 不开）。
+        val subAgents = AssistantRepository.turnSubAgents(context, databasePath)
 
         // 统一出口（D644）：端点解析 + 模型自定义 > 端点自定义 > 供应商级。
         // 挑出来的池 key `id` 留着——401/403 回来时要标的就是这一把（D315）。
@@ -431,6 +433,7 @@ internal object TurnRepository {
                         ProviderWire.providerJson(provider.id, wire),
                     )
                     .put("model", model.id)
+                    .also { row -> if (subAgents.length() > 0) row.put("sub_agents", subAgents) }
                     // 词表（D492）：用户导入的 `tokenizer.json` 里，按条目顺序第一个命中的那份。
                     //
                     // 匹配在界面做，core 只收**一个绝对路径**——两边各判一次规则迟早不一致，

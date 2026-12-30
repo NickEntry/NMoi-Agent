@@ -556,6 +556,10 @@ pub struct SessionConfig<'a> {
     /// 借引用：`HfTokenizer` 解析一次 400 ms、占几十 MB，而 `SessionConfig` 是 `Copy`
     /// 的、到处按值传。谁加载、谁缓存是调用方的事。
     pub tokenizer: Option<&'a crate::tokens::hf::HfTokenizer>,
+    /// 子 AGENT 宿主（D645）。`None` = 这一轮没有可调用的子助手。
+    ///
+    /// 借引用、Copy：与别的字段一样，谁建的谁留着。
+    pub sub_agent: Option<&'a dyn crate::subagent::SubAgentHost>,
     /// 上面那份是**随包带的内置词表**、没命中任何导入条目（D496）。
     ///
     /// 只影响一件事：绝对线判定要多乘一点余量（`BUILTIN_SAFETY`）。内置那份对
@@ -622,6 +626,7 @@ impl Default for SessionConfig<'_> {
             skills_root: None,
             tokenizer: None,
             tokenizer_builtin: false,
+            sub_agent: None,
         }
     }
 }
@@ -1742,6 +1747,7 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
         .with_changes(Some(&changes))
         .with_todo(config.todo, config.todo_touched)
         .with_watch(config.watch, config.watch_running)
+        .with_sub_agent(config.sub_agent)
         .with_skills_root(config.skills_root);
     if let Some(envir) = config.envir {
         ctx = ctx.with_envir(envir);

@@ -182,7 +182,8 @@ fn axis_of(capability: Capability) -> ToolAxis {
         | Capability::SecretsBroker
         | Capability::GitForge
         | Capability::CrossSessionRead
-        | Capability::Voice => ToolAxis::Local,
+        | Capability::Voice
+        | Capability::SubAgent => ToolAxis::Local,
     }
 }
 

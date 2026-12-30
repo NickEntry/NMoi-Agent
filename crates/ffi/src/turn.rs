@@ -423,6 +423,8 @@ struct TurnInput {
     system: Option<String>,
     /// 可被调用的子助手名单（D176）。空 = 没有，占位符替换成一句人话。
     sub_agents: Vec<SubAgentEntry>,
+    /// 同一份名单的完整形状（D645）：带会话模式与模型覆盖，宿主靠它派遣。
+    sub_agent_specs: Vec<crate::subagent::SubAgentSpec>,
     /// 随包的预设原文（D178 / 0.14t）。平台侧从 APK 的 `assets/presets/` 读出来。
     /// 空 = 这一轮不注入任何预设（老客户端、或者还没接线）。
     presets: Vec<nmoi_core::preset::AssetPreset>,
@@ -728,7 +730,11 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
     // 系统提示词与子助手名单（D176）。**占位符替换放在这里解析完就做**：
     // 组装请求时只剩下"拿去用"，不再有一处能改它的地方。
     let system = optional_str(&root, "system")?.filter(|text| !text.trim().is_empty());
-    let sub_agents = parse_sub_agents(&root)?;
+    let sub_agent_specs = crate::subagent::parse_sub_agents(&root)?;
+    let sub_agents: Vec<SubAgentEntry> = sub_agent_specs
+        .iter()
+        .map(|spec| spec.entry.clone())
+        .collect();
     // 预设有自己那一份解析（`preset::parse_assets`）：形状不对要能点名是哪一份。
     let presets = match optional_str(&root, "presets")? {
         Some(text) if !text.trim().is_empty() => crate::preset::parse_assets(&text)?,
@@ -829,6 +835,7 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
         envir: parse_envir(&root)?,
         system,
         sub_agents,
+        sub_agent_specs,
         presets,
         headers: parse_headers(&root)?,
         body: parse_body(&root)?,
@@ -1246,46 +1253,6 @@ fn provider_config(input: &TurnInput) -> ProviderConfig {
     provider
 }
 
-/// 解析 `sub_agents`（D176）：`[{"id":"test_agent","description":"test"}, …]`。
-///
-/// 这里只做"这一轮能不能安全地用"这一档检查：形状对、不重名。**"和谁撞了"那种
-/// 面向人的报错在保存时做**（`vars::validate` 带 owner），因为那一刻才知道是哪个助手。
-/// 这一层没有 owner，只能点名 id 本身。
-fn parse_sub_agents(root: &Value) -> FfiResult<Vec<SubAgentEntry>> {
-    let Some(value) = field(root, "sub_agents") else {
-        return Ok(Vec::new());
-    };
-    let Some(items) = value.as_array() else {
-        return Err(bad("sub_agents", "必须是数组"));
-    };
-    let mut out: Vec<SubAgentEntry> = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        if !item.is_object() {
-            return Err(bad(&format!("sub_agents[{index}]"), "必须是对象"));
-        }
-        let id = required_str(item, "id")?;
-        if !nmoi_core::vars::is_valid_id(&id) {
-            return Err(FfiError::new(
-                "bad_argument",
-                format!(
-                    "sub_agents[{index}].id「{id}」不合法：只能用小写字母、数字和下划线，1–32 个字符"
-                ),
-            ));
-        }
-        if out.iter().any(|entry| entry.id == id) {
-            return Err(FfiError::new(
-                "bad_argument",
-                format!("sub_agents 里 id「{id}」重复了：主 AGENT 拿到重名会随机调一个"),
-            ));
-        }
-        out.push(SubAgentEntry {
-            id,
-            description: required_str(item, "description")?,
-        });
-    }
-    Ok(out)
-}
-
 /// 思考强度（D162）。`auto` = **不注任何字段**，让模型自己决定。
 ///
 /// 字段族由 `default_thinking_field` 按 (provider, 模型风味) 选：OpenAI 系是 `reasoning_effort`，
@@ -1559,6 +1526,8 @@ fn policy_for(input: &TurnInput) -> AssistantPolicy {
             .enable_cross_session(input.cross_session),
     };
     policy.sing_enabled = input.sing;
+    // 子 AGENT（D645）：这一轮带了启用中的子助手名单才开这一位。
+    policy.sub_agent_enabled = !input.sub_agent_specs.is_empty();
     // 语音（0.17c）：配了东西才开这一位。开着却没有条目时 `Voice-Caps` 只会回一句"没配"。
     policy.voice_enabled = input
         .voice
@@ -1888,6 +1857,22 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
         let registry = registry_with_mcp(&root)?;
 
         let provider = provider_config(&input);
+        // 子 AGENT 宿主（D645）：这一轮带了启用中的子助手名单才建。
+        let sub_host: Option<crate::subagent::SubAgentHostImpl> =
+            if input.sub_agent_specs.is_empty() {
+                None
+            } else {
+                Some(crate::subagent::SubAgentHostImpl {
+                    db_path: storage_path(input.storage)?,
+                    parent_session: input.session.to_string(),
+                    provider: provider.clone(),
+                    model: input.model.clone(),
+                    api_key: input.api_key.clone(),
+                    policy: policy.clone(),
+                    workspace: workspace.clone(),
+                    specs: input.sub_agent_specs.clone(),
+                })
+            };
         // 系统提示词里的占位符在这里替换（D176）：名单是**这一轮**的，
         // 所以不能在建会话时替换一次了事。
         let system = input.system.as_deref().map(|text| {
@@ -2005,6 +1990,9 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
             tools_off: &input.tools_off,
             // 技能根（D379）：`/skills` 可写。没配就 `None`，那条前缀会如实说一句。
             skills_root: input.skills_root.as_deref(),
+            sub_agent: sub_host
+                .as_ref()
+                .map(|host| host as &dyn nmoi_core::subagent::SubAgentHost),
             budget: input.budget.as_ref(),
             trigger: &trigger(input.suggest_line, input.absolute_line),
             avg_per_turn: input.avg_per_turn,
@@ -2387,6 +2375,22 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
         let registry = registry_with_mcp(&root)?;
 
         let provider = provider_config(&input);
+        // 子 AGENT 宿主（D645）：这一轮带了启用中的子助手名单才建。
+        let sub_host: Option<crate::subagent::SubAgentHostImpl> =
+            if input.sub_agent_specs.is_empty() {
+                None
+            } else {
+                Some(crate::subagent::SubAgentHostImpl {
+                    db_path: storage_path(input.storage)?,
+                    parent_session: input.session.to_string(),
+                    provider: provider.clone(),
+                    model: input.model.clone(),
+                    api_key: input.api_key.clone(),
+                    policy: policy.clone(),
+                    workspace: workspace.clone(),
+                    specs: input.sub_agent_specs.clone(),
+                })
+            };
         let system = input.system.as_deref().map(|text| {
             nmoi_core::vars::replace(
                 text,
@@ -2503,6 +2507,9 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
             tools_off: &input.tools_off,
             // 技能根（D379）：`/skills` 可写。没配就 `None`，那条前缀会如实说一句。
             skills_root: input.skills_root.as_deref(),
+            sub_agent: sub_host
+                .as_ref()
+                .map(|host| host as &dyn nmoi_core::subagent::SubAgentHost),
         };
 
         let client = crate::proxy::client();

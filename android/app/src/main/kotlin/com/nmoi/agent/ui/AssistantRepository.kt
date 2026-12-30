@@ -367,6 +367,37 @@ internal object AssistantRepository {
             }
         }
 
+    /**
+     * 这一轮可调用的子助手（D645）：启用中、填全了的那几个。
+     *
+     * 每一条：`{id, description, session}`；锁了模型的再带 `provider`（含 key）与 `model`——
+     * 那一段由 [ProviderWire] 算（多端点 / 模型级覆盖 / 端点级 KEY 都跟着走），
+     * 不然子助手会绕过用户配的那些覆盖。
+     */
+    suspend fun turnSubAgents(context: Context, databasePath: String): org.json.JSONArray =
+        withContext(Dispatchers.IO) {
+            val rows = list(databasePath).getOrNull()?.rows.orEmpty()
+            val out = org.json.JSONArray()
+            for (entry in rows) {
+                val spec = entry.subAgent
+                if (!spec.isUsable) continue
+                val row = JSONObject()
+                    .put("id", spec.callId)
+                    .put("description", spec.description)
+                    .put("session", spec.session)
+                if (spec.hasOwnModel) {
+                    val provider = ProviderRepository.load(databasePath, spec.providerId).getOrNull()
+                    val wire = provider?.let { ProviderWire.of(context, it, spec.modelId) }
+                    if (wire != null) {
+                        row.put("provider", ProviderWire.providerJson(spec.providerId, wire))
+                        row.put("model", spec.modelId)
+                    }
+                }
+                out.put(row)
+            }
+            out
+        }
+
     /** 聊天页/助手页那个选择器要的：所有 (供应商, 模型) 组合，**只放聊天型**。 */
     suspend fun choices(databasePath: String): Result<List<Pair<ProviderEntry, ProviderModel>>> =
         ProviderRepository.list(databasePath).map { page ->

@@ -53,6 +53,8 @@ pub mod sevenz;
 // `pub`：集成测试（crates/ffi/tests/versions_abi.rs）要走真实 C ABI 调这一组动词，
 // 模块私有的话外部 crate 拿不到路径。函数本身早就是 `pub extern "C"`。
 pub mod storage;
+/// 子 AGENT 宿主（D645）：`sub_agent` 三个工具在这一层落地。
+mod subagent;
 /// 同步面（D617）：拉日志、播种、接管、开关、状态。
 pub mod sync;
 /// `pub` 的理由同 `storage`：资源回归（`tests/leak.rs`）要从真实 C ABI 反复调一次补全。

@@ -371,14 +371,18 @@ schema **v28**，JNI 122；`wasUserTextSaved` → `wasRequestSaved`；真机未�
 `ProviderWire.of` 统一出口；`KeyPool` / `Vault` / `KeyPoolScreen` 泛化成作用域（供应商 / 端点 / 模型）；
 模型编辑页「端点」页签；真机未验（verification-sheet 204–206）。
 
-**未做**：阶段 B 子 AGENT 工具（`notes/design/multi-endpoint-and-subagent-plan.md` §3 阶段 B）；
+**已做**（D645，2026-12-29）：阶段 B 子 AGENT 工具——`sub_agent`（阻塞 / 后台）+
+`sub_agent_list` + `sub_agent_read`；`SubAgentHost` 在 FFI 落地（子会话 / 深度 1 / 只读文件工具 /
+注入拼临时世界书 / 后台 job 表 + 父会话 notice）；Kotlin 下发 `sub_agents`；真机未验（verification-sheet 207–209）。
+
+**未做**：后台子助手的取消（走现有 kills，下一轮接）；
 Vertex 的「服务账号 JSON → JWT 换 token」（`ring` 签 RS256，缓存到过期前 60 秒）。
 
 **下一轮按这个顺序**：
 1. **真机回归**：`notes/verification-sheet.md` 的 V267–V270（代理 PEM、许可证页、同步整条
    含 SAF 追加、清理缓存）、193（debug/release 互装）、194（覆盖导入回滚）、195（请求 id
    与 v27→v28 迁移）、196（蜜罐诱饵）、197（R8 release 冒烟，含资源缩小）、198（唱歌）、
-   199（Transcribe）、204（多端点）、205（模型级覆盖）、206（Vertex）；性能用 `/workspace/NMoi-Agent-release.apk` 测
+   199（Transcribe）、204（多端点）、205（模型级覆盖）、206（Vertex）、207–209（子 AGENT）；性能用 `/workspace/NMoi-Agent-release.apk` 测
    （debug 对照 `/workspace/NMoi-Agent-debug.apk`，两包同签名可互相覆盖安装）。
 2. 本地推理：**已搁置**，接口在 `crates/core/src/local.rs`（D634）。
 3. ~~D637 的唱歌质量：时长模型 `dsdur` 与音高模型 `dspitch`~~ **已接**（D639）：声库带就用，缺了退回均分与音符网格。

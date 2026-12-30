@@ -390,6 +390,11 @@ pub fn run_turn<T: Transport>(
                 None => registry.specs_excluding(ctx.policy, ctx.tools_off),
             };
             let mut specs = crate::tooldefs::apply(specs, ctx.tool_overrides);
+            // 子 AGENT 那三个工具（D645）：这一轮没有宿主就不声明——
+            // 声明了再回一句"没有可调用的子助手"，模型会一直试。
+            if ctx.sub_agent.is_none() {
+                specs.retain(|spec| !crate::subagent::is_subagent_tool(&spec.name));
+            }
             // 工具描述（D577）：三态里只有"启用"才把这个参数递给模型。
             // 禁用 / 仅自己可见都不给——不递给它，它就不会写，也就不会有人以为
             // "写了但没发出去"。

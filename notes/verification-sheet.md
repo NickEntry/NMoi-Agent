@@ -1644,3 +1644,27 @@
      2. **鉴权**：**判据**：请求头是 `Authorization: Bearer <token>`，没有 `x-goog-api-key`。
      3. **令牌过期**：换一个过期 token。**判据**：回 401，错误原文照实显示（不吞）。
      4. **测试连接**：点 Vertex 卡的「测试连接」。**判据**：直说「Vertex AI 这里不拉模型清单：模型 ID 手填」。
+
+207. **子 AGENT：阻塞派遣**（D645）。助手编辑页把某个助手的「子 AGENT」打开、填调用 ID（如 `coder`）与描述；
+     再在系统提示词里写 `<var><sub_agent_info></var>`（或直接让模型知道有这个 id）。发一句「让 coder 帮你看下这个文件」。
+     1. **工具在**：抓包 / 上下文面板里这一轮的工具声明有 `sub_agent` / `sub_agent_list` / `sub_agent_read`。
+     2. **派遣**：模型调 `sub_agent {assistant_id:"coder", instruction:"…"}`。**判据**：回执是
+        `{status:"done", conversation_id, rounds, tokens, truncated, reply, changes}`；会话列表里多出一条
+        「子助手 · coder」，点开能看到子会话的完整过程。
+     3. **注入**：带 `injections:[{"position":"after_system","content":"你是审查员"}]` 再派一次。
+        **判据**：子会话的请求里多了这一段（看上下文面板或日志）；子会话的库里**没有**它（再 reuse 一次也没重复）。
+     4. **reuse**：`session:"reuse"` 再派一次。**判据**：落在同一条子会话里（conversation_id 与上次相同）。
+     5. **深度 1**：在子会话的请求里看工具声明。**判据**：没有 `sub_agent*`，也没有写文件 / 命令工具。
+     6. **没开子助手**：把所有子助手的开关关掉再发一轮。**判据**：工具声明里没有 `sub_agent*`。
+
+208. **子 AGENT：后台派遣 + notice**（D645）。让模型调 `sub_agent {..., "mode":"background"}`。
+     1. **立刻回执**：**判据**：回执是 `{status:"running", job_id, conversation_id}`，这一轮没被卡住。
+     2. **跑完可见**：等它跑完。**判据**：父会话里多出一条「后台子助手「x」跑完了（会话 …）：…」
+        （界面按「程序替用户说的」画竖线），下一轮请求里它在上下文里。
+     3. **并发上限**：连着派 3 个后台。**判据**：第三个被明确拒绝，说清已有 2 个在跑。
+     4. **失败也说**：把子助手的模型地址改错再派后台。**判据**：父会话里出现「没跑成：…」并带原因。
+
+209. **子 AGENT：list / read**（D645）。让模型先 `sub_agent_list {assistant_id, conversation_id}`。
+     1. **列表形状**：**判据**：每条有 `id / role / status / chars / head / tail`（首尾各几十字）。
+     2. **读正文**：拿其中两条 id 调 `sub_agent_read {message_ids:[…]}`。**判据**：回正文；超长的标 `truncated: true`。
+     3. **坏 id**：传一个不存在的 id。**判据**：明确说这几条都找不到。

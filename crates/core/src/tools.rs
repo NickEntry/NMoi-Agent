@@ -215,6 +215,11 @@ pub struct ToolContext<'a> {
     /// 用户 2026-11-22 明确要**可写**（kelivo 那边是只读）。技能就是提示词，
     /// 让模型能自己改技能是这一层存在的理由。
     pub skills_root: Option<&'a std::path::Path>,
+    /// 子 AGENT 宿主（D645）：`sub_agent` / `sub_agent_list` / `sub_agent_read` 靠它干活。
+    ///
+    /// `None` = 这一轮没有可调用的子助手（没配、或者这一层是子会话自己——深度只到 1）。
+    /// 这时候三个工具**不声明**（`agent.rs` 按这一位过滤），连试的机会都没有。
+    pub sub_agent: Option<&'a dyn crate::subagent::SubAgentHost>,
 }
 
 /// 手写而不是 derive：这里面有一个 `&dyn SessionCatalog`，它不该被打印出来，
@@ -258,6 +263,7 @@ impl<'a> ToolContext<'a> {
             remote_images: false,
             voice: None,
             media: None,
+            sub_agent: None,
             transport: None,
             session_audio: None,
             forge_credentials: &[],
@@ -295,6 +301,11 @@ impl<'a> ToolContext<'a> {
     }
 
     /// 技能根（D379）。
+    pub fn with_sub_agent(mut self, host: Option<&'a dyn crate::subagent::SubAgentHost>) -> Self {
+        self.sub_agent = host;
+        self
+    }
+
     pub fn with_skills_root(mut self, root: Option<&'a std::path::Path>) -> Self {
         self.skills_root = root;
         self
@@ -651,6 +662,23 @@ impl ToolRegistry {
         // 两家的 API 形状差得远，合成一个会让 `schema` 里得为每个动作写两套说明。
         registry.register(Box::new(crate::forge_tools::GitHubTool));
         registry.register(Box::new(crate::forge_tools::CodebergTool));
+        // 子 AGENT（D645）：派遣 / 列消息 / 读正文。声明另由
+        // `Capability::SubAgent` 与 `ctx.sub_agent` 两道门控。
+        registry.register(Box::new(crate::subagent::SubAgentTool));
+        registry.register(Box::new(crate::subagent::SubAgentListTool));
+        registry.register(Box::new(crate::subagent::SubAgentReadTool));
+        registry
+    }
+
+    /// 子会话的工具面（D645）：**只给只读文件工具**。
+    ///
+    /// 子 AGENT 不该有写权限、不该能跑命令、更不该能再派一个子 AGENT（深度只到 1）。
+    pub fn read_only_files() -> Self {
+        let mut registry = Self::new();
+        registry.register(Box::new(ReadFileTool));
+        registry.register(Box::new(ListDirTool));
+        registry.register(Box::new(FindFilesTool));
+        registry.register(Box::new(SearchTool));
         registry
     }
 

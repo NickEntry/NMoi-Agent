@@ -208,4 +208,6 @@ Vertex 与 Gemini 同时在列时 Gemini 优先；只有 Vertex 列出就用 Ver
 - 阶段 A 已落（D644，2026-12-29）：1–6 全部完成（Vertex 只做「手填 Access Token」，服务账号 JSON → JWT 未做）。
   与计划稿的两处出入：端点作用域 id 不落盘（算出来：`ep:<供应商 id>:<类型>`）；Vault 的端点 / 模型文件前缀用
   `epkey-` / `eppool-` / `mkey-` / `mpool-`（`pool-<id>-<kind>` 会与 id 里带横杠的供应商池撞名）。
-- 阶段 B 未开始。
+- 阶段 B 已落（D645，2026-12-29）：`sub_agent`（阻塞 / 后台）+ `sub_agent_list` + `sub_agent_read`；
+  宿主在 FFI（子会话、深度 1、只读文件工具、注入拼临时世界书、后台 job 表 + 父会话 `Watch` notice）。
+  还没做：后台任务的取消（走现有 kills）。

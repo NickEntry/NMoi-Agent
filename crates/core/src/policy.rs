@@ -45,10 +45,15 @@ pub enum Capability {
     ///
     /// 默认关：它会把用户的仓库读写权限交给模型，那件事得他显式同意。
     GitForge,
+    /// 子 AGENT（D645）：`sub_agent` / `sub_agent_list` / `sub_agent_read` 三个工具。
+    ///
+    /// 默认关；**而且还要有宿主**（这一轮真的带了子助手名单）才声明得出工具来。
+    /// 关着时三个工具都不进声明表——模型连试的机会都没有。
+    SubAgent,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 10] = [
+    pub const ALL: [Capability; 11] = [
         Capability::WorkspaceRead,
         Capability::WorkspaceWrite,
         Capability::WorkspaceSearch,
@@ -59,6 +64,7 @@ impl Capability {
         Capability::CrossSessionRead,
         Capability::Voice,
         Capability::GitForge,
+        Capability::SubAgent,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -73,6 +79,7 @@ impl Capability {
             Capability::CrossSessionRead => "cross_session_read",
             Capability::Voice => "voice",
             Capability::GitForge => "git_forge",
+            Capability::SubAgent => "sub_agent",
         }
     }
 
@@ -168,6 +175,8 @@ pub struct AssistantPolicy {
     /// 语音（0.17c）：`Voice-Caps` 的声明位。默认关，而且**配了那一条才开**——
     /// 开着但没有条目时它只会回一句"没配"，那是噪音。
     pub voice_enabled: bool,
+    /// 子 AGENT（D645）：默认关；这一轮带了启用中的子助手名单才开。
+    pub sub_agent_enabled: bool,
 }
 
 impl AssistantPolicy {
@@ -204,6 +213,11 @@ impl AssistantPolicy {
 
     pub fn enable_cross_session(mut self, enabled: bool) -> Self {
         self.cross_session_enabled = enabled;
+        self
+    }
+
+    pub fn enable_sub_agent(mut self, enabled: bool) -> Self {
+        self.sub_agent_enabled = enabled;
         self
     }
 
@@ -278,6 +292,13 @@ impl AssistantPolicy {
             }
             Capability::Voice => {
                 if self.voice_enabled {
+                    Ok(())
+                } else {
+                    Err(DenyReason::FeatureDisabled)
+                }
+            }
+            Capability::SubAgent => {
+                if self.sub_agent_enabled {
                     Ok(())
                 } else {
                     Err(DenyReason::FeatureDisabled)

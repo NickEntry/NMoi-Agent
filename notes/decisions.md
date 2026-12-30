@@ -14076,3 +14076,39 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
 - 第一次三份全红：① core `default_thinking_field` 漏了 Vertex 分支（编译不过）；
   ② Kotlin 模型编辑页原来的 `else ->` 被我加的 `3 ->` 顶到前面（`'else' entry must be the last one`）。
   都改掉后重推（`388f898`）。
+
+## D645 子 AGENT 工具：模型通过工具调用派遣（2026-12-29）
+
+按 `notes/design/multi-endpoint-and-subagent-plan.md` §2 / §3 阶段 B 做。派遣是**模型调工具**，
+不是界面表单。
+
+- **配置递进**：Kotlin `AssistantRepository.turnSubAgents` 把启用中、填全了的子助手拼成
+  `sub_agents: [{id, description, session, provider?, model?}]` 随这一轮下发（`TurnRepository.runTurn`）；
+  锁了模型的子助手带一份 `provider`（由 `ProviderWire.providerJson` 算，多端点 / 模型级覆盖 / 端点级 KEY
+  都跟着走）+ `model`。FFI `parse_sub_agents` 认 `session`（`new` / `reuse` / `conversation:<id>`）与模型覆盖。
+- **能力位**：`Capability::SubAgent`（`policy.sub_agent_enabled`，FFI 按「这一轮带了子助手名单」置位）；
+  `gate::axis_of` 归 Local。`ToolContext.sub_agent: Option<&dyn SubAgentHost>`；
+  `agent.rs` 在构建声明表时：**没有宿主就不声明**这三个工具（声明了再拒绝，模型会一直试）。
+- **core `crates/core/src/subagent.rs`**：
+  - `sub_agent`（`assistant_id` / `instruction` / `mode: blocking|background` / `session` / `injections`）；
+  - `sub_agent_list`（`assistant_id` / `conversation_id` / `before?` / `limit?`）→ 每条
+    `{id, role, status, chars, head, tail}`；
+  - `sub_agent_read`（`message_ids[]`）→ 正文（单条超 4000 字截断并标 `truncated`）；
+  - `injections` 复用 `lorebook::Position`（`after_system` / `before_chat` / `depth` / `before_end`），
+    拼成一册**临时世界书**（`constant_active`）递进子会话的 `SessionConfig.lorebook`——只作用于这一次，不落库；
+  - `SubAgentHost` trait：`ids / dispatch / list / read`。
+- **宿主（FFI `crates/ffi/src/subagent.rs`）**：
+  - 阻塞：`run_session_turn_with_attachments` 同步跑一轮子会话，回
+    `{status:"done", conversation_id, rounds, tokens, truncated, reply, changes[]}`（D373 契约：全文留在子会话）；
+  - 后台：进程级 job 表 + 线程，立刻回 `{status:"running", job_id, conversation_id}`；
+    跑完往**父会话**写一条 `SourceTag::Watch` 的可见 notice（「后台子助手「x」跑完了…」），
+    下一轮请求里它也在上下文里；并发上限按父会话 2，超了明确拒绝；
+  - 子会话：`new` 新建（标题「子助手 · <id>」，assistant 记为 callId）/ `reuse` 取该子助手最近一条 /
+    `conversation:<id>` 直认；
+  - **深度只到 1**：子会话 `SessionConfig.sub_agent = None`、`policy.enable_sub_agent(false)`、
+    工具面只有 `ToolRegistry::read_only_files()`（读 / 列 / 找 / 搜）；
+  - 子会话自己锁了模型就用它的 provider/key/model，否则跟父这一轮同一份。
+- **Kotlin**：`ToolGroups` 多一组「子 AGENT」（派遣子助手 / 列子会话消息 / 读子会话正文）。
+- **单测**：core `subagent.rs` 9 条（阻塞回执形状、后台 job_id、注入解析与拒绝、临时世界书、未知 id、
+  没宿主、能力位关着、list/read 形状、工具名）；ffi `specs_carry_session_and_model_override`。
+- 还没做：后台任务的取消（走现有 kills，下一轮接）；真机未验（verification-sheet 207–209）。

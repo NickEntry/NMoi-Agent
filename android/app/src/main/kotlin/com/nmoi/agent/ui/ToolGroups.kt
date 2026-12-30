@@ -17,6 +17,7 @@ private val GROUPS: List<Pair<String, List<String>>> = listOf(
     "写" to listOf("write_file", "edit_file", "edit_unit"),
     "语音" to listOf("Voice-Caps", "Speak", "Transcribe"),
     "命令" to listOf("System-Shell", "WorkSpace-EnvirShell", "Session-Files"),
+    "子 AGENT" to listOf("sub_agent", "sub_agent_list", "sub_agent_read"),
 )
 
 internal fun toolGroups(names: List<String>): List<ToolGroup> {
@@ -57,6 +58,9 @@ internal fun toolDisplayName(name: String): String = when (name) {
     "Voice-Caps" -> "语音能力"
     "Speak" -> "文字转语音"
     "Transcribe" -> "语音转文字"
+    "sub_agent" -> "派遣子助手"
+    "sub_agent_list" -> "列子会话消息"
+    "sub_agent_read" -> "读子会话正文"
     else -> name
 }
 
