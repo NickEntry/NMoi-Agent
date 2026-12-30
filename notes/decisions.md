@@ -14020,3 +14020,52 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   release **19,261,076 / 37e8490abef40ce6d013602da7092e6539568723455652e857940e98544c3dd5**；
   七样/四件齐全、`cmp` 一致、JNI 124、签名不变。
 - 还没做：多端点与模型级 KEY 本身（本轮只修现有池的删除 + 预览）。
+
+## D644 多端点供应商 + API 路径 + 模型级覆盖 + Vertex（2026-12-29）
+
+用户 2026-12-29 已点头照 `/workspace/preview/model-endpoints-preview.html` 改；按
+`notes/design/multi-endpoint-and-subagent-plan.md` §3 阶段 A 做。
+
+- **文案**：`ProviderKinds.ALL` 的 label 改「OPENAI兼容」「OPENAI(Response)」，并加 `vertex`（「Vertex AI」）。
+  单端点仍是四选一（`ProviderKinds.SINGLE`，不含 Vertex——它要项目 / 区域两个字段）；多端点是五选多。
+- **API 路径**（单端点也补上）：
+  - core `ProviderConfig` 加 `api_path: Option<String>` 与 `project` / `region`（Vertex 用）；
+    `chat_url_with` 优先用 `api_path`，`{model}` / `{project}` / `{region}` 占位替换，少写前导斜杠自动补；
+    Gemini / Vertex 流式把 `:generateContent` 换成 `:streamGenerateContent?alt=sse`
+    （自定义路径里没有这一截就原样用）。
+  - `base_url` 仍自带版本段（`/v1`、`/v1beta`），默认路径不带版本前缀（Anthropic 是 `/messages`）。
+  - FFI：`parse_provider_kind` 认 `vertex`；`parse_config` / `parse_model_target` / `nmoi_complete_json` /
+    `compress::provider_of` 四处都透传 `api_path` / `project` / `region`。
+  - Kotlin：`ProviderEntry.apiPath`；供应商编辑页单端点加「API 路径」输入框（切类型时填默认值）。
+- **多端点**：
+  - 存储：`ProviderEntry.multiEndpoint` / `endpoints: List<ProviderEndpoint>`；`settings(provider,<id>)` 里写
+    `multi_endpoint: true` 与 `endpoints: [{kind, base_url, api_path, key_mode, project, region}]`；
+    老字段 `kind / base_url / api_path` 保留（单端点）。
+  - 端点 KEY 的作用域是**算出来的**（`ep:<供应商 id>:<类型>`），不另存 `key_id / pool_id`——存两份迟早对不上。
+  - Vault：`KeyScopes`（`provider:<id>` / `ep:<id>:<kind>` / `model:<id>/<model>`）；供应商级沿用老文件名
+    （升级不用重填），端点 / 模型走 `scopeFileName`（整段十六进制，太长用 sha256）：
+    `epkey-` / `eppool-` / `mkey-` / `mpool-`（前缀与计划稿的 `endpoint-` / `pool-<id>-<kind>` 不同：
+    `pool-<id>-<kind>` 会与「id 里带横杠的供应商」的池撞名）。
+  - `KeyPool` 参数从 `providerId` 泛化成 `scope`；`KeyPoolScreen` 同步。`MainActivity` 的 `Route.ProviderKeys`
+    删掉，改成供应商编辑页 / 模型编辑页里的**页内浮层**——推路由会把这一页的草稿状态丢掉。
+  - 删端点：清它自己的单 Key + 池；删供应商：清端点 + 模型的自定义与 Key；启动 `Vault.pruneScopes` 再对一遍账。
+- **端点解析**（`EndpointResolver`，纯函数）：单端点「跟随供应商设置」；多端点只配一个 = 该端点独有；
+  多个按 ① Gemini（名字含 gemini / gemma）② Anthropic 且名字含 claude ③ OPENAI(Response) ④ OPENAI兼容
+  ⑤ Vertex；都没有 = 无端点（`no_endpoint` 明确报错，不发到错端点）。发请求前现算，不落库。
+- **模型级覆盖**（`ModelPrefs` 扩成四个前缀）：`endpoint.` / `api_path.` / `key_mode.` + 原 `thinking.`；
+  `storedTargets` 只看 `thinking.`（不然迁移会以为思考强度已设过）；`clearModel` / `clearProvider` / `prune`
+  四种一起收。模型编辑页新增「端点」页签：端点类型只读（+ 原因）、三个自定义开关（打开才显示输入框）、
+  自定义 KEY 的单 Key / 多 Key（多 Key 走同一个池页，scope=`model:<id>/<model>`）、实际请求预览。
+- **统一出口** `ProviderWire.of(context, provider, modelId)` → `{kind, base_url, api_path, project, region,
+  api_key, why}`；聊天 / 重试（`TurnRepository`）、摘要（`summaryJson`）、压缩（`CompressRunner`）、
+  角色旁路（`RoleRunner`）、补描述（`NoteFiller`）全改走它；401/403 标错误用的是它给的
+  `poolScope` + `poolKeyId`。
+- **Vertex AI**：`ProviderKind::Vertex` → 请求体与流式解析跟 Gemini 同一套（`gemini_body` / `gemini_chunk` /
+  `gemini_complete` / `gemini_part` / `GeminiThinkingConfig`），鉴权改 `Authorization: Bearer <Access Token>`；
+  URL `…/projects/{project}/locations/{region}/publishers/google/models/{model}:generateContent`。
+  这轮只做「手填 Access Token」；服务账号 JSON → JWT 换 token 留到下一步。Vertex 不拉模型清单（`ModelCatalog` 直说）。
+- **单测**：core `api_path_overrides_the_default_suffix` / `gemini_stream_path_keeps_alt_sse` /
+  `vertex_url_carries_project_and_region` / `vertex_endpoint_uses_project_and_region_and_gemini_body`；
+  ffi `api_path_and_vertex_fields_reach_the_provider`；Kotlin `EndpointResolverTest`（10 条）+
+  `ModelPrefsTest` 加 3 条（四前缀识别 / 删模型清四种 / prune 收自定义）。
+- 还没做：服务账号 JSON→JWT；阶段 B 子 AGENT 工具；真机未验（verification-sheet 204–206）。

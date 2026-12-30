@@ -72,7 +72,27 @@ fn provider_of(root: &Value) -> Result<ProviderConfig, FfiError> {
             "`provider.base_url` 是空的：压缩要真的调一次模型",
         ));
     }
-    Ok(ProviderConfig::new(id, kind, base))
+    let mut config = ProviderConfig::new(id, kind, base);
+    // 自定义 API 路径与 Vertex 的项目 / 区域（D644）。
+    config.api_path = row
+        .get("api_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+    config.project = row
+        .get("project")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+    config.region = row
+        .get("region")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+    Ok(config)
 }
 
 fn build_job(

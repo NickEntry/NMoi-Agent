@@ -372,14 +372,22 @@ internal object TurnRepository {
         val temperature = assistant.temperature ?: model.temperature
         val maxTokens = assistant.maxTokens ?: model.maxTokens
 
-        // 多 Key 模式（D302）：从池里按策略挑一把；单 Key 还是那个唯一文件。
-        // 挑出来的 `id` 留着——401/403 回来时要标的就是这一把（D315）。
-        val picked = if (provider.multiKey) KeyPool.pick(context, provider.id) else null
-        val key = if (provider.multiKey) picked?.value else Vault.load(context, provider.id)
+        // 统一出口（D644）：端点解析 + 模型自定义 > 端点自定义 > 供应商级。
+        // 挑出来的池 key `id` 留着——401/403 回来时要标的就是这一把（D315）。
+        val wire = ProviderWire.of(context, provider, model.id)
+        if (wire == null) {
+            return@withContext Result.failure(
+                NmoiFfiException(
+                    "no_endpoint",
+                    "模型「${model.id}」没有可用的端点：这个供应商开着多端点，但没有端点能接它",
+                ),
+            )
+        }
+        val key = wire.apiKey
         // 只记"有没有"，不记内容也不记长度：长度也是信息。
         NLog.i(
             "Turn",
-            "会话 $sessionId 发往 ${provider.id}（${provider.kind}）模型 ${model.id} 带钥匙=${key != null}",
+            "会话 $sessionId 发往 ${provider.id}（${wire.kind}）模型 ${model.id} 带钥匙=${key != null}",
         )
 
         // 工作区：先建目录再绑。绑不上不是这一轮的致命错误——文件工具与命令不可用而已，
@@ -420,11 +428,7 @@ internal object TurnRepository {
                     .put("session", sessionId)
                     .put(
                         "provider",
-                        JSONObject()
-                            .put("id", provider.id)
-                            .put("kind", provider.kind)
-                            .put("base_url", provider.baseUrl.trim())
-                            .also { row -> if (key != null) row.put("api_key", key) },
+                        ProviderWire.providerJson(provider.id, wire),
                     )
                     .put("model", model.id)
                     // 词表（D492）：用户导入的 `tokenizer.json` 里，按条目顺序第一个命中的那份。
@@ -745,7 +749,11 @@ internal object TurnRepository {
                         // 401/403 = 这把钥匙不行（D315）：标上，下一轮换一把。
                         val refused = (error as? NmoiFfiException)?.status?.takeIf { it == 401 || it == 403 }
                         if (refused != null) {
-                            picked?.let { key -> KeyPool.markError(context, provider.id, key.id) }
+                            val scope = wire.poolScope
+                            val keyId = wire.poolKeyId
+                            if (scope != null && keyId != null) {
+                                KeyPool.markError(context, scope, keyId)
+                            }
                         }
                     }
             }
@@ -784,20 +792,9 @@ internal object TurnRepository {
     private suspend fun summaryJson(context: Context, databasePath: String): JSONObject? {
         val (provider, model) = RoleRunner.target(context, databasePath, ModelRole.Summary)
             ?: return null
-        val key = if (provider.multiKey) {
-            KeyPool.pick(context, provider.id)?.value
-        } else {
-            Vault.load(context, provider.id)
-        }
+        val wire = ProviderWire.of(context, provider, model) ?: return null
         return JSONObject()
-            .put(
-                "provider",
-                JSONObject()
-                    .put("id", provider.id)
-                    .put("kind", provider.kind)
-                    .put("base_url", provider.baseUrl.trim())
-                    .also { row -> if (!key.isNullOrBlank()) row.put("api_key", key) },
-            )
+            .put("provider", ProviderWire.providerJson(provider.id, wire))
             .put("model", model)
             .also { row ->
                 val thinking = AppSettings.roleThinking(context, ModelRole.Summary.key)

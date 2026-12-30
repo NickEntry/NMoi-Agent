@@ -176,6 +176,7 @@ pub fn default_thinking_field(context: &ThinkingContext) -> ThinkingField {
             ProviderKind::OpenAiResponses => ThinkingField::ResponsesReasoning,
             ProviderKind::Anthropic => ThinkingField::AnthropicEffort,
             ProviderKind::Gemini => ThinkingField::GeminiThinkingConfig,
+            ProviderKind::Vertex => ThinkingField::GeminiThinkingConfig,
             ProviderKind::OpenAiCompatible => ThinkingField::OpenAiEffort,
         },
     }

@@ -51,11 +51,11 @@ internal object CompressRunner {
         modelId: String,
         keepRecent: Int = KEEP_RECENT,
     ): Result<JSONObject> = withStorageHandle(databasePath) { handle ->
-        val key = if (provider.multiKey) {
-            KeyPool.pick(context, provider.id)?.value
-        } else {
-            Vault.load(context, provider.id)
-        }
+        // 统一出口（D644）：端点解析 + 模型 / 端点 / 供应商三级覆盖。
+        val wire = ProviderWire.of(context, provider, modelId)
+            ?: return@withStorageHandle Result.failure(
+                NmoiFfiException("no_endpoint", "模型「$modelId」没有可用的端点，压缩发不出去"),
+            )
         val config = JSONObject()
             .put("storage", handle)
             .put("session", sessionId)
@@ -64,14 +64,8 @@ internal object CompressRunner {
             // 用户看见的"移走 3 条"与真的移走的不是同一批。
             .put("manual", true)
             .put("model", modelId)
-            .put(
-                "provider",
-                JSONObject()
-                    .put("id", provider.id)
-                    .put("kind", provider.kind)
-                    .put("base_url", provider.baseUrl.trim()),
-            )
-        if (!key.isNullOrBlank()) config.put("api_key", key)
+            .put("provider", ProviderWire.providerJson(provider.id, wire))
+        if (!wire.apiKey.isNullOrBlank()) config.put("api_key", wire.apiKey)
         // 与 `plan` 同一份词表（D494）：两处各算一次、算出来不一样的话，
         // 用户按下的那条切点就和看见的那条不是一个位置。
         val tokenizer = if (modelId.isNotBlank()) tokenizerChoice(context, modelId) else null

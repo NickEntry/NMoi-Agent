@@ -200,3 +200,12 @@ Vertex 与 Gemini 同时在列时 Gemini 优先；只有 Vertex 列出就用 Ver
    `sub_agent_read(assistant_id, conversation_id, message_ids[])` → 正文（单条截断并标明）。
 5. **测试 / 验证**：core 单测（阻塞回包形状、injections 位置、list 首尾预览、深度 1 拒绝嵌套）；
    真机条目（阻塞派遣、后台派遣 + notice、list/read）。
+
+---
+
+## 四、落地状态
+
+- 阶段 A 已落（D644，2026-12-29）：1–6 全部完成（Vertex 只做「手填 Access Token」，服务账号 JSON → JWT 未做）。
+  与计划稿的两处出入：端点作用域 id 不落盘（算出来：`ep:<供应商 id>:<类型>`）；Vault 的端点 / 模型文件前缀用
+  `epkey-` / `eppool-` / `mkey-` / `mpool-`（`pool-<id>-<kind>` 会与 id 里带横杠的供应商池撞名）。
+- 阶段 B 未开始。

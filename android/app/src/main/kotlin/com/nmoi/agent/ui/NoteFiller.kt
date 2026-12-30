@@ -48,20 +48,10 @@ internal object NoteFiller {
         }
         val (provider, model) = RoleRunner.target(context, databasePath, ModelRole.Summary)
             ?: error("没有可用的模型：先去「模型角色 → 摘要」选一个")
-        val key = if (provider.multiKey) {
-            KeyPool.pick(context, provider.id)?.value
-        } else {
-            Vault.load(context, provider.id)
-        }
+        val wire = ProviderWire.of(context, provider, model)
+            ?: error("模型「$model」没有可用的端点")
         val target = JSONObject()
-            .put(
-                "provider",
-                JSONObject()
-                    .put("id", provider.id)
-                    .put("kind", provider.kind)
-                    .put("base_url", provider.baseUrl.trim())
-                    .also { row -> if (!key.isNullOrBlank()) row.put("api_key", key) },
-            )
+            .put("provider", ProviderWire.providerJson(provider.id, wire))
             .put("model", model)
             // 描述用哪种语言。眼下只有中文，将来换一个词就换一种——提示词里那一句
             // 就是接口（`note::scaffold`）。

@@ -139,4 +139,57 @@ class ModelPrefsTest {
         )
         assertEquals(listOf(StartupPlan.Migration("p1/m1", "high")), moves)
     }
+
+    // ---- 模型级自定义（D644）：端点 / 路径 / KEY 模式也认成"模型设置" ----
+
+    @Test
+    fun `四种前缀都认得出是哪个模型的`() {
+        assertEquals("p1/m1", ModelPrefs.modelOf("thinking.p1/m1"))
+        assertEquals("p1/m1", ModelPrefs.modelOf("endpoint.p1/m1"))
+        assertEquals("p1/m1", ModelPrefs.modelOf("api_path.p1/m1"))
+        assertEquals("p1/m1", ModelPrefs.modelOf("key_mode.p1/m1"))
+        // 别人的键照旧不认
+        assertNull(ModelPrefs.modelOf("theme"))
+        assertNull(ModelPrefs.modelOf("endpoint."))
+        assertNull(ModelPrefs.modelOf("endpoint.p1"))
+        // 模型 id 里带斜杠时，第一个斜杠是分隔符，后面整段是模型
+        assertEquals("p1/relay-a/Model", ModelPrefs.modelOf("endpoint.p1/relay-a/Model"))
+    }
+
+    @Test
+    fun `删一个模型要把它四种键一起收掉`() {
+        val keys = listOf(
+            "thinking.p1/m1",
+            "endpoint.p1/m1",
+            "api_path.p1/m1",
+            "key_mode.p1/m1",
+            "endpoint.p1/m2",
+            "theme",
+        )
+        assertEquals(
+            listOf(
+                "thinking.p1/m1",
+                "endpoint.p1/m1",
+                "api_path.p1/m1",
+                "key_mode.p1/m1",
+            ),
+            ModelPrefs.keysOf(keys, "p1/m1"),
+        )
+    }
+
+    @Test
+    fun `清理也会收掉模型级自定义，不碰别人的键`() {
+        val keys = listOf(
+            "thinking.p1/m1", // 还在
+            "endpoint.p1/m2", // 模型删了
+            "api_path.p2/m1", // 供应商删了
+            "key_mode.p2/m1", // 同上
+            "theme",
+        )
+        val stale = ModelPrefs.staleKeys(keys, alive = setOf("p1/m1"))
+        assertEquals(
+            listOf("endpoint.p1/m2", "api_path.p2/m1", "key_mode.p2/m1"),
+            stale,
+        )
+    }
 }

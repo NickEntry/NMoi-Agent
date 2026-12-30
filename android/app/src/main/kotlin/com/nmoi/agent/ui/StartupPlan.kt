@@ -21,6 +21,8 @@ internal object StartupPlan {
         val migratedPrefs: Int = 0,
         /** 清掉了几格跟着模型走的设置。 */
         val prunedPrefs: Int,
+        /** 清掉几个失效的端点 / 模型密钥文件（D644）。 */
+        val prunedKeys: Int = 0,
         /** 指向已不存在的模型的助手：`助手名 → 它要的 provider/model`。 */
         val staleAssistants: List<Pair<String, String>>,
         /** 供应商与模型读失败的原因；null = 读到了。 */
@@ -33,12 +35,13 @@ internal object StartupPlan {
          */
         fun summary(): String = when {
             failure != null -> "$failure（这一轮没做任何清理）"
-            staleAssistants.isEmpty() && prunedPrefs == 0 && migratedPrefs == 0 ->
+            staleAssistants.isEmpty() && prunedPrefs == 0 && migratedPrefs == 0 && prunedKeys == 0 ->
                 "供应商与模型已加载：$models 个模型，设置对得上"
             else -> buildString {
                 append("供应商与模型已加载：$models 个模型")
                 if (migratedPrefs > 0) append("，把 $migratedPrefs 条助手设置搬进了模型")
                 if (prunedPrefs > 0) append("，清掉 $prunedPrefs 条失效的模型设置")
+                if (prunedKeys > 0) append("，清掉 $prunedKeys 个失效的密钥文件")
                 if (staleAssistants.isNotEmpty()) {
                     append("，${staleAssistants.size} 个助手指向的模型不在了（")
                     append(staleAssistants.take(3).joinToString("；") { "${it.first} → ${it.second}" })

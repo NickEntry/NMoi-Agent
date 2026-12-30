@@ -72,6 +72,17 @@ internal object StartupCheck {
             // 3) 有了 alive 才敢清。
             val pruned = ModelPrefs.prune(context, alive)
 
+            // 3b) 端点 / 模型级的密钥文件（D644）：只留现存的那些作用域。
+            //     供应商级的 `provider-*.bin` / `pool-*.bin` 不在这里动。
+            val aliveScopes = buildSet {
+                for (provider in providers.rows) {
+                    add(KeyScopes.provider(provider.id))
+                    provider.endpoints.forEach { add(KeyScopes.endpoint(provider.id, it.kind)) }
+                    provider.models.forEach { add(KeyScopes.model(provider.id, it.id)) }
+                }
+            }
+            val prunedKeys = Vault.pruneScopes(context, aliveScopes)
+
             // 4) 助手指向的模型还在不在。**只报不改。**
             val wanted = assistants.map { row -> row.name to "${row.providerId}/${row.modelId}" }
             val stale = StartupPlan.stale(wanted, alive)
@@ -80,10 +91,11 @@ internal object StartupCheck {
                 models = alive.size,
                 migratedPrefs = migrations.size,
                 prunedPrefs = pruned,
+                prunedKeys = prunedKeys,
                 staleAssistants = stale,
             )
             // 有东西被清、或者有助手已经指不到模型：这两样都该被看见，所以是 warn。
-            if (stale.isEmpty() && pruned == 0) {
+            if (stale.isEmpty() && pruned == 0 && prunedKeys == 0) {
                 NLog.i("Startup", report.summary())
             } else {
                 NLog.w("Startup", report.summary())

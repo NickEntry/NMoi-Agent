@@ -41,6 +41,11 @@ internal object ModelCatalog {
         if (base.isEmpty()) {
             return Fetched(emptyList(), 0, 0, "先填 API Base URL")
         }
+        // Vertex AI（D644）：模型清单不在 `{base}/models` 上（那是 Gemini 的形状），
+        // 这里不猜地址——直说，用户手填模型 ID 就行。
+        if (kind == ProviderKinds.WIRE_VERTEX) {
+            return Fetched(emptyList(), 0, 0, "Vertex AI 这里不拉模型清单：模型 ID 手填")
+        }
         val started = System.currentTimeMillis()
         val gemini = kind == ProviderKinds.WIRE_GEMINI
         val url = buildString {

@@ -397,7 +397,6 @@ internal fun ProviderEditScreen(
      * 用户还以为自己点错了。
      */
     focusModelId: String? = null,
-    onOpenKeys: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -408,6 +407,19 @@ internal fun ProviderEditScreen(
     var name by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf(ProviderKinds.DEFAULT) }
     var baseUrl by remember { mutableStateOf("") }
+    /** 单端点的自定义 API 路径（D644）。空 = 按类型给默认值。 */
+    var apiPath by remember { mutableStateOf("") }
+    /** 多端点开关与各端点（D644）。 */
+    var multiEndpoint by remember { mutableStateOf(false) }
+    var endpoints by remember { mutableStateOf(listOf<EndpointDraft>()) }
+    /** 端点自己的单 Key 草稿 / 已存提示 / 池里的把数：键都是端点类型。 */
+    var endpointKeyDrafts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var endpointKeyHints by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var endpointPools by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var endpointNotes by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var testingKind by remember { mutableStateOf<String?>(null) }
+    /** 多 Key 管理页（D644 起是页内浮层）：null = 没开；值是作用域。 */
+    var poolScope by remember { mutableStateOf<String?>(null) }
     var models by remember { mutableStateOf(listOf<ProviderModel>()) }
     var activeModel by remember { mutableStateOf("") }
     /** 每个模型每个字段的来源（D201）：只用来在界面上挂徽标，落盘由仓库那边再算一遍。 */
@@ -553,7 +565,7 @@ internal fun ProviderEditScreen(
         if (ids.isEmpty()) return
         val gone = ids.toSet()
         // 跟着模型走的设置一起清（D435），与单条删除同一条规矩。
-        gone.forEach { modelId -> ModelPrefs.clearModel(context, id, modelId) }
+        gone.forEach { modelId -> ProviderWire.clearModel(context, id, modelId) }
         models = models.filterNot { it.id in gone }
         sources = sources - gone
         if (activeModel in gone) activeModel = models.firstOrNull()?.id.orEmpty()
@@ -570,6 +582,31 @@ internal fun ProviderEditScreen(
                     name = entry.name
                     kind = entry.kind
                     baseUrl = entry.baseUrl
+                    apiPath = entry.apiPath.ifBlank { ProviderKinds.defaultPath(entry.kind) }
+                    multiEndpoint = entry.multiEndpoint
+                    endpoints = entry.endpoints.map { endpoint ->
+                        EndpointDraft(
+                            kind = endpoint.kind,
+                            baseUrl = endpoint.baseUrl,
+                            apiPath = endpoint.apiPath.ifBlank { ProviderKinds.defaultPath(endpoint.kind) },
+                            customKey = endpoint.keyMode != EndpointKeyModes.INHERIT,
+                            multiKey = endpoint.keyMode == EndpointKeyModes.MULTI,
+                            project = endpoint.project,
+                            region = endpoint.region,
+                        )
+                    }
+                    // 端点密钥的已存提示：解密在 IO 上做（一次几十毫秒，主线程会掉帧）。
+                    val kinds = entry.endpoints.map { it.kind }
+                    scope.launch {
+                        val hints = withContext(Dispatchers.IO) {
+                            kinds.associateWith { endpointKind ->
+                                Vault.loadScope(context, KeyScopes.endpoint(entry.id, endpointKind))
+                                    ?.let(::maskSecret)
+                                    .orEmpty()
+                            }
+                        }
+                        endpointKeyHints = hints
+                    }
                     models = entry.models
                     activeModel = entry.activeModel
                     sources = entry.fieldSources
@@ -587,7 +624,11 @@ internal fun ProviderEditScreen(
             )
             keyOnDisk = withContext(Dispatchers.IO) { ProviderRepository.hasKey(context, providerId) }
             poolKeys = withContext(Dispatchers.IO) {
-                if (providerId != null) KeyPool.load(context, providerId).keys.size else 0
+                if (providerId != null) {
+                    KeyPool.load(context, KeyScopes.provider(providerId)).keys.size
+                } else {
+                    0
+                }
             }
             keyHint = withContext(Dispatchers.IO) {
                 ProviderRepository.keyHint(context, providerId)
@@ -602,12 +643,26 @@ internal fun ProviderEditScreen(
             .map { it.copy(id = it.id.trim()) }
             .filter { it.id.isNotEmpty() }
             .distinctBy { it.id }
+        val cleanedEndpoints = endpoints.map { it.toEndpoint() }
+        val endpointMissing = cleanedEndpoints.firstOrNull {
+            !it.baseUrl.startsWith("http://") && !it.baseUrl.startsWith("https://")
+        }
         when {
             name.isBlank() -> {
                 if (announce) notice = "给它起个名字（列表里认这一栏）"
                 return
             }
-            !baseUrl.startsWith("http://") && !baseUrl.startsWith("https://") -> {
+            multiEndpoint && cleanedEndpoints.isEmpty() -> {
+                if (announce) notice = "多端点：先在上面勾一个或多个类型"
+                return
+            }
+            multiEndpoint && endpointMissing != null -> {
+                if (announce) {
+                    notice = "${ProviderKinds.label(endpointMissing.kind)} 的 API Base URL 要以 http:// 或 https:// 开头"
+                }
+                return
+            }
+            !multiEndpoint && !baseUrl.startsWith("http://") && !baseUrl.startsWith("https://") -> {
                 if (announce) notice = "API Base URL 要以 http:// 或 https:// 开头"
                 return
             }
@@ -621,6 +676,9 @@ internal fun ProviderEditScreen(
             name = name.trim(),
             kind = kind,
             baseUrl = baseUrl.trim(),
+            apiPath = apiPath.trim(),
+            multiEndpoint = multiEndpoint,
+            endpoints = cleanedEndpoints,
             models = cleaned,
             activeModel = chosen,
             multiKey = multiKey,
@@ -670,10 +728,63 @@ internal fun ProviderEditScreen(
 
     // 改一格就落一格（用户 2026-11-10）：这一页只给"新建"留一颗「保存」。
     // 300 ms 跟输入框自动保存同一套；模型编辑页开着的时候不动手，免得两份改动互相盖。
-    LaunchedEffect(name, kind, baseUrl, multiKey, enabled, models, activeModel, autoSaved, formLoaded) {
+    LaunchedEffect(
+        name,
+        kind,
+        baseUrl,
+        apiPath,
+        multiEndpoint,
+        endpoints,
+        multiKey,
+        enabled,
+        models,
+        activeModel,
+        autoSaved,
+        formLoaded,
+    ) {
         if (!autoSaved || !formLoaded || modelDraft != null) return@LaunchedEffect
         delay(300)
         persist(announce = false, includeKey = false)
+    }
+
+    // 端点自己的单 Key（D644）：停手 800 ms 就写进那个端点的 vault 作用域。
+    // 与供应商级那条同一个做法：不走 persist（那边不清输入框）。
+    LaunchedEffect(endpointKeyDrafts, autoSaved, formLoaded) {
+        if (!autoSaved || !formLoaded) return@LaunchedEffect
+        val pending = endpointKeyDrafts.filterValues { it.isNotBlank() }
+        if (pending.isEmpty()) return@LaunchedEffect
+        delay(800)
+        for ((endpointKind, secret) in pending) {
+            val epScope = KeyScopes.endpoint(id, endpointKind)
+            withContext(Dispatchers.IO) { Vault.saveScope(context, epScope, secret.trim()) }.fold(
+                onSuccess = {
+                    endpointKeyDrafts = endpointKeyDrafts - endpointKind
+                    val hint = withContext(Dispatchers.IO) {
+                        Vault.loadScope(context, epScope)?.let(::maskSecret)
+                    }
+                    endpointKeyHints = endpointKeyHints + (endpointKind to hint.orEmpty())
+                },
+                onFailure = {
+                    notice = "${ProviderKinds.label(endpointKind)} 的密钥没存进去：${it.message}"
+                },
+            )
+        }
+    }
+
+    // 多 Key 管理页关掉之后（或端点变了）：把每个端点池里的把数重新读一遍。
+    LaunchedEffect(poolScope, endpoints.map { it.kind }) {
+        if (providerId == null) return@LaunchedEffect
+        val counts = withContext(Dispatchers.IO) {
+            endpoints.associate { endpoint ->
+                endpoint.kind to KeyPool.load(context, KeyScopes.endpoint(id, endpoint.kind)).keys.size
+            }
+        }
+        endpointPools = counts
+        poolKeys = if (multiKey) {
+            withContext(Dispatchers.IO) { KeyPool.load(context, KeyScopes.provider(id)).keys.size }
+        } else {
+            poolKeys
+        }
     }
 
     // 密钥单独一条：它不走 persist（那边会把输入框清空，打字打到一半会被抹掉）。
@@ -710,7 +821,7 @@ internal fun ProviderEditScreen(
         scope.launch {
             val key = withContext(Dispatchers.IO) {
                 if (multiKey) {
-                    KeyPool.pick(context, id)?.value
+                    KeyPool.pick(context, KeyScopes.provider(id))?.value
                 } else {
                     keyDraft.trim().ifEmpty { Vault.load(context, id) }
                 }
@@ -745,6 +856,72 @@ internal fun ProviderEditScreen(
             NLog.i("Provider", "${reason}：拉回 ${fetched.ids.size} 个模型，等用户挑")
         }
     }
+
+    /** 多端点里勾 / 取消一个类型（D644）。取消时顺手把这个端点自己的单 Key 与池清掉。 */
+    fun toggleEndpoint(wire: String) {
+        if (endpoints.any { it.kind == wire }) {
+            endpoints = endpoints.filterNot { it.kind == wire }
+            endpointKeyDrafts = endpointKeyDrafts - wire
+            endpointKeyHints = endpointKeyHints - wire
+            endpointPools = endpointPools - wire
+            endpointNotes = endpointNotes - wire
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    val epScope = KeyScopes.endpoint(id, wire)
+                    Vault.clearScope(context, epScope)
+                    Vault.clearPoolScope(context, epScope)
+                }
+            }
+            notice = "移除了 ${ProviderKinds.label(wire)} 端点（它的单 Key 与池一起清掉了）"
+        } else {
+            endpoints = endpoints + EndpointDraft(kind = wire)
+        }
+    }
+
+    /** 某个端点的「测试连接」：用它自己的地址 / 类型 / KEY（D644）。 */
+    fun testEndpoint(draft: EndpointDraft) {
+        if (testingKind != null) return
+        val base = draft.baseUrl.trim()
+        if (!base.startsWith("http://") && !base.startsWith("https://")) {
+            notice = "先填 ${ProviderKinds.label(draft.kind)} 的 API Base URL（要以 http:// 或 https:// 开头）"
+            return
+        }
+        testingKind = draft.kind
+        scope.launch {
+            val key = withContext(Dispatchers.IO) {
+                when {
+                    !draft.customKey -> if (multiKey) {
+                        KeyPool.pick(context, KeyScopes.provider(id))?.value
+                    } else {
+                        keyDraft.trim().ifEmpty { Vault.load(context, id) }
+                    }
+                    draft.multiKey -> KeyPool.pick(context, KeyScopes.endpoint(id, draft.kind))?.value
+                    else -> endpointKeyDrafts[draft.kind]?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: Vault.loadScope(context, KeyScopes.endpoint(id, draft.kind))
+                }
+            }
+            val fetched = withContext(Dispatchers.IO) { ModelCatalog.fetch(base, draft.kind, key) }
+            testingKind = null
+            val line = if (fetched.ok) {
+                "通了：HTTP ${fetched.status} · ${fetched.ids.size} 个模型 · ${fetched.durationMs} ms"
+            } else {
+                "失败：" + (fetched.error ?: "HTTP ${fetched.status}")
+            }
+            endpointNotes = endpointNotes + (draft.kind to line)
+        }
+    }
+
+    // 表单此刻的形状（D644）：模型列表的端点徽标、模型编辑页的端点解析都用它。
+    val shape = ProviderEntry(
+        id = id,
+        name = name,
+        kind = kind,
+        baseUrl = baseUrl,
+        apiPath = apiPath,
+        multiEndpoint = multiEndpoint,
+        endpoints = endpoints.map { it.toEndpoint() },
+        multiKey = multiKey,
+    )
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -821,29 +998,110 @@ internal fun ProviderEditScreen(
                     }
 
                     GroupCard(modifier = Modifier.padding(top = 12.dp)) {
-                        SectionLabel("供应商类型", modifier = Modifier.padding(start = 14.dp, top = 12.dp))
-                        KindGrid(selected = kind, onSelect = { kind = it })
-                        Hint("决定请求体长什么样。选错了不会报错，只会回一段读不懂的话。")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "多端点",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "打开后，同一个供应商可以同时配多个端点（各一个 Base URL / API 路径 / KEY），模型按优先级落到对应端点",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            androidx.compose.material3.Switch(
+                                checked = multiEndpoint,
+                                onCheckedChange = { multiEndpoint = it },
+                            )
+                        }
                     }
 
                     GroupCard(modifier = Modifier.padding(top = 12.dp)) {
-                        SectionLabel("API Base URL", modifier = Modifier.padding(start = 14.dp, top = 12.dp))
-                        ProviderField(
-                            value = baseUrl,
-                            onChange = { baseUrl = it },
-                            placeholder = "https://example.com/v1",
-                            keyboard = KeyboardType.Uri,
-                            modifier = Modifier.padding(horizontal = 8.dp),
+                        SectionLabel(
+                            if (multiEndpoint) "供应商类型（可多选）" else "供应商类型",
+                            modifier = Modifier.padding(start = 14.dp, top = 12.dp),
                         )
-                        Hint("带不带 /v1 看供应商怎么说，这里不替你补。")
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TextAction(
-                                label = if (fetching) "测着…" else "测试连接",
-                                onClick = { pull("测试连接", merge = false) },
+                        if (multiEndpoint) {
+                            MultiKindGrid(
+                                selected = endpoints.map { it.kind },
+                                onToggle = { wire -> toggleEndpoint(wire) },
                             )
+                        } else {
+                            KindGrid(
+                                selected = kind,
+                                onSelect = { next ->
+                                    kind = next
+                                    apiPath = ProviderKinds.defaultPath(next)
+                                },
+                            )
+                        }
+                        Hint(
+                            if (multiEndpoint) {
+                                "每个选中的类型各配一个 Base URL / API 路径 / KEY；模型按优先级落到对应端点。"
+                            } else {
+                                "决定请求体长什么样。选错了不会报错，只会回一段读不懂的话。"
+                            },
+                        )
+                    }
+
+                    if (!multiEndpoint) {
+                        GroupCard(modifier = Modifier.padding(top = 12.dp)) {
+                            SectionLabel("API Base URL", modifier = Modifier.padding(start = 14.dp, top = 12.dp))
+                            ProviderField(
+                                value = baseUrl,
+                                onChange = { baseUrl = it },
+                                placeholder = "https://example.com/v1",
+                                keyboard = KeyboardType.Uri,
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                            )
+                            SectionLabel("API 路径", modifier = Modifier.padding(start = 14.dp, top = 8.dp))
+                            ProviderField(
+                                value = apiPath,
+                                onChange = { apiPath = it },
+                                placeholder = ProviderKinds.defaultPath(kind),
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                            )
+                            Hint("带不带 /v1 看供应商怎么说，这里不替你补。路径按类型给默认值，可以手改。")
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextAction(
+                                    label = if (fetching) "测着…" else "测试连接",
+                                    onClick = { pull("测试连接", merge = false) },
+                                )
+                            }
+                        }
+                    } else {
+                        endpoints.forEach { endpoint ->
+                            EndpointCard(
+                                draft = endpoint,
+                                keyDraft = endpointKeyDrafts[endpoint.kind].orEmpty(),
+                                keyHint = endpointKeyHints[endpoint.kind]?.takeIf { it.isNotBlank() },
+                                poolCount = endpointPools[endpoint.kind],
+                                note = endpointNotes[endpoint.kind],
+                                testing = testingKind == endpoint.kind,
+                                onDraft = { next ->
+                                    endpoints = endpoints.map { if (it.kind == next.kind) next else it }
+                                },
+                                onKeyDraft = { text ->
+                                    endpointKeyDrafts = endpointKeyDrafts + (endpoint.kind to text)
+                                },
+                                onTest = { testEndpoint(endpoint) },
+                                onOpenPool = { poolScope = KeyScopes.endpoint(id, endpoint.kind) },
+                                onRemove = { toggleEndpoint(endpoint.kind) },
+                            )
+                        }
+                        if (endpoints.isEmpty()) {
+                            Hint("还没选端点：先在上面勾一个或多个类型。")
                         }
                     }
 
@@ -875,7 +1133,7 @@ internal fun ProviderEditScreen(
                                         if (providerId == null) {
                                             notice = "先保存这一份，再往里放 key"
                                         } else {
-                                            onOpenKeys(id)
+                                            poolScope = KeyScopes.provider(id)
                                         }
                                     }
                                     .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
@@ -1024,7 +1282,7 @@ internal fun ProviderEditScreen(
                                         else -> {
                                             val count = modelSelected.size
                                             modelSelected.forEach { gone ->
-                                                ModelPrefs.clearModel(context, id, gone)
+                                                ProviderWire.clearModel(context, id, gone)
                                             }
                                             models = models.filterNot { it.id in modelSelected }
                                             sources = sources - modelSelected
@@ -1093,6 +1351,13 @@ internal fun ProviderEditScreen(
                                     current = model.id == activeModel,
                                     selecting = modelSelecting,
                                     selected = model.id in modelSelected,
+                                    endpoint = if (multiEndpoint) {
+                                        EndpointResolver.resolve(shape, model.id).endpoint
+                                            ?.let { ProviderKinds.label(it.kind) }
+                                            ?: "无端点"
+                                    } else {
+                                        null
+                                    },
                                     onSelect = {
                                         if (modelSelecting) {
                                             modelDeleteArmed = false
@@ -1123,7 +1388,7 @@ internal fun ProviderEditScreen(
                                         }
                                         // 跟着模型走的设置一起清（D435）：留着它，
                                         // 以后同名模型回来会继承一个用户没选过的档位。
-                                        ModelPrefs.clearModel(context, id, model.id)
+                                        ProviderWire.clearModel(context, id, model.id)
                                         notice = "删掉了 ${model.id}"
                                         persist()
                                     },
@@ -1249,8 +1514,9 @@ internal fun ProviderEditScreen(
             siblings = models.filterNot { it.id == draft.originalId }.map { it.id },
             // 来源徽标的"打开时那一份"：老数据没有这段，全是空的 → 一律「默认」。
             storedSources = sources[draft.originalId].orEmpty(),
+            provider = shape,
             onClose = { modelDraft = null },
-            onSave = { raw ->
+            onSave = { raw, overrides ->
                 // **新加的模型自动填参数**（用户 2026-10-31）：名字对得快照就补上
                 // 窗口/输出/能力位/价格，填进去的记成「推断」。
                 // 只补空的（`fill` 内部判空），所以用户手填的那几格一个字都不动。
@@ -1276,6 +1542,25 @@ internal fun ProviderEditScreen(
                 if (activeModel == draft.originalId || activeModel.isBlank()) {
                     activeModel = updated.id
                 }
+                // 模型级自定义（D644）：三项开关 + 单 Key 跟着这个模型落盘。
+                // 改过 id 的，旧 id 那几格一起清掉（不然换名之后旧设置还在库里躺着）。
+                if (draft.existing && draft.originalId != updated.id) {
+                    ProviderWire.clearModel(context, id, draft.originalId)
+                }
+                ModelPrefs.setEndpointBase(context, id, updated.id, overrides.baseUrl)
+                ModelPrefs.setApiPath(context, id, updated.id, overrides.apiPath)
+                ModelPrefs.setKeyMode(context, id, updated.id, overrides.keyMode)
+                if (overrides.keyDraft.isNotBlank()) {
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            Vault.saveScope(
+                                context,
+                                KeyScopes.model(id, updated.id),
+                                overrides.keyDraft,
+                            )
+                        }
+                    }
+                }
                 modelDraft = null
                 // 页顶那个 ✓ 就是「保存完毕」（真机反馈 2026-10-31：「自定义好像保存失败，
                 // 再点进编辑没看到」——以前它只写回这个表单，用户以为已经落库了）。
@@ -1284,6 +1569,16 @@ internal fun ProviderEditScreen(
                 // 提示行会说明差什么。
                 persist()
             },
+        )
+    }
+
+    // 多 Key 管理（D644）：页内浮层，压在编辑页上面——推路由会把这一页的草稿状态丢掉。
+    val openPool = poolScope
+    if (openPool != null) {
+        KeyPoolScreen(
+            context = context,
+            scope = openPool,
+            onBack = { poolScope = null },
         )
     }
 
@@ -1507,10 +1802,206 @@ private fun ProviderField(
     }
 }
 
-/** 两行两列的互斥选项（4 个 wire 形态全摆出来，不做下拉）。 */
+/**
+ * 多端点下的一张端点卡（D644）：Base URL、API 路径、测试连接、自定义 KEY。
+ *
+ * 自定义 KEY 关着 = 跟随供应商级 KEY（单 Key / 多 Key 池按供应商那一个开关走）；
+ * 打开之后可选单 Key / 多 Key 模式，两套数据独立（切模式不搬）。
+ */
+@Composable
+private fun EndpointCard(
+    draft: EndpointDraft,
+    keyDraft: String,
+    keyHint: String?,
+    poolCount: Int?,
+    note: String?,
+    testing: Boolean,
+    onDraft: (EndpointDraft) -> Unit,
+    onKeyDraft: (String) -> Unit,
+    onTest: () -> Unit,
+    onOpenPool: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    GroupCard(modifier = Modifier.padding(top = 12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = ProviderKinds.label(draft.kind),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            TextAction(label = "移除", danger = true, onClick = onRemove)
+        }
+        SectionLabel("API Base URL", modifier = Modifier.padding(start = 14.dp, top = 6.dp))
+        ProviderField(
+            value = draft.baseUrl,
+            onChange = { onDraft(draft.copy(baseUrl = it)) },
+            placeholder = "https://example.com/v1",
+            keyboard = KeyboardType.Uri,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+        SectionLabel("API 路径", modifier = Modifier.padding(start = 14.dp, top = 6.dp))
+        ProviderField(
+            value = draft.apiPath,
+            onChange = { onDraft(draft.copy(apiPath = it)) },
+            placeholder = ProviderKinds.defaultPath(draft.kind),
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+        if (draft.kind == ProviderKinds.WIRE_VERTEX) {
+            SectionLabel("项目 ID", modifier = Modifier.padding(start = 14.dp, top = 6.dp))
+            ProviderField(
+                value = draft.project,
+                onChange = { onDraft(draft.copy(project = it)) },
+                placeholder = "my-project",
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
+            SectionLabel("区域", modifier = Modifier.padding(start = 14.dp, top = 6.dp))
+            ProviderField(
+                value = draft.region,
+                onChange = { onDraft(draft.copy(region = it)) },
+                placeholder = "us-central1",
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
+            Hint("Vertex AI 的 KEY 填 Access Token（OAuth），走 Authorization: Bearer。")
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextAction(
+                label = if (testing) "测着…" else "测试连接",
+                onClick = onTest,
+            )
+            val line = note
+            if (line != null) {
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (line.startsWith("失败")) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+        }
+        RowDivider(leading = 14.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "自定义 KEY",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            androidx.compose.material3.Switch(
+                checked = draft.customKey,
+                onCheckedChange = { onDraft(draft.copy(customKey = it)) },
+            )
+        }
+        if (draft.customKey) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 12.dp, top = 2.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "多 Key 模式",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                androidx.compose.material3.Switch(
+                    checked = draft.multiKey,
+                    onCheckedChange = { onDraft(draft.copy(multiKey = it)) },
+                )
+            }
+            if (draft.multiKey) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenPool)
+                        .padding(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "多Key管理",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = if (poolCount == null || poolCount == 0) "还没放 key" else "$poolCount 把",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    Text(
+                        text = "›",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                SectionLabel("API KEY", modifier = Modifier.padding(start = 14.dp, top = 6.dp))
+                ProviderField(
+                    value = keyDraft,
+                    onChange = onKeyDraft,
+                    placeholder = if (keyHint == null) "填了才存；从不回显" else "留空 = 不换",
+                    secret = true,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
+                Hint(
+                    when {
+                        keyHint != null -> "已存：$keyHint。要换就在上面重填，留空不动它。"
+                        else -> "这个端点自己的单 Key，与池、与供应商级都是独立两份数据。"
+                    },
+                )
+            }
+        } else {
+            Hint("跟随供应商级 KEY（单 Key / 多 Key 池按下面的开关走）。")
+        }
+    }
+}
+
+/** 多端点里的一个端点草稿（D644）：表单态，保存时才变成 [ProviderEndpoint]。 */
+private data class EndpointDraft(
+    val kind: String,
+    val baseUrl: String = "",
+    val apiPath: String = ProviderKinds.defaultPath(kind),
+    val customKey: Boolean = false,
+    val multiKey: Boolean = false,
+    val project: String = "",
+    val region: String = "",
+) {
+    fun toEndpoint(): ProviderEndpoint = ProviderEndpoint(
+        kind = kind,
+        baseUrl = baseUrl.trim(),
+        apiPath = apiPath.trim(),
+        keyMode = when {
+            !customKey -> EndpointKeyModes.INHERIT
+            multiKey -> EndpointKeyModes.MULTI
+            else -> EndpointKeyModes.SINGLE
+        },
+        project = project.trim(),
+        region = region.trim(),
+    )
+}
+
+/** 两行两列的互斥选项（单端点 4 个 wire 形态全摆出来，不做下拉）。 */
 @Composable
 private fun KindGrid(selected: String, onSelect: (String) -> Unit) {
-    val rows = ProviderKinds.ALL.chunked(2)
+    val rows = ProviderKinds.SINGLE.chunked(2)
     Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
         rows.forEach { pair ->
             Row(modifier = Modifier.fillMaxWidth()) {
@@ -1520,6 +2011,27 @@ private fun KindGrid(selected: String, onSelect: (String) -> Unit) {
                         selected = kind.wire == selected,
                         modifier = Modifier.weight(1f),
                         onClick = { onSelect(kind.wire) },
+                    )
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/** 多端点：类型可多选（D644），选中的才出端点卡。 */
+@Composable
+private fun MultiKindGrid(selected: List<String>, onToggle: (String) -> Unit) {
+    val rows = ProviderKinds.ALL.chunked(2)
+    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+        rows.forEach { pair ->
+            Row(modifier = Modifier.fillMaxWidth()) {
+                pair.forEach { kind ->
+                    SegmentCell(
+                        label = if (kind.wire in selected) "✓ ${kind.label}" else kind.label,
+                        selected = kind.wire in selected,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onToggle(kind.wire) },
                     )
                 }
                 if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -1731,6 +2243,8 @@ private fun ModelRow(
     current: Boolean,
     selecting: Boolean,
     selected: Boolean,
+    /** 多端点下这个模型解析到的端点（D644）；单端点传 null。 */
+    endpoint: String?,
     onSelect: () -> Unit,
     onToggleSelect: () -> Unit,
     onEdit: () -> Unit,
@@ -1764,11 +2278,11 @@ private fun ModelRow(
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-                text = if (model.isChat) {
-                    model.summary
-                } else {
-                    "${ModelKinds.label(model.kind)} · ${model.summary}"
-                },
+                text = buildList {
+                    if (!model.isChat) add(ModelKinds.label(model.kind))
+                    if (endpoint != null) add(endpoint)
+                    add(model.summary)
+                }.joinToString(" · "),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 2.dp),
@@ -2048,6 +2562,14 @@ private fun RemoteModelsPage(
  * 来源徽标全靠这个判断（改了 = `自定义`，没改 = 库里记的 `推断` / `默认`）。
  * `stored == null` = 新加的模型：没有"上一份"可比，填了值的格子一律算自定义。
  */
+/** 模型级自定义（D644）：开关打开才落值，空 = 不覆盖。 */
+private data class ModelEndpointOverrides(
+    val baseUrl: String = "",
+    val apiPath: String = "",
+    val keyMode: String = "",
+    val keyDraft: String = "",
+)
+
 private data class ModelDraft(
     val stored: ProviderModel? = null,
     val model: ProviderModel = ProviderModel(id = ""),
@@ -2083,11 +2605,27 @@ private fun ModelEditPage(
     siblings: List<String>,
     /** 库里这个模型每个字段的来源（D201 第一片）。新模型是空的。 */
     storedSources: Map<String, FieldSource>,
+    /** 现在这份供应商（表单里的值）：端点解析与占位都用它（D644）。 */
+    provider: ProviderEntry,
     onClose: () -> Unit,
-    onSave: (ProviderModel) -> Unit,
+    onSave: (ProviderModel, ModelEndpointOverrides) -> Unit,
 ) {
     val context = LocalContext.current
     val base = draft.model
+    val providerId = provider.id
+    // 模型级自定义（D644）：三项开关 + 单 Key 草稿 + 池浮层。
+    var baseOn by remember { mutableStateOf(ModelPrefs.endpointBase(context, providerId, draft.originalId) != null) }
+    var baseValue by remember { mutableStateOf(ModelPrefs.endpointBase(context, providerId, draft.originalId).orEmpty()) }
+    var pathOn by remember { mutableStateOf(ModelPrefs.apiPath(context, providerId, draft.originalId) != null) }
+    var pathValue by remember { mutableStateOf(ModelPrefs.apiPath(context, providerId, draft.originalId).orEmpty()) }
+    var keyOn by remember { mutableStateOf(ModelPrefs.keyMode(context, providerId, draft.originalId) != null) }
+    var keyMulti by remember {
+        mutableStateOf(ModelPrefs.keyMode(context, providerId, draft.originalId) == EndpointKeyModes.MULTI)
+    }
+    var modelKeyDraft by remember { mutableStateOf("") }
+    var modelKeyHint by remember { mutableStateOf<String?>(null) }
+    var modelPoolCount by remember { mutableStateOf(0) }
+    var modelPoolOpen by remember { mutableStateOf(false) }
 
     var tab by remember { mutableStateOf(0) }
     var id by remember { mutableStateOf(base.id) }
@@ -2122,6 +2660,14 @@ private fun ModelEditPage(
     var remoteImages by remember { mutableStateOf(base.sendRemoteImages) }
     var builtinTools by remember { mutableStateOf(base.builtinTools) }
     var error by remember { mutableStateOf<String?>(null) }
+
+    // 模型级 KEY 的已存提示 / 池里的把数（D644）：换模型 id 或关掉池浮层时重读。
+    LaunchedEffect(providerId, id, modelPoolOpen) {
+        if (modelPoolOpen) return@LaunchedEffect
+        val scope = KeyScopes.model(providerId, id.trim())
+        modelKeyHint = withContext(Dispatchers.IO) { Vault.loadScope(context, scope)?.let(::maskSecret) }
+        modelPoolCount = withContext(Dispatchers.IO) { KeyPool.load(context, scope).keys.size }
+    }
 
     // 返回键先关这一层（后注册者优先，轮不到页面栈那条）。
     BackHandler(enabled = true) { onClose() }
@@ -2279,7 +2825,35 @@ private fun ModelEditPage(
                 error = "Header 名里不能有冒号或换行"
             }
 
-            else -> onSave(editingModel.copy(id = cleanId))
+            baseOn && baseValue.isBlank() -> {
+                tab = 3
+                error = "自定义 Base URL 打开了，地址还没填"
+            }
+
+            baseOn && !baseValue.trim().startsWith("http://") &&
+                !baseValue.trim().startsWith("https://") -> {
+                tab = 3
+                error = "自定义 Base URL 要以 http:// 或 https:// 开头"
+            }
+
+            pathOn && pathValue.isBlank() -> {
+                tab = 3
+                error = "自定义 API 路径打开了，路径还没填"
+            }
+
+            else -> onSave(
+                editingModel.copy(id = cleanId),
+                ModelEndpointOverrides(
+                    baseUrl = if (baseOn) baseValue.trim() else "",
+                    apiPath = if (pathOn) pathValue.trim() else "",
+                    keyMode = when {
+                        !keyOn -> ""
+                        keyMulti -> EndpointKeyModes.MULTI
+                        else -> EndpointKeyModes.SINGLE
+                    },
+                    keyDraft = if (keyOn && !keyMulti) modelKeyDraft.trim() else "",
+                ),
+            )
         }
     }
 
@@ -2309,7 +2883,7 @@ private fun ModelEditPage(
 
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                 Segmented(
-                    options = listOf("基本", "推理", "高级"),
+                    options = listOf("基本", "推理", "高级", "端点"),
                     selected = tab,
                     onSelect = { tab = it },
                 )
@@ -2815,11 +3389,217 @@ private fun ModelEditPage(
                             )
                         }
                     }
+                    3 -> {
+                        val pick = EndpointResolver.resolve(provider, id.trim())
+                        val endpoint = pick.endpoint
+                        val effBase = if (baseOn && baseValue.isNotBlank()) {
+                            baseValue.trim()
+                        } else {
+                            endpoint?.baseUrl?.trim().orEmpty()
+                        }
+                        val effPath = if (pathOn && pathValue.isNotBlank()) {
+                            pathValue.trim()
+                        } else {
+                            endpoint?.apiPath?.trim().orEmpty()
+                                .ifBlank { ProviderKinds.defaultPath(endpoint?.kind.orEmpty()) }
+                        }
+                        GroupCard(modifier = Modifier.padding(top = 6.dp)) {
+                            SectionLabel("端点类型", modifier = Modifier.padding(start = 14.dp, top = 12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (endpoint == null) "—" else ProviderKinds.label(endpoint.kind),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = pick.why,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                                Text(
+                                    text = if (provider.multiEndpoint) "按供应商端点解析" else "跟随供应商设置",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Hint(
+                                if (provider.multiEndpoint) {
+                                    "多端点下这里不给自由选：按优先级 / 独有算。要换地址用下面的自定义。"
+                                } else {
+                                    "单端点：请求发到供应商配的那个地址。要换地址用下面的自定义。"
+                                },
+                            )
+                        }
+
+                        GroupCard(modifier = Modifier.padding(top = 12.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "自定义 Base URL",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                androidx.compose.material3.Switch(
+                                    checked = baseOn,
+                                    onCheckedChange = { baseOn = it },
+                                )
+                            }
+                            if (baseOn) {
+                                ProviderField(
+                                    value = baseValue,
+                                    onChange = { baseValue = it },
+                                    placeholder = endpoint?.baseUrl?.trim().orEmpty().ifBlank { "https://…" },
+                                    keyboard = KeyboardType.Uri,
+                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                )
+                            }
+                            RowDivider(leading = 14.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "自定义 API 路径",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                androidx.compose.material3.Switch(
+                                    checked = pathOn,
+                                    onCheckedChange = { pathOn = it },
+                                )
+                            }
+                            if (pathOn) {
+                                ProviderField(
+                                    value = pathValue,
+                                    onChange = { pathValue = it },
+                                    placeholder = endpoint?.apiPath?.trim().orEmpty()
+                                        .ifBlank { ProviderKinds.defaultPath(endpoint?.kind.orEmpty()) },
+                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                )
+                            }
+                            RowDivider(leading = 14.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "自定义 KEY",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                androidx.compose.material3.Switch(
+                                    checked = keyOn,
+                                    onCheckedChange = { keyOn = it },
+                                )
+                            }
+                            if (keyOn) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 14.dp, end = 12.dp, top = 2.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "多 Key 模式",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    androidx.compose.material3.Switch(
+                                        checked = keyMulti,
+                                        onCheckedChange = { keyMulti = it },
+                                    )
+                                }
+                                if (keyMulti) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { modelPoolOpen = true }
+                                            .padding(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "多Key管理",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = if (modelPoolCount == 0) "还没放 key" else "$modelPoolCount 把",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(top = 2.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = "›",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Hint("池与单 Key 是两份独立数据：开关切回来，单 Key 还是原来那一把。")
+                                } else {
+                                    SectionLabel("API KEY", modifier = Modifier.padding(start = 14.dp, top = 6.dp))
+                                    ProviderField(
+                                        value = modelKeyDraft,
+                                        onChange = { modelKeyDraft = it },
+                                        placeholder = if (modelKeyHint == null) "填了才存；从不回显" else "留空 = 不换",
+                                        secret = true,
+                                        modifier = Modifier.padding(horizontal = 8.dp),
+                                    )
+                                    Hint(
+                                        if (modelKeyHint != null) {
+                                            "已存：$modelKeyHint。要换就在上面重填，留空不动它。"
+                                        } else {
+                                            "模型自定义 KEY 只给这个模型用；与端点 / 供应商级独立。"
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        GroupCard(modifier = Modifier.padding(top = 12.dp)) {
+                            SectionLabel("实际请求（预览）", modifier = Modifier.padding(start = 14.dp, top = 10.dp))
+                            Text(
+                                text = "POST ${effBase.trimEnd('/')}$effPath",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            )
+                            Hint("删模型 / 删供应商时，这里的三项自定义与 Key 池一起清掉。")
+                        }
+                    }
                 }
 
                 Spacer(Modifier.height(24.dp))
             }
         }
+    }
+
+    // 模型级多 Key 管理（D644）：页内浮层，保住这一页的草稿状态。
+    if (modelPoolOpen) {
+        KeyPoolScreen(
+            context = context,
+            scope = KeyScopes.model(providerId, id.trim()),
+            onBack = { modelPoolOpen = false },
+        )
     }
 }
 

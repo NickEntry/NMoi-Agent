@@ -1111,6 +1111,10 @@ fn auth_headers(request: &ChatRequest) -> Vec<(String, String)> {
             ("anthropic-version".into(), "2023-06-01".into()),
         ],
         ProviderKind::Gemini => vec![("x-goog-api-key".into(), key.as_str().to_string())],
+        // Vertex AI 的凭据是 OAuth 的 Access Token（D644）：走 Bearer，不是 query 里的 key。
+        ProviderKind::Vertex => {
+            vec![("authorization".into(), format!("Bearer {}", key.as_str()))]
+        }
     }
 }
 
@@ -1146,7 +1150,7 @@ pub fn build_body(request: &ChatRequest) -> Result<Value, ChatError> {
         ProviderKind::OpenAiCompatible => openai_body(request, &wire)?,
         ProviderKind::OpenAiResponses => responses_body(request, &wire)?,
         ProviderKind::Anthropic => anthropic_body(request, &wire)?,
-        ProviderKind::Gemini => gemini_body(request, &wire)?,
+        ProviderKind::Gemini | ProviderKind::Vertex => gemini_body(request, &wire)?,
     };
     request.thinking.apply(&mut body);
     // 速度（D402）：写不进去时**不改请求**，也不静默吞掉——`unsupported` 留给界面说原因。
@@ -1317,7 +1321,7 @@ pub fn builtin_tool_entry(kind: ProviderKind) -> Option<Value> {
             "type": "web_search_20250305",
             "name": "web_search",
         })),
-        ProviderKind::Gemini => Some(json!({"google_search": {}})),
+        ProviderKind::Gemini | ProviderKind::Vertex => Some(json!({"google_search": {}})),
     }
 }
 
@@ -1330,7 +1334,7 @@ pub fn builtin_tool_entry(kind: ProviderKind) -> Option<Value> {
 /// 所以那一支的判据是**二选一**，而且要让调用方知道选的是哪个——静默丢掉一边，
 /// 用户看到的是"我开了搜索，它没搜"或者"工具不调了"，两样都追不回来。
 pub fn builtin_coexists_with_custom(kind: ProviderKind) -> bool {
-    !matches!(kind, ProviderKind::Gemini)
+    !matches!(kind, ProviderKind::Gemini | ProviderKind::Vertex)
 }
 
 fn openai_body(
@@ -2656,6 +2660,43 @@ mod tests {
         // 空串当成没给：本地端点不该收到一个空 key
         openai.api_key = Some(ApiKey::new(""));
         assert!(auth_headers(&openai).is_empty());
+
+        // Vertex AI（D644）：Access Token 走 Bearer，不带 x-goog-api-key。
+        let mut vertex = request_with(
+            ProviderKind::Vertex,
+            "https://us-central1-aiplatform.googleapis.com/v1",
+        );
+        vertex.api_key = Some(ApiKey::new("ya29.token"));
+        let headers = auth_headers(&vertex);
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers[0].0, "authorization");
+        assert_eq!(headers[0].1, "Bearer ya29.token");
+    }
+
+    /// Vertex AI 的流式端点与请求体（D644）：Gemini 同形，路径换成 projects/…/publishers/…。
+    #[test]
+    fn vertex_endpoint_uses_project_and_region_and_gemini_body() {
+        let mut provider = ProviderConfig::new(
+            "v",
+            ProviderKind::Vertex,
+            "https://us-central1-aiplatform.googleapis.com/v1",
+        );
+        provider.project = Some("proj".into());
+        provider.region = Some("us-central1".into());
+        let request = ChatRequest::new(provider, "gemini-2.5-pro");
+        assert_eq!(
+            endpoint(&request),
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/proj/locations/us-central1/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+        );
+        let session = SessionId::new();
+        let mut with_turn = request.clone();
+        with_turn.messages = vec![message(session, 1, Role::User, "hi")];
+        let body = build_body(&with_turn).expect("Vertex 用 Gemini 那一套请求体");
+        assert!(
+            body.get("contents").is_some(),
+            "Gemini 形状的 contents 要在"
+        );
+        assert!(body.get("messages").is_none());
     }
 
     #[test]

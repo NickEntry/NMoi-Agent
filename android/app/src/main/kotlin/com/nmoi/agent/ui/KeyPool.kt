@@ -12,10 +12,13 @@ import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 一个供应商的一组 API Key（D302）。
+ * 一组 API Key（D302；D644 起按**作用域**分：供应商 / 某个端点 / 某个模型）。
  *
- * 与单 Key 是**两份数据**：单 Key 还是 `vault/provider-<id>.bin`，池在 `vault/keys-<id>.bin`。
- * 切换多 Key 开关不会把任何一边的内容搬到另一边——那是两套账号，混着用会花错人的钱。
+ * 与单 Key 是**两份数据**：单 Key 走 `vault/provider-<id>.bin`（或作用域自己的文件），
+ * 池走 `pool-*.bin`。切换多 Key 开关不会把任何一边的内容搬到另一边——那是两套账号，
+ * 混着用会花错人的钱。
+ *
+ * `scope` 是 [KeyScopes] 拼出来的那串（`provider:<id>` / `ep:<id>:<kind>` / `model:<id>/<model>`）。
  *
  * 轮询位置只存在内存里：那是"这次轮到谁"，不是数据，每发一条消息写一次加密文件不值。
  */
@@ -60,31 +63,31 @@ internal object KeyPool {
 
     fun saveLatest(
         context: Context,
-        providerId: String,
+        scope: String,
         pool: Pool,
         onFailure: ((String) -> Unit)? = null,
     ) {
-        latest[providerId] = pool
+        latest[scope] = pool
         writes.launch {
             writeLock.withLock {
-                val target = latest[providerId] ?: pool
-                save(context, providerId, target).onFailure {
+                val target = latest[scope] ?: pool
+                save(context, scope, target).onFailure {
                     onFailure?.invoke(it.message ?: "写不进去")
                 }
             }
         }
     }
 
-    fun load(context: Context, providerId: String): Pool {
-        val text = Vault.loadPool(context, providerId) ?: return Pool()
+    fun load(context: Context, scope: String): Pool {
+        val text = Vault.loadPoolScope(context, scope) ?: return Pool()
         return runCatching { decode(text) }.getOrElse {
             NLog.w("KeyPool", "多 Key 池读不出来（${it.javaClass.simpleName}），当成空的")
             Pool()
         }
     }
 
-    fun save(context: Context, providerId: String, pool: Pool): Result<Unit> =
-        Vault.savePool(context, providerId, encode(pool)).onFailure {
+    fun save(context: Context, scope: String, pool: Pool): Result<Unit> =
+        Vault.savePoolScope(context, scope, encode(pool)).onFailure {
             NLog.w("KeyPool", "多 Key 池写不进去：${it.message}")
         }
 
@@ -102,8 +105,8 @@ internal object KeyPool {
      */
     data class Picked(val id: String, val value: String)
 
-    fun pick(context: Context, providerId: String): Picked? {
-        val pool = load(context, providerId)
+    fun pick(context: Context, scope: String): Picked? {
+        val pool = load(context, scope)
         val healthy = pool.keys.filter { it.enabled && it.state == OK }
         val usable = healthy.ifEmpty { pool.keys.filter { it.enabled } }
         if (usable.isEmpty()) return null
@@ -111,8 +114,8 @@ internal object KeyPool {
         val chosen = if (pool.strategy == FIXED) {
             candidates.first()
         } else {
-            val index = (cursors[providerId] ?: 0) % candidates.size
-            cursors[providerId] = index + 1
+            val index = (cursors[scope] ?: 0) % candidates.size
+            cursors[scope] = index + 1
             candidates[index]
         }
         return Picked(chosen.id, chosen.value)
@@ -126,29 +129,29 @@ internal object KeyPool {
      *
      * 返回是否真的改了：同一个错标两次不重复写盘。
      */
-    fun markError(context: Context, providerId: String, keyId: String): Boolean {
-        val pool = load(context, providerId)
+    fun markError(context: Context, scope: String, keyId: String): Boolean {
+        val pool = load(context, scope)
         val row = pool.keys.firstOrNull { it.id == keyId } ?: return false
         if (row.state == ERROR) return false
         val next = pool.copy(
             keys = pool.keys.map { key -> if (key.id == keyId) key.copy(state = ERROR) else key },
         )
-        save(context, providerId, next).onFailure {
+        save(context, scope, next).onFailure {
             NLog.w("KeyPool", "标错误失败：${it.message}")
         }
         return true
     }
 
-    fun clear(context: Context, providerId: String) {
-        cursors.remove(providerId)
-        latest[providerId] = Pool()
+    fun clear(context: Context, scope: String) {
+        cursors.remove(scope)
+        latest[scope] = Pool()
         writes.launch {
             writeLock.withLock {
-                val target = latest[providerId]
+                val target = latest[scope]
                 if (target != null && target.keys.isNotEmpty()) {
-                    save(context, providerId, target)
+                    save(context, scope, target)
                 } else {
-                    Vault.clearPool(context, providerId)
+                    Vault.clearPoolScope(context, scope)
                 }
             }
         }

@@ -275,7 +275,7 @@ impl StreamParser {
             ProviderKind::OpenAiCompatible => Ok(self.openai_chunk(value)),
             ProviderKind::OpenAiResponses => Ok(self.responses_event(value, event_name)),
             ProviderKind::Anthropic => Ok(self.anthropic_event(value, event_name)),
-            ProviderKind::Gemini => Ok(self.gemini_chunk(value)),
+            ProviderKind::Gemini | ProviderKind::Vertex => Ok(self.gemini_chunk(value)),
         }
     }
 
@@ -792,7 +792,7 @@ pub fn parse_complete(kind: ProviderKind, value: &Value) -> Result<Completion, S
         ProviderKind::OpenAiCompatible => openai_complete(value),
         ProviderKind::OpenAiResponses => responses_complete(value),
         ProviderKind::Anthropic => anthropic_complete(value),
-        ProviderKind::Gemini => gemini_complete(value),
+        ProviderKind::Gemini | ProviderKind::Vertex => gemini_complete(value),
     }
 }
 

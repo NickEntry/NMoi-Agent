@@ -324,6 +324,11 @@ struct TurnInput {
     provider_id: String,
     provider_kind: ProviderKind,
     base_url: String,
+    /// 自定义 API 路径（D644）。空 = 按 kind 的默认值。
+    api_path: Option<String>,
+    /// Vertex AI 的项目 / 区域（D644）。
+    project: Option<String>,
+    region: Option<String>,
     api_key: Option<String>,
     model: String,
     user_text: String,
@@ -654,10 +659,11 @@ pub(crate) fn parse_provider_kind(text: &str) -> FfiResult<ProviderKind> {
         "openai_responses" => Ok(ProviderKind::OpenAiResponses),
         "anthropic" => Ok(ProviderKind::Anthropic),
         "gemini" => Ok(ProviderKind::Gemini),
+        "vertex" => Ok(ProviderKind::Vertex),
         other => Err(bad(
             "provider.kind",
             &format!(
-                "只能是 openai_compatible / openai_responses / anthropic / gemini，收到 `{other}`"
+                "只能是 openai_compatible / openai_responses / anthropic / gemini / vertex，收到 `{other}`"
             ),
         )),
     }
@@ -684,6 +690,9 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
     let kind_text = required_str(provider, "kind")?;
     let provider_kind = parse_provider_kind(&kind_text)?;
     let base_url = required_str(provider, "base_url")?;
+    let api_path = optional_str(provider, "api_path")?;
+    let project = optional_str(provider, "project")?;
+    let region = optional_str(provider, "region")?;
     let api_key = optional_str(provider, "api_key")?;
 
     let model = required_str(&root, "model")?;
@@ -734,6 +743,9 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
         provider_id,
         provider_kind,
         base_url,
+        api_path,
+        project,
+        region,
         api_key,
         model,
         user_text,
@@ -1214,6 +1226,9 @@ fn parse_files(text: &str) -> FfiResult<Vec<nmoi_core::message::FilePart>> {
 fn provider_config(input: &TurnInput) -> ProviderConfig {
     let mut provider =
         ProviderConfig::new(&input.provider_id, input.provider_kind, &input.base_url);
+    provider.api_path = input.api_path.clone();
+    provider.project = input.project.clone();
+    provider.region = input.region.clone();
     if !input.headers.is_empty() {
         provider.extra_headers = input.headers.clone();
     }
@@ -2850,6 +2865,26 @@ fn parse_model_target(row: &Value, key: &str) -> FfiResult<ModelTarget> {
         .map(str::trim)
         .filter(|key| !key.is_empty())
         .map(|key| nmoi_core::runtime::ApiKey::new(key.to_string()));
+    // API 路径与 Vertex 的项目 / 区域（D644）：模型级自定义也走这一条。
+    let mut config = ProviderConfig::new(id, kind, base);
+    config.api_path = provider
+        .get("api_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+    config.project = provider
+        .get("project")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+    config.region = provider
+        .get("region")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
     let thinking = thinking_setting(
         kind,
         row.get("thinking").and_then(Value::as_str).unwrap_or(""),
@@ -2861,13 +2896,7 @@ fn parse_model_target(row: &Value, key: &str) -> FfiResult<ModelTarget> {
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(str::to_string);
-    Ok((
-        ProviderConfig::new(id, kind, base),
-        model.to_string(),
-        api_key,
-        thinking,
-        system,
-    ))
+    Ok((config, model.to_string(), api_key, thinking, system))
 }
 
 /// 补工具描述（D577）。**手动触发、隔离请求**。
@@ -3046,12 +3075,14 @@ pub extern "C" fn nmoi_complete_json(config: *const c_char) -> *mut c_char {
             .map(|(role, text)| (*role, text.as_str()))
             .collect();
 
-        let mut request = ChatRequest::from_turns(
-            ProviderConfig::new(provider_id, kind, base_url),
-            model,
-            &turns,
-        )
-        .without_stream();
+        let api_path = optional_str(provider, "api_path")?;
+        let project = optional_str(provider, "project")?;
+        let region = optional_str(provider, "region")?;
+        let mut provider = ProviderConfig::new(provider_id, kind, base_url);
+        provider.api_path = api_path;
+        provider.project = project;
+        provider.region = region;
+        let mut request = ChatRequest::from_turns(provider, model, &turns).without_stream();
         if let Some(key) = api_key.as_deref() {
             if !key.trim().is_empty() {
                 request = request.api_key(key);
@@ -3588,6 +3619,49 @@ mod tests {
         blank["user_time_suffix"] = json!("  ");
         let input = parse(&blank.to_string()).expect("空串当没给");
         assert!(input.user_time_suffix.is_none());
+    }
+
+    /// 自定义 API 路径与 Vertex（D644）：三个字段要一路传到 `ProviderConfig` 上。
+    #[test]
+    fn api_path_and_vertex_fields_reach_the_provider() {
+        let mut root: Value = serde_json::from_str(&minimal()).unwrap();
+        root["provider"] = json!({
+            "id": "p1",
+            "kind": "vertex",
+            "base_url": "https://us-central1-aiplatform.googleapis.com/v1",
+            "api_path": "/projects/{project}/locations/{region}/publishers/google/models/{model}:generateContent",
+            "project": "proj",
+            "region": "us-central1",
+            "api_key": "ya29.token",
+        });
+        let input = parse(&root.to_string()).expect("vertex 该认");
+        assert_eq!(input.provider_kind, ProviderKind::Vertex);
+        let provider = provider_config(&input);
+        assert_eq!(
+            provider.api_path.as_deref(),
+            Some("/projects/{project}/locations/{region}/publishers/google/models/{model}:generateContent")
+        );
+        assert_eq!(provider.project.as_deref(), Some("proj"));
+        assert_eq!(provider.region.as_deref(), Some("us-central1"));
+        assert_eq!(
+            provider.chat_url("gemini-2.5-pro"),
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/proj/locations/us-central1/publishers/google/models/gemini-2.5-pro:generateContent"
+        );
+        assert_eq!(
+            provider.chat_url_stream("gemini-2.5-pro"),
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/proj/locations/us-central1/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+        );
+
+        // 单端点自定义路径：原样透传，不填就没有
+        let mut plain: Value = serde_json::from_str(&minimal()).unwrap();
+        plain["provider"]["api_path"] = json!("/custom/chat");
+        let input = parse(&plain.to_string()).expect("该过");
+        assert_eq!(
+            provider_config(&input).api_path.as_deref(),
+            Some("/custom/chat")
+        );
+        let bare = parse(&minimal()).expect("该过");
+        assert!(provider_config(&bare).api_path.is_none());
     }
 
     #[test]

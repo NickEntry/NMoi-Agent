@@ -147,7 +147,14 @@ internal object RoleRunner {
         if (providerId.isEmpty() || modelId.isEmpty()) return@withContext null
         val provider = ProviderRepository.load(databasePath, providerId).getOrNull()
             ?: return@withContext null
-        if (provider.baseUrl.isBlank()) return@withContext null
+        // 多端点（D644）：这个模型解析出来的端点要有地址，否则等于没配。
+        val pick = EndpointResolver.resolve(provider, modelId)
+        if (pick.endpoint == null) return@withContext null
+        if (ModelPrefs.endpointBase(context, providerId, modelId).isNullOrBlank() &&
+            pick.endpoint.baseUrl.isBlank()
+        ) {
+            return@withContext null
+        }
         provider to modelId
     }
 
@@ -171,8 +178,8 @@ internal object RoleRunner {
         // 于是同一段提示词能按档位分叉。没声明的原样留着，不猜。
         val systemText = PromptVars.compose(system, global, own)
         val merged = systemText?.let { PromptVars.fill(it, PromptVars.values(context, role)) }
-        val picked = if (provider.multiKey) KeyPool.pick(context, provider.id) else null
-        val key = if (provider.multiKey) picked?.value else Vault.load(context, provider.id)
+        val wire = ProviderWire.of(context, provider, model)
+            ?: error("模型「$model」没有可用的端点")
         // 这个角色自己的思考强度与世界书（D313）。世界书空集 = 一册都不带，老行为不变。
         val thinking = AppSettings.roleThinking(context, role.key).trim()
         val books = AppSettings.roleLorebooks(context, role.key)
@@ -182,14 +189,7 @@ internal object RoleRunner {
             LorebookStore.filterBy(LorebookStore.library(context), books).toString()
         }
         val config = JSONObject()
-            .put(
-                "provider",
-                JSONObject()
-                    .put("id", provider.id)
-                    .put("kind", provider.kind)
-                    .put("base_url", provider.baseUrl.trim())
-                    .also { row -> if (key != null) row.put("api_key", key) },
-            )
+            .put("provider", ProviderWire.providerJson(provider.id, wire))
             .put("model", model)
             .put("prompt", prompt)
             .also { row -> merged?.let { row.put("system", it) } }
@@ -224,7 +224,9 @@ internal object RoleRunner {
         val refused = (result.exceptionOrNull() as? NmoiFfiException)?.status
             ?.takeIf { it == 401 || it == 403 }
         if (refused != null) {
-            picked?.let { key -> KeyPool.markError(context, provider.id, key.id) }
+            val scope = wire.poolScope
+            val keyId = wire.poolKeyId
+            if (scope != null && keyId != null) KeyPool.markError(context, scope, keyId)
         }
         result.getOrThrow().optString("text").trim()
     }

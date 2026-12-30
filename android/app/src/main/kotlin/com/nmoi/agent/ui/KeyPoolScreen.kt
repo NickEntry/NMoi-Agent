@@ -46,24 +46,25 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun KeyPoolScreen(
     context: Context,
-    providerId: String,
+    /** 作用域（D644）：`provider:<id>` / `ep:<id>:<kind>` / `model:<id>/<model>`。 */
+    scope: String,
     onBack: () -> Unit,
 ) {
-    var pool by remember(providerId) { mutableStateOf(KeyPool.Pool()) }
+    var pool by remember(scope) { mutableStateOf(KeyPool.Pool()) }
     var notice by remember { mutableStateOf<String?>(null) }
     var draft by remember { mutableStateOf<KeyPool.Key?>(null) }
     var strategyOpen by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<KeyPool.Key?>(null) }
 
-    LaunchedEffect(providerId) {
-        pool = withContext(Dispatchers.IO) { KeyPool.load(context, providerId) }
+    LaunchedEffect(scope) {
+        pool = withContext(Dispatchers.IO) { KeyPool.load(context, scope) }
     }
 
     fun write(next: KeyPool.Pool) {
         pool = next
         // 写盘交给 KeyPool 串行化（最后一次赢）：连点删除时不会被上一次的快照盖回去。
-        KeyPool.saveLatest(context, providerId, next) { message ->
+        KeyPool.saveLatest(context, scope, next) { message ->
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 notice = "没存上：$message"
             }
@@ -260,7 +261,7 @@ internal fun KeyPoolScreen(
             onCancel = { confirmClear = false },
             onConfirm = {
                 confirmClear = false
-                KeyPool.clear(context, providerId)
+                KeyPool.clear(context, scope)
                 pool = KeyPool.Pool()
             },
         )

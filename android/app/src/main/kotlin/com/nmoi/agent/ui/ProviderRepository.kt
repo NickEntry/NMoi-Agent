@@ -163,6 +163,12 @@ internal data class ProviderEntry(
     val name: String = "",
     val kind: String = ProviderKinds.DEFAULT,
     val baseUrl: String = "",
+    /** 单端点的自定义 API 路径（D644）。空 = 按类型给默认值。 */
+    val apiPath: String = "",
+    /** 多端点开关（D644）：开着时 `endpoints` 里每个类型一张卡，按优先级解析。 */
+    val multiEndpoint: Boolean = false,
+    /** 多端点下的各端点（D644）。每个端点自己的 Base URL / 路径 / KEY 模式。 */
+    val endpoints: List<ProviderEndpoint> = emptyList(),
     val models: List<ProviderModel> = emptyList(),
     val activeModel: String = "",
     /**
@@ -193,8 +199,35 @@ internal data class ProviderEntry(
         get() = models.firstOrNull { it.id == activeModel } ?: models.firstOrNull()
 
     /** 能不能发请求：有端点、有模型。密钥不参与判定——本地端点可以不带钥匙。 */
-    val isRunnable: Boolean get() = baseUrl.isNotBlank() && model != null
+    val isRunnable: Boolean
+        get() = (if (multiEndpoint) endpoints.any { it.baseUrl.isNotBlank() } else baseUrl.isNotBlank()) &&
+            model != null
 }
+
+/** 端点级 KEY 的三种来法（D644）。 */
+internal object EndpointKeyModes {
+    /** 跟随供应商级（单 Key 或池，按供应商那一个开关走）。 */
+    const val INHERIT = "inherit"
+    const val SINGLE = "single"
+    const val MULTI = "multi"
+}
+
+/**
+ * 多端点里的一个端点（D644）。
+ *
+ * `keyMode` 决定 KEY 从哪来：`inherit`（供应商级）/ `single`（这个端点自己的单 Key，
+ * Vault 作用域 `ep:<id>:<kind>`）/ `multi`（这个端点自己的池）。单 Key 与池是两份数据，
+ * 切模式不搬。
+ */
+internal data class ProviderEndpoint(
+    val kind: String,
+    val baseUrl: String = "",
+    val apiPath: String = "",
+    val keyMode: String = EndpointKeyModes.INHERIT,
+    /** Vertex AI 的项目 / 区域（只对 `vertex` 有意义）。 */
+    val project: String = "",
+    val region: String = "",
+)
 
 /** 列表页要的两样：当前是哪一个、其余按名字排好。 */
 internal data class ProviderList(val activeId: String?, val rows: List<ProviderEntry>)
@@ -209,14 +242,31 @@ internal object ProviderKinds {
     const val WIRE_ANTHROPIC = "anthropic"
     const val WIRE_GEMINI = "gemini"
 
+    const val WIRE_VERTEX = "vertex"
+
     val ALL = listOf(
-        Kind("openai_compatible", "兼容"),
-        Kind("openai_responses", "Responses"),
-        Kind("anthropic", "Anthropic"),
-        Kind("gemini", "Gemini"),
+        Kind(WIRE_OPENAI, "OPENAI兼容"),
+        Kind(WIRE_RESPONSES, "OPENAI(Response)"),
+        Kind(WIRE_ANTHROPIC, "Anthropic"),
+        Kind(WIRE_GEMINI, "Gemini"),
+        Kind(WIRE_VERTEX, "Vertex AI"),
     )
 
+    /** 单端点只给这四种：Vertex 要项目 / 区域两个字段，只在多端点里选。 */
+    val SINGLE = ALL.filter { it.wire != WIRE_VERTEX }
+
     fun label(wire: String): String = ALL.firstOrNull { it.wire == wire }?.label ?: wire
+
+    /** 每种类型的默认 API 路径（界面的占位，也是 core 的默认值）。 */
+    fun defaultPath(wire: String): String = when (wire) {
+        WIRE_OPENAI -> "/chat/completions"
+        WIRE_RESPONSES -> "/responses"
+        WIRE_ANTHROPIC -> "/messages"
+        WIRE_GEMINI -> "/models/{model}:generateContent"
+        WIRE_VERTEX ->
+            "/projects/{project}/locations/{region}/publishers/google/models/{model}:generateContent"
+        else -> ""
+    }
 }
 
 internal data class Kind(val wire: String, val label: String)
@@ -383,6 +433,18 @@ internal object ProviderRepository {
             .put("name", entry.name.trim())
             .put("kind", entry.kind)
             .put("base_url", entry.baseUrl.trim())
+            .apply { if (entry.apiPath.isNotBlank()) put("api_path", entry.apiPath.trim()) }
+            .apply { if (entry.multiEndpoint) put("multi_endpoint", true) }
+            .apply {
+                if (entry.endpoints.isNotEmpty()) {
+                    put(
+                        "endpoints",
+                        JSONArray().apply {
+                            entry.endpoints.forEach { endpoint -> put(encodeEndpoint(endpoint)) }
+                        },
+                    )
+                }
+            }
             .put(
                 "models",
                 JSONArray().apply {
@@ -396,6 +458,40 @@ internal object ProviderRepository {
             // 只写 `false`，不写 `true`——少一个键，老版本读到的仍是"启用"。
             .apply { if (!entry.enabled) put("enabled", false) }
 
+    /** 一个端点的存法（D644）：`{kind, base_url, api_path, key_mode, project, region}`。 */
+    fun encodeEndpoint(endpoint: ProviderEndpoint): JSONObject = JSONObject()
+        .put("kind", endpoint.kind)
+        .put("base_url", endpoint.baseUrl.trim())
+        .apply { if (endpoint.apiPath.isNotBlank()) put("api_path", endpoint.apiPath.trim()) }
+        .put("key_mode", endpoint.keyMode)
+        .apply { if (endpoint.project.isNotBlank()) put("project", endpoint.project.trim()) }
+        .apply { if (endpoint.region.isNotBlank()) put("region", endpoint.region.trim()) }
+
+    fun decodeEndpoints(array: JSONArray?): List<ProviderEndpoint> {
+        if (array == null) return emptyList()
+        return buildList {
+            for (index in 0 until array.length()) {
+                val row = array.optJSONObject(index) ?: continue
+                val kind = row.optString("kind", "").trim()
+                if (kind.isEmpty()) continue
+                val mode = row.optString("key_mode", EndpointKeyModes.INHERIT).trim()
+                add(
+                    ProviderEndpoint(
+                        kind = kind,
+                        baseUrl = row.optString("base_url", ""),
+                        apiPath = row.optString("api_path", ""),
+                        keyMode = when (mode) {
+                            EndpointKeyModes.SINGLE, EndpointKeyModes.MULTI -> mode
+                            else -> EndpointKeyModes.INHERIT
+                        },
+                        project = row.optString("project", "").trim(),
+                        region = row.optString("region", "").trim(),
+                    ),
+                )
+            }
+        }
+    }
+
     /**
      * 删掉一个供应商：设置文档 + 它自己的密钥文件。
      *
@@ -404,6 +500,8 @@ internal object ProviderRepository {
      */
     suspend fun delete(context: Context, databasePath: String, id: String): Result<Unit> =
         withStorageHandle(databasePath) { handle ->
+            // 先读一份（删完就读不到了）：端点 / 模型的作用域清理要用它。
+            val entry = loadIn(handle, id).getOrNull()
             val removed = NmoiFfi.settingsDelete(handle, SettingsScope.Provider, id)
             if (removed.isFailure) return@withStorageHandle removed.map { }
             val active = activeIdOf(handle).getOrNull()
@@ -422,7 +520,9 @@ internal object ProviderRepository {
             }
             Vault.clear(context, id)
             Vault.clearPool(context, id)
-            NLog.i("Provider", "已删除供应商 $id（设置、密钥与多 Key 池）")
+            // 端点与模型级的作用域（D644）：这个供应商名下的单 Key / 池 / 自定义一起清。
+            entry?.let { ProviderWire.clearProvider(context, it) }
+            NLog.i("Provider", "已删除供应商 $id（设置、密钥、多 Key 池、端点与模型自定义）")
             Result.success(Unit)
         }
 
@@ -775,6 +875,9 @@ internal object ProviderRepository {
             name = name,
             kind = doc.optString("kind", ProviderKinds.DEFAULT).ifBlank { ProviderKinds.DEFAULT },
             baseUrl = doc.optString("base_url", ""),
+            apiPath = doc.optString("api_path", "").trim(),
+            multiEndpoint = doc.optBoolean("multi_endpoint", false),
+            endpoints = decodeEndpoints(doc.optJSONArray("endpoints")),
             models = models,
             activeModel = doc.optString("active_model", "").trim().ifEmpty {
                 models.firstOrNull()?.id.orEmpty()

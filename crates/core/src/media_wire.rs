@@ -228,7 +228,7 @@ pub fn block_for(kind: ProviderKind, media: &ImagePart) -> Result<Value, String>
         ProviderKind::OpenAiCompatible => openai_block(media),
         ProviderKind::OpenAiResponses => responses_block(media),
         ProviderKind::Anthropic => anthropic_block(media),
-        ProviderKind::Gemini => gemini_part(media),
+        ProviderKind::Gemini | ProviderKind::Vertex => gemini_part(media),
     }
 }
 

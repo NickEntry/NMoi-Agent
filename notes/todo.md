@@ -367,9 +367,12 @@ schema **v28**，JNI 122；`wasUserTextSaved` → `wasRequestSaved`；真机未�
 **已做**（D642，2026-12-28）：每条用户消息末尾带发送时间（设置 → 上下文开关，默认关；
 只改发出去的那一份副本，库里正文不动；core / FFI / Kotlin 三处接上）；真机未验（verification-sheet 202）。
 
-**计划已写**（2026-12-29）：多端点 / 模型级覆盖 / Vertex / 子 AGENT 工具的实施顺序见
-`notes/design/multi-endpoint-and-subagent-plan.md` 第三节（阶段 A 供应商多端点，阶段 B 子 AGENT 工具）；
-交互预览在 `/workspace/preview/model-endpoints-preview.html`。
+**已做**（D644，2026-12-29）：阶段 A 供应商多端点 + API 路径 + 模型级覆盖 + Vertex（手填 Access Token）；
+`ProviderWire.of` 统一出口；`KeyPool` / `Vault` / `KeyPoolScreen` 泛化成作用域（供应商 / 端点 / 模型）；
+模型编辑页「端点」页签；真机未验（verification-sheet 204–206）。
+
+**未做**：阶段 B 子 AGENT 工具（`notes/design/multi-endpoint-and-subagent-plan.md` §3 阶段 B）；
+Vertex 的「服务账号 JSON → JWT 换 token」（`ring` 签 RS256，缓存到过期前 60 秒）。
 
 **下一轮按这个顺序**：
 1. **真机回归**：`notes/verification-sheet.md` 的 V267–V270（代理 PEM、许可证页、同步整条

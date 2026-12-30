@@ -330,6 +330,104 @@ internal object Vault {
     private fun poolFile(context: Context, providerId: String): File? =
         poolFileName(providerId)?.let { File(dir(context), it) }
 
+    // ---- 作用域（D644）：供应商 / 端点 / 模型三层各自一套单 Key 与池 ----
+
+    /**
+     * 单 Key 按作用域读写。
+     *
+     * `provider:<id>` 沿用老文件名（升级不用重填）；端点与模型走 [scopeFileName] 的十六进制名——
+     * 模型 id 里带 `/`、`.`、`[分组]` 这类字符，直接当文件名会撞或写不进去。
+     */
+    fun saveScope(context: Context, scope: String, plain: String): Result<Unit> = runCatching {
+        val target = scopeKeyFile(context, scope) ?: error("这个作用域不能当文件名")
+        writeEncrypted(target, plain)
+    }
+
+    fun loadScope(context: Context, scope: String): String? {
+        val file = scopeKeyFile(context, scope) ?: run {
+            NLog.w("Vault", "这个作用域不能当文件名（长度 ${scope.length}），当成没配过")
+            return null
+        }
+        return readEncrypted(context, file, scope)
+    }
+
+    fun hasScope(context: Context, scope: String): Boolean =
+        scopeKeyFile(context, scope)?.exists() ?: false
+
+    fun clearScope(context: Context, scope: String) {
+        val file = scopeKeyFile(context, scope) ?: return
+        if (file.exists() && !file.delete()) {
+            NLog.w("Vault", "删不掉 ${file.name}（还在盘上，但界面已当作没配过）")
+        }
+    }
+
+    fun savePoolScope(context: Context, scope: String, plain: String): Result<Unit> = runCatching {
+        val target = scopePoolFile(context, scope) ?: error("这个作用域不能当文件名")
+        writeEncrypted(target, plain)
+    }
+
+    fun loadPoolScope(context: Context, scope: String): String? {
+        val file = scopePoolFile(context, scope) ?: run {
+            NLog.w("Vault", "这个作用域不能当文件名（长度 ${scope.length}），当成没配过")
+            return null
+        }
+        return readEncrypted(context, file, scope)
+    }
+
+    fun hasPoolScope(context: Context, scope: String): Boolean =
+        scopePoolFile(context, scope)?.exists() ?: false
+
+    fun clearPoolScope(context: Context, scope: String) {
+        val file = scopePoolFile(context, scope) ?: return
+        if (file.exists() && !file.delete()) {
+            NLog.w("Vault", "删不掉 ${file.name}（还在盘上，但界面已当作没配过）")
+        }
+    }
+
+    /**
+     * 启动对账（D644）：端点 / 模型作用域里已经不在 `alive` 里的那些文件删掉。
+     *
+     * 只碰新前缀（`epkey-` / `eppool-` / `mkey-` / `mpool-`）——供应商级的
+     * `provider-*.bin` / `pool-*.bin` 由删供应商那条路管，不在这里动。
+     * 判据是**算出来的文件名**，不解码：文件名可能是哈希（太长的 scope）。
+     */
+    fun pruneScopes(context: Context, alive: Set<String>): Int {
+        val keep = HashSet<String>()
+        for (scope in alive) {
+            scopeKeyFile(context, scope)?.let { keep.add(it.name) }
+            scopePoolFile(context, scope)?.let { keep.add(it.name) }
+        }
+        val files = dir(context).listFiles { file ->
+            file.isFile && file.name.endsWith(".bin") && SCOPE_PREFIXES.any { file.name.startsWith(it) }
+        } ?: return 0
+        var removed = 0
+        for (file in files) {
+            if (file.name in keep) continue
+            if (file.delete()) removed += 1
+        }
+        return removed
+    }
+
+    private fun scopeKeyFile(context: Context, scope: String): File? {
+        if (scope.startsWith(KeyScopes.PROVIDER_PREFIX)) {
+            return providerFileName(scope.removePrefix(KeyScopes.PROVIDER_PREFIX))
+                ?.let { File(dir(context), it) }
+        }
+        val prefix = if (scope.startsWith(KeyScopes.ENDPOINT_PREFIX)) "epkey" else "mkey"
+        return scopeFileName(prefix, scope)?.let { File(dir(context), it) }
+    }
+
+    private fun scopePoolFile(context: Context, scope: String): File? {
+        if (scope.startsWith(KeyScopes.PROVIDER_PREFIX)) {
+            return poolFileName(scope.removePrefix(KeyScopes.PROVIDER_PREFIX))
+                ?.let { File(dir(context), it) }
+        }
+        val prefix = if (scope.startsWith(KeyScopes.ENDPOINT_PREFIX)) "eppool" else "mpool"
+        return scopeFileName(prefix, scope)?.let { File(dir(context), it) }
+    }
+
+    private val SCOPE_PREFIXES = listOf("epkey-", "eppool-", "mkey-", "mpool-")
+
     /**
      * 一个 id 一把锁：同一个 id 的保存串行，不同 id 互不影响（审查第 5 条）。
      *
@@ -452,6 +550,56 @@ internal fun poolFileName(providerId: String): String? {
     if (providerId.isEmpty()) return null
     if (!providerId.all { it.isLetterOrDigit() || it == '-' || it == '_' }) return null
     return "pool-$providerId.bin"
+}
+
+/**
+ * 三种作用域（D644）。字符串形态就是 KeyPool 的键、也是 Vault 文件名里的那一段：
+ *
+ * - `provider:<供应商 id>` —— 供应商级（老用户那一份）；
+ * - `ep:<供应商 id>:<类型>` —— 多端点下某个端点自己的；
+ * - `model:<供应商 id>/<模型 id>` —— 模型级自定义。
+ */
+internal object KeyScopes {
+    const val PROVIDER_PREFIX = "provider:"
+    const val ENDPOINT_PREFIX = "ep:"
+    const val MODEL_PREFIX = "model:"
+
+    fun provider(providerId: String): String = "$PROVIDER_PREFIX$providerId"
+    fun endpoint(providerId: String, kind: String): String = "$ENDPOINT_PREFIX$providerId:$kind"
+    fun model(providerId: String, modelId: String): String = "$MODEL_PREFIX$providerId/$modelId"
+}
+
+/**
+ * 作用域的文件名（D644）：整段十六进制编码，**一一对应**（不像 filter 那样把两个 id 折成一个）。
+ *
+ * 为什么不用 [providerFileName] 那套「只许字母数字」：模型 id 里带 `/`、`.`、`[分组]`，
+ * 那套会直接拒绝，而模型级的密钥总得有地方存。
+ * 太长的用 sha256（文件名上限 255 字节），哈希不可逆——清理时按「现存作用域算出来的名字」比对，
+ * 不靠解码。
+ */
+internal fun scopeFileName(prefix: String, scope: String): String? {
+    if (scope.isEmpty()) return null
+    val bytes = scope.toByteArray(Charsets.UTF_8)
+    val hex = buildString(bytes.size * 2) {
+        for (byte in bytes) {
+            val value = byte.toInt() and 0xFF
+            append("0123456789abcdef"[value ushr 4])
+            append("0123456789abcdef"[value and 0x0F])
+        }
+    }
+    val body = if (hex.length <= 180) hex else "h" + sha256Hex(bytes)
+    return "$prefix-$body.bin"
+}
+
+private fun sha256Hex(bytes: ByteArray): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+    return buildString(digest.size * 2) {
+        for (byte in digest) {
+            val value = byte.toInt() and 0xFF
+            append("0123456789abcdef"[value ushr 4])
+            append("0123456789abcdef"[value and 0x0F])
+        }
+    }
 }
 
 /** `sk-abcdef…9f3a` → `sk-****3f9a`。太短就全星：短串的前缀本身就是信息。 */

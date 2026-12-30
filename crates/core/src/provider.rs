@@ -24,6 +24,10 @@ pub enum ProviderKind {
     OpenAiResponses,
     Anthropic,
     Gemini,
+    /// Google Vertex AI（D644）：请求体与 Gemini 同形，URL 与鉴权不同
+    /// （`projects/{project}/locations/{region}/publishers/google/models/{model}`，
+    /// 凭据是 OAuth 的 Access Token，走 `Authorization: Bearer`）。
+    Vertex,
 }
 
 impl ProviderKind {
@@ -33,6 +37,7 @@ impl ProviderKind {
             ProviderKind::OpenAiResponses => "openai_responses",
             ProviderKind::Anthropic => "anthropic",
             ProviderKind::Gemini => "gemini",
+            ProviderKind::Vertex => "vertex",
         }
     }
 
@@ -48,6 +53,9 @@ impl ProviderKind {
             ProviderKind::OpenAiResponses => "/responses",
             ProviderKind::Anthropic => "/messages",
             ProviderKind::Gemini => "/models/{model}:generateContent",
+            ProviderKind::Vertex => {
+                "/projects/{project}/locations/{region}/publishers/google/models/{model}:generateContent"
+            }
         }
     }
 
@@ -636,6 +644,17 @@ pub struct ProviderConfig {
     /// 是否允许平台侧的敏感头部（自定义 header），默认空。
     #[serde(default)]
     pub extra_headers: Vec<(String, String)>,
+    /// 自定义 API 路径（D644）。空 = 按 [`ProviderKind::chat_path`] 的默认值。
+    ///
+    /// 支持 `{model}` / `{project}` / `{region}` 占位。`base_url` 仍自带版本段
+    /// （`/v1`、`/v1beta`），这里写的是版本段之后的那一截。
+    #[serde(default)]
+    pub api_path: Option<String>,
+    /// Vertex AI 的项目与区域（只对 [`ProviderKind::Vertex`] 有意义）。
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub region: Option<String>,
 }
 
 impl ProviderConfig {
@@ -650,6 +669,9 @@ impl ProviderConfig {
             },
             overrides: BodyOverrides::default(),
             extra_headers: Vec::new(),
+            api_path: None,
+            project: None,
+            region: None,
         }
     }
 
@@ -668,12 +690,65 @@ impl ProviderConfig {
 
     fn chat_url_with(&self, model: &str, stream: bool) -> String {
         let base = self.base_url.trim_end_matches('/');
-        match self.kind {
-            ProviderKind::Gemini if stream => {
-                format!("{base}/models/{model}:streamGenerateContent?alt=sse")
-            }
-            _ => format!("{base}{}", self.kind.chat_path().replace("{model}", model)),
-        }
+        let template = self
+            .api_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .unwrap_or_else(|| self.kind.chat_path());
+        let path = fill_path(
+            template,
+            model,
+            self.project.as_deref(),
+            self.region.as_deref(),
+        );
+        let path = if stream {
+            stream_path(self.kind, &path)
+        } else {
+            path
+        };
+        format!("{base}{path}")
+    }
+}
+
+/// 把路径模板里的占位填上（D644）。返回的一律以 `/` 开头——
+/// 用户手填时少写一个斜杠不该变成 `https://host/v1chat/completions`。
+fn fill_path(template: &str, model: &str, project: Option<&str>, region: Option<&str>) -> String {
+    let filled = template
+        .replace("{model}", model)
+        .replace("{project}", project.unwrap_or("").trim())
+        .replace("{region}", region.unwrap_or("").trim());
+    if filled.starts_with('/') {
+        filled
+    } else {
+        format!("/{filled}")
+    }
+}
+
+/// 流式路径（D644）：Gemini 与 Vertex 是同一份路径把 `:generateContent` 换成
+/// `:streamGenerateContent?alt=sse`。自定义路径里没有这一截就原样用——用户自己写全了。
+fn stream_path(kind: ProviderKind, path: &str) -> String {
+    if !matches!(kind, ProviderKind::Gemini | ProviderKind::Vertex) {
+        return path.to_string();
+    }
+    if path.contains(":generateContent") {
+        let next = path.replacen(":generateContent", ":streamGenerateContent", 1);
+        return with_sse_alt(next);
+    }
+    if path.contains(":streamGenerateContent") {
+        return with_sse_alt(path.to_string());
+    }
+    path.to_string()
+}
+
+/// 补上 `alt=sse`：不带它上游回的是一串 JSON 数组，帧边界与重试语义都不一样。
+fn with_sse_alt(path: String) -> String {
+    if path.contains("alt=sse") {
+        path
+    } else if path.contains('?') {
+        format!("{path}&alt=sse")
+    } else {
+        format!("{path}?alt=sse")
     }
 }
 
@@ -829,6 +904,96 @@ mod tests {
             .chat_url("m"),
             "https://api.openai.com/v1/chat/completions"
         );
+    }
+
+    /// 自定义 API 路径（D644）：给了就整段替换，占位照填；没给就还是默认值。
+    #[test]
+    fn api_path_overrides_the_default_suffix() {
+        let mut openai = ProviderConfig::new(
+            "p1",
+            ProviderKind::OpenAiCompatible,
+            "https://api.example/v1",
+        );
+        openai.api_path = Some("/custom/chat".into());
+        assert_eq!(openai.chat_url("m"), "https://api.example/v1/custom/chat");
+        // 少写前导斜杠也不该拼成 `v1custom`
+        openai.api_path = Some("custom/chat".into());
+        assert_eq!(openai.chat_url("m"), "https://api.example/v1/custom/chat");
+        // 空串 = 没填
+        openai.api_path = Some("   ".into());
+        assert_eq!(
+            openai.chat_url("m"),
+            "https://api.example/v1/chat/completions"
+        );
+    }
+
+    /// Gemini 流式：默认路径与自定义路径都要换成 `:streamGenerateContent?alt=sse`。
+    #[test]
+    fn gemini_stream_path_keeps_alt_sse() {
+        let gemini = ProviderConfig::new(
+            "p1",
+            ProviderKind::Gemini,
+            "https://generativelanguage.googleapis.com/v1beta",
+        );
+        assert_eq!(
+            gemini.chat_url_stream("gemini-3-pro"),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro:streamGenerateContent?alt=sse"
+        );
+
+        let mut custom = gemini.clone();
+        custom.api_path = Some("/v1beta/models/{model}:generateContent".into());
+        assert_eq!(
+            custom.chat_url_stream("g"),
+            "https://generativelanguage.googleapis.com/v1beta/v1beta/models/g:streamGenerateContent?alt=sse"
+        );
+        // 自定义路径里没有那一截：原样用，不硬塞
+        custom.api_path = Some("/my/endpoint".into());
+        assert_eq!(
+            custom.chat_url_stream("g"),
+            "https://generativelanguage.googleapis.com/v1beta/my/endpoint"
+        );
+        // 非 Gemini 的流式不动路径
+        let openai = ProviderConfig::new(
+            "p2",
+            ProviderKind::OpenAiCompatible,
+            "https://api.example/v1",
+        );
+        assert_eq!(
+            openai.chat_url_stream("m"),
+            "https://api.example/v1/chat/completions"
+        );
+    }
+
+    /// Vertex AI（D644）：项目 / 区域进路径，鉴权走 Bearer（见 runtime 的 auth_headers）。
+    #[test]
+    fn vertex_url_carries_project_and_region() {
+        let mut vertex = ProviderConfig::new(
+            "p1",
+            ProviderKind::Vertex,
+            "https://us-central1-aiplatform.googleapis.com/v1",
+        );
+        vertex.project = Some("my-proj".into());
+        vertex.region = Some("us-central1".into());
+        assert_eq!(
+            vertex.chat_url("gemini-2.5-pro"),
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/my-proj/locations/us-central1/publishers/google/models/gemini-2.5-pro:generateContent"
+        );
+        assert_eq!(
+            vertex.chat_url_stream("gemini-2.5-pro"),
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/my-proj/locations/us-central1/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+        );
+        // 没填项目 / 区域：占位留空，不 panic（界面上会先拦一次）
+        let bare = ProviderConfig::new(
+            "p2",
+            ProviderKind::Vertex,
+            "https://us-central1-aiplatform.googleapis.com/v1",
+        );
+        assert!(bare.chat_url("m").contains("/projects//locations//"));
+        assert_eq!(
+            vertex.kind.default_thinking_field(),
+            ThinkingField::GeminiThinkingConfig
+        );
+        assert_eq!(vertex.kind.as_str(), "vertex");
     }
     /// `ultra` 是 gpt-5.6 / gpt-6 家族才有的顶档：它得能被解析、能排到 max 之后。
     #[test]
