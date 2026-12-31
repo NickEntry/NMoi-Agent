@@ -88,7 +88,9 @@ internal object ScheduleRunner {
             // 跳过时**只推下一次**，不动 lastAt / failures——
             // 它没有被执行过，"上次跑"那一行不该变。
             val next = Schedule.nextRun(job, from = 0, now = now)
-            ScheduleStore.upsert(context, job.copy(nextAt = next, lastResult = "跳过：$skip"))
+            ScheduleStore.recordRun(context, job, job.nextAt) {
+                it.copy(nextAt = next, lastResult = "跳过：$skip")
+            }
             return Result.Skipped(skip)
         }
 
@@ -147,29 +149,28 @@ internal object ScheduleRunner {
         result: Result,
     ): Result {
         val next = Schedule.nextRun(job, from = now, now = now)
-        val failures = when (result) {
-            is Result.Failed -> job.failures + 1
-            else -> 0
-        }
-        val autoOff = result is Result.Failed &&
-            Schedule.FAILURE_LIMIT > 0 &&
-            failures >= Schedule.FAILURE_LIMIT
-        val text = when (result) {
-            is Result.Sent -> "已发给「${result.title}」"
-            is Result.Skipped -> "跳过：${result.why}"
-            is Result.Failed -> "失败：${result.why}"
-        }
-        ScheduleStore.upsert(
-            context,
-            job.copy(
+        ScheduleStore.recordRun(context, job, job.nextAt) { current ->
+            val failures = when (result) {
+                is Result.Failed -> current.failures + 1
+                else -> 0
+            }
+            val autoOff = result is Result.Failed &&
+                Schedule.FAILURE_LIMIT > 0 &&
+                failures >= Schedule.FAILURE_LIMIT
+            val text = when (result) {
+                is Result.Sent -> "已发给「${result.title}」"
+                is Result.Skipped -> "跳过：${result.why}"
+                is Result.Failed -> "失败：${result.why}"
+            }
+            current.copy(
                 // 跳过的**不算跑过**：`lastAt` 只在真的发出去时更新。
-                lastAt = if (result is Result.Sent) now else job.lastAt,
+                lastAt = if (result is Result.Sent) now else current.lastAt,
                 lastResult = if (autoOff) "$text（连续 $failures 次失败，已自动关掉）" else text,
                 failures = failures,
                 nextAt = if (autoOff) 0 else next,
-                enabled = if (autoOff) false else job.enabled,
-            ),
-        )
+                enabled = if (autoOff) false else current.enabled,
+            )
+        }
         return result
     }
 }

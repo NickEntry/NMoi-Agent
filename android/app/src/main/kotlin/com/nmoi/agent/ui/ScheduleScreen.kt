@@ -121,22 +121,22 @@ internal fun ScheduleScreen(onBack: () -> Unit) {
                                 } else {
                                     0
                                 }
-                                ScheduleStore.upsert(
+                                val ok = ScheduleStore.upsertChecked(
                                     context,
                                     job.copy(enabled = on, nextAt = next, failures = 0),
                                 )
                                 reload()
-                                notice = if (on) {
-                                    "「${job.label.ifBlank { "定时任务" }}」已开，下一次 ${Schedule.clock(next)}"
-                                } else {
-                                    "已关"
+                                notice = when {
+                                    !ok -> "没写进去：存储写不了"
+                                    on -> "「${job.label.ifBlank { "定时任务" }}」已开，下一次 ${Schedule.clock(next)}"
+                                    else -> "已关"
                                 }
                             },
                             onEdit = { editing = job },
                             onDelete = {
-                                ScheduleStore.remove(context, job.id)
+                                val ok = ScheduleStore.removeChecked(context, job.id)
                                 reload()
-                                notice = "已删掉"
+                                notice = if (ok) "已删掉" else "没删掉：存储写不了"
                             },
                         )
                     }
@@ -190,10 +190,14 @@ internal fun ScheduleScreen(onBack: () -> Unit) {
         ScheduleEditSheet(
             draft = draft,
             onSave = { saved ->
-                ScheduleStore.upsert(context, saved)
+                val ok = ScheduleStore.upsertChecked(context, saved)
                 reload()
-                editing = null
-                notice = "已保存「${saved.label.ifBlank { "定时任务" }}」"
+                if (ok) {
+                    editing = null
+                    notice = "已保存「${saved.label.ifBlank { "定时任务" }}」"
+                } else {
+                    notice = "没保存：存储写不了"
+                }
             },
             onDismiss = { editing = null },
         )

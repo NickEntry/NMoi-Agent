@@ -130,7 +130,12 @@ internal object BackupImport {
         val swap = File(filesDir, "$PREVIOUS_DB.swap")
         if (!target.isFile && swap.isFile) {
             // 上一次换库在两步 rename 之间被杀：先把旧库放回原位再接着走。
-            runCatching { swap.renameTo(target) }
+            if (!runCatching { swap.renameTo(target) }.getOrDefault(false)) {
+                return rememberProblem(
+                    context,
+                    "上一次换库留下的旧库放不回原位（${swap.name}），这次没换；下次启动再试",
+                )
+            }
         }
         val hadOld = target.isFile
         var snapshotOk = false
@@ -164,18 +169,32 @@ internal object BackupImport {
                 runCatching { previous.delete() }
             }
         }
-        val baseDigest = readBaseDigest(filesDir)
-        if (hadOld && snapshotOk && baseDigest.isNotEmpty() && snapshotDigest.isNotEmpty() &&
-            baseDigest != snapshotDigest
-        ) {
+        val meta = readMeta(filesDir)
+        val baseDigest = meta?.baseDigest.orEmpty()
+        // 没法核对就不换（B4）：缺清单、快照没做成、摘要缺失，都走"保留当前库"那条路。
+        val refuse: (String) -> String = { why ->
             runCatching { pending.delete() }
             runCatching { File(filesDir, META).delete() }
             // 旧库原样没动，这份快照只是多余的副本。
-            runCatching { previous.delete() }
-            return rememberProblem(
-                context,
-                "本机库在导入之后又变过，这份导入已经过期，没有换库；请重新导入",
-            )
+            if (hadOld) runCatching { previous.delete() }
+            rememberProblem(context, why)
+        }
+        if (meta == null || meta.mode.isEmpty()) {
+            return refuse("待换的库缺核对信息（可能是旧版本的导入），这次没换；请重新导入")
+        }
+        if (meta.mode != "overwrite" && hadOld) {
+            if (!snapshotOk) {
+                return refuse(
+                    "旧库快照没做成（${snapshotNote.ifEmpty { "原因不明" }}），" +
+                        "合并的基线核对不了，这次没换；请重新导入",
+                )
+            }
+            if (baseDigest.isEmpty() || snapshotDigest.isEmpty()) {
+                return refuse("合并的基线摘要缺失，这次没换；请重新导入")
+            }
+            if (baseDigest != snapshotDigest) {
+                return refuse("本机库在导入之后又变过，这份导入已经过期，没有换库；请重新导入")
+            }
         }
         // 旧库的旁路文件属于**旧库**：先挪到一边，换库失败时原样放回。
         val movedSides = mutableListOf<Pair<File, File>>()
@@ -251,19 +270,27 @@ internal object BackupImport {
         }.getOrDefault(false)
     }
 
-    /** 合并时的基准摘要（D596）。没有这一份（老版本导入的）返回空串。 */
-    private fun readBaseDigest(filesDir: File): String {
+    /** 待换库的核对信息（B4）：模式与基准摘要。缺失 = 老版本的导入，没法核对。 */
+    private data class PendingMeta(val mode: String, val baseDigest: String)
+
+    private fun readMeta(filesDir: File): PendingMeta? {
         val file = File(filesDir, META)
-        if (!file.isFile) return ""
-        return runCatching { JSONObject(file.readText()).optString("base_digest", "") }.getOrDefault("")
+        if (!file.isFile) return null
+        return runCatching {
+            val row = JSONObject(file.readText())
+            PendingMeta(
+                mode = row.optString("mode", ""),
+                baseDigest = row.optString("base_digest", ""),
+            )
+        }.getOrNull()
     }
 
-    /** 把待换的库写成 `.tmp` → fsync → 原子替换（D596）。 */
-    private fun writePending(filesDir: File, origin: File) {
+    /** 把待换的库写成 `.tmp` → fsync → 原子替换（D596）。返回成没成（B4：失败要报，不能当写好了）。 */
+    private fun writePending(filesDir: File, origin: File): Boolean {
         val pending = File(filesDir, PENDING_DB)
         val temp = File(filesDir, "$PENDING_DB.tmp")
         runCatching { temp.delete() }
-        try {
+        return try {
             java.io.FileOutputStream(temp).use { out ->
                 origin.inputStream().use { input -> input.copyTo(out) }
                 out.flush()
@@ -283,19 +310,24 @@ internal object BackupImport {
                     java.nio.file.StandardCopyOption.REPLACE_EXISTING,
                 )
             }
+            true
+        } catch (failure: Throwable) {
+            NLog.w("Backup", "待换库写不进去：${failure.message}")
+            false
         } finally {
             if (temp.exists()) runCatching { temp.delete() }
         }
     }
 
-    /** 记下合并时的基准摘要：换库前拿它判断本机库有没有再变过（D596）。 */
-    private fun writeMeta(filesDir: File, baseDigest: String) {
+    /** 记下合并时的基准摘要与模式：换库前拿它判断本机库有没有再变过（D596 / B4）。 */
+    private fun writeMeta(filesDir: File, baseDigest: String, mode: Mode): Boolean {
         val meta = File(filesDir, META)
         val temp = File(filesDir, "$META.tmp")
-        runCatching {
+        return runCatching {
             temp.writeText(
                 JSONObject()
                     .put("base_digest", baseDigest)
+                    .put("mode", if (mode == Mode.Merge) "merge" else "overwrite")
                     .put("at", System.currentTimeMillis())
                     .toString(),
             )
@@ -303,7 +335,7 @@ internal object BackupImport {
                 meta.delete()
                 temp.renameTo(meta)
             }
-        }
+        }.getOrDefault(false)
     }
 
     /**
@@ -822,7 +854,19 @@ internal object BackupImport {
                         // 先写 `.tmp` 再原子换名（D596）：直接写正式路径，复制到一半被杀
                         // 留下的是一个能通过"是不是文件"检查的半截库。
                         val origin = mergedDb ?: file
-                        writePending(filesDir, origin)
+                        // 先写核对信息、再发布待换库（B4）：没有它，下次启动就证明不了
+                        // "合并的基线还是这一份"，那一份只能不换。
+                        val baseDigest = merged?.baseDigest.orEmpty()
+                        if (mode == Mode.Merge && baseDigest.isEmpty()) {
+                            error("合并结果没带基准摘要，这次不换库（没法核对本机库有没有再变过）")
+                        }
+                        if (!writeMeta(filesDir, baseDigest, mode)) {
+                            error("核对信息写不进去，这次不换库")
+                        }
+                        if (!writePending(filesDir, origin)) {
+                            runCatching { File(filesDir, META).delete() }
+                            error("导入的库写不进去（磁盘满了？），这次不换库")
+                        }
                         pendingDb = true
                         if (rollback != null) RestoreRollback.markPending(rollback)
                         bytes += origin.length()
@@ -868,11 +912,7 @@ internal object BackupImport {
                     touched.add(kind)
                 }
 
-                if (pendingDb) {
-                    // 基准摘要（D596）：合并时那份 base 的 SHA-256。换库前比对当前库，
-                    // 不一致说明导入之后本机又写过，合并结果已经过期。
-                    writeMeta(filesDir, merged?.baseDigest.orEmpty())
-                } else {
+                if (!pendingDb) {
                     runCatching { File(filesDir, META).delete() }
                 }
             } catch (failure: Throwable) {

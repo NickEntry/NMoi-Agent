@@ -87,6 +87,35 @@ pub trait HistoryStore {
     fn append_unit(&mut self, session: SessionId, unit: &AtomicUnit) -> Result<(), String>;
     fn load_units(&self, session: SessionId) -> Result<Vec<AtomicUnit>, String>;
 
+    /// 用户这一句 + 附件 + 请求回执，**一次提交**（B2）。
+    ///
+    /// 默认实现走老的三步，给内存实现与测试夹具；SQLite 那边覆盖成同一个事务——
+    /// 分三步时第二张图失败，第一张图和那句用户消息已经落库，重试就会多出一份。
+    fn append_user_turn(
+        &mut self,
+        session: SessionId,
+        unit: &AtomicUnit,
+        images: &[crate::message::ImagePart],
+        files: &[crate::message::FilePart],
+        request_id: Option<&str>,
+        at: i64,
+    ) -> Result<(), String> {
+        self.append_unit(session, unit)?;
+        let Some(message) = unit.messages.first().map(|message| message.id.clone()) else {
+            return Ok(());
+        };
+        if !images.is_empty() {
+            self.save_attachments(&message, images)?;
+        }
+        if !files.is_empty() {
+            self.save_files(&message, files)?;
+        }
+        if let Some(request_id) = request_id.filter(|id| !id.is_empty()) {
+            let _ = self.record_request(request_id, session, &message, at);
+        }
+        Ok(())
+    }
+
     /// 记下"这次发送的 request_id 对应哪条用户消息"（D632）。
     ///
     /// 发送失败之后界面按它查"这一轮那句话落库没有"——以前比正文，同一句话发第二遍
@@ -1574,26 +1603,11 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
     );
     let user_unit =
         AtomicUnit::turn(user.clone()).map_err(|error| SessionError::Save(error.to_string()))?;
+    // 用户这一句 + 附件 + 请求回执一次提交（B2）：分三步时第二张图失败，
+    // 第一张图和那句话已经落库，重试就会多出一份用户消息。
     store
-        .append_unit(session, &user_unit)
+        .append_user_turn(session, &user_unit, images, files, config.request_id, now)
         .map_err(SessionError::Save)?;
-    if !images.is_empty() {
-        store
-            .save_attachments(&user.id, images)
-            .map_err(SessionError::Save)?;
-    }
-    if !files.is_empty() {
-        store
-            .save_files(&user.id, files)
-            .map_err(SessionError::Save)?;
-    }
-    // 请求 id 与这条用户消息的对应（D632）：写不进去不让这一轮失败——用户的话
-    // 已经落库了，这一条只是失败之后界面用来认"那一句在不在"的记号。
-    if let Some(request_id) = config.request_id {
-        if !request_id.is_empty() {
-            let _ = store.record_request(request_id, session, &user.id, now);
-        }
-    }
 
     // 2. 把历史摊成消息序列，跑工具循环
     // 断块修复（P4.1 / D66）：不完整的工具单元在**这里**被翻译成文字块，

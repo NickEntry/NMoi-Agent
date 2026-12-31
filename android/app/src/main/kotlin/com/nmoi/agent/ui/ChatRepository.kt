@@ -535,10 +535,22 @@ internal object ChatRepository {
     suspend fun applyTurnEdits(
         databasePath: String,
         edits: org.json.JSONArray,
+        removals: List<String> = emptyList(),
+        keepOldVersion: Boolean = false,
     ): Result<JSONObject> = withHandle(databasePath) { handle ->
         val spec = JSONObject().put("edits", edits)
+        if (removals.isNotEmpty()) {
+            val array = JSONArray()
+            removals.forEach { array.put(it) }
+            spec.put("removals", array).put("keep_old_version", keepOldVersion)
+        }
         NmoiFfi.applyUnitEdits(handle, spec)
-            .onSuccess { NLog.i("Edit", "整轮编辑 ok：${edits.length()} 条消息") }
+            .onSuccess {
+                NLog.i(
+                    "Edit",
+                    "整轮编辑 ok：${edits.length()} 条消息，摘附件 ${it.optInt("detached", 0)}",
+                )
+            }
             .onFailure { NLog.w("Edit", "整轮编辑失败：${it.message}") }
     }
 

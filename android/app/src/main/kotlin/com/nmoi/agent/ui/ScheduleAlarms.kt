@@ -119,13 +119,13 @@ internal object ScheduleAlarms {
     /** 开机之后重挂（`AlarmManager` 的闹钟不过重启）。 */
     fun afterBoot(context: Context) {
         // 睡过一段时间的任务不该被"补一串"：把每条的 nextAt 推到"从现在往后"。
+        // 走存储的串行入口（B3）：这一刻界面或闹钟可能正在写同一份。
         val now = System.currentTimeMillis()
-        val jobs = ScheduleStore.load(context).map { job ->
-            if (!job.enabled) return@map job
+        val jobs = ScheduleStore.retimeAll(context) { job ->
+            if (!job.enabled) return@retimeAll job
             val stale = job.nextAt <= 0 || job.nextAt < now - 60 * 60_000L
             if (stale) job.copy(nextAt = Schedule.nextRun(job, from = 0, now = now)) else job
         }
-        ScheduleStore.save(context, jobs)
         resync(context, now)
         NLog.i("Schedule", "开机重挂：${jobs.count { it.enabled }} 条任务")
     }

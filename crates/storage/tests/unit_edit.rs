@@ -630,3 +630,83 @@ fn a_tool_rewrite_keeps_the_body_and_thinking() {
     assert_eq!(message.tool_calls()[0].arguments, "{\"command\":\"pwd\"}");
     assert_eq!(message.tool_calls()[0].output, "/root");
 }
+
+/// 附件摘除与块改动**同一个事务**（B1）。
+///
+/// 1. 只摘附件（没有块动作）也要能提交；
+/// 2. 要删的文件只回路径，提交之后才删；
+/// 3. 同一批里有一步不成立时，已经删掉的行要跟着回滚。
+#[test]
+fn attachment_removal_rides_the_same_transaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut storage = ready(&dir.path().join("nmoi.db"));
+    let (session, id) = seed_turn(&mut storage, "带图的一条");
+    let attachment = storage
+        .put_attachment(session, &id, "image/png", b"png-bytes")
+        .unwrap();
+
+    let (outcome, cleanup) = storage
+        .apply_turn_edits_with(
+            &[],
+            &[nmoi_storage::blockedit::AttachmentRemoval {
+                id: attachment.clone(),
+                detach: false,
+            }],
+        )
+        .unwrap();
+    assert_eq!(outcome.detached, 1, "摘掉一行");
+    assert_eq!(cleanup.len(), 1, "文件路径交回调用方");
+    assert!(
+        std::path::Path::new(&cleanup[0]).is_file(),
+        "库动完的时候文件还在，删是调用方的事"
+    );
+    assert!(
+        storage.attachments_for(&id).unwrap().is_empty(),
+        "库里那一行没了"
+    );
+}
+
+/// 只摘行（旧版本还引用着那份文件）：行没了，文件路径不交回来。
+#[test]
+fn detach_only_keeps_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut storage = ready(&dir.path().join("nmoi.db"));
+    let (session, id) = seed_turn(&mut storage, "留一份旧版");
+    let attachment = storage
+        .put_attachment(session, &id, "image/png", b"png-bytes")
+        .unwrap();
+    let (outcome, cleanup) = storage
+        .apply_turn_edits_with(
+            &[],
+            &[nmoi_storage::blockedit::AttachmentRemoval {
+                id: attachment.clone(),
+                detach: true,
+            }],
+        )
+        .unwrap();
+    assert_eq!(outcome.detached, 1);
+    assert!(cleanup.is_empty(), "只摘行，不动盘上的文件");
+    assert!(storage.attachments_for(&id).unwrap().is_empty());
+}
+
+/// 一批里第二步不成立（同一张附件摘两遍）：第一步也要回滚。
+#[test]
+fn failed_removal_rolls_back_the_whole_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut storage = ready(&dir.path().join("nmoi.db"));
+    let (session, id) = seed_turn(&mut storage, "摘两遍");
+    let attachment = storage
+        .put_attachment(session, &id, "image/png", b"png-bytes")
+        .unwrap();
+    let twice = nmoi_storage::blockedit::AttachmentRemoval {
+        id: attachment.clone(),
+        detach: false,
+    };
+    let outcome = storage.apply_turn_edits_with(&[], &[twice.clone(), twice]);
+    assert!(outcome.is_err(), "同一张摘两遍要报错");
+    assert_eq!(
+        storage.attachments_for(&id).unwrap().len(),
+        1,
+        "报错就整批不动，那一行还在"
+    );
+}

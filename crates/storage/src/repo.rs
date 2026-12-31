@@ -782,21 +782,6 @@ impl Storage {
         bytes: &[u8],
     ) -> Result<String, StorageError> {
         let mime = mime.trim();
-        if !mime.starts_with("image/") {
-            return Err(StorageError::Inconsistent(format!(
-                "附件只收图片，给的是 {mime:?}"
-            )));
-        }
-        if bytes.is_empty() {
-            return Err(StorageError::Inconsistent("图片是空的".to_string()));
-        }
-        if bytes.len() > MAX_ATTACHMENT_BYTES {
-            return Err(StorageError::Inconsistent(format!(
-                "图片 {} 字节，超过上限 {}",
-                bytes.len(),
-                MAX_ATTACHMENT_BYTES
-            )));
-        }
         if message.session() != session {
             return Err(StorageError::Inconsistent(format!(
                 "消息 {message} 不属于会话 {session}"
@@ -816,12 +801,7 @@ impl Storage {
             )));
         }
 
-        let id = Uuid::now_v7().to_string();
-        let dir = self.attachment_dir(session);
-        std::fs::create_dir_all(&dir)?;
-        let file = dir.join(format!("{id}.{}", extension_for(mime)));
-        std::fs::write(&file, bytes)?;
-        let path = file.to_string_lossy().to_string();
+        let (id, path) = self.stage_image_file(session, mime, bytes)?;
 
         let created_at = crate::validate::now_ms();
         let inserted = self.conn.execute(
@@ -839,7 +819,7 @@ impl Storage {
         );
         if let Err(error) = inserted {
             // 库里没写进去就把盘上那份删掉，别留一个没人认领的文件。
-            let _ = std::fs::remove_file(&file);
+            let _ = std::fs::remove_file(&path);
             return Err(error.into());
         }
         self.emit_blob_add(
@@ -870,18 +850,7 @@ impl Storage {
         mime: &str,
         bytes: &[u8],
     ) -> Result<String, StorageError> {
-        let name = sanitize_file_name(name);
         let mime = mime.trim();
-        if bytes.is_empty() {
-            return Err(StorageError::Inconsistent("文件是空的".to_string()));
-        }
-        if bytes.len() > MAX_FILE_BYTES {
-            return Err(StorageError::Inconsistent(format!(
-                "文件 {} 字节，超过上限 {}",
-                bytes.len(),
-                MAX_FILE_BYTES
-            )));
-        }
         if message.session() != session {
             return Err(StorageError::Inconsistent(format!(
                 "消息 {message} 不属于会话 {session}"
@@ -901,14 +870,7 @@ impl Storage {
             )));
         }
 
-        let id = Uuid::now_v7().to_string();
-        let short = &id[id.len().saturating_sub(8)..];
-        let relative = format!("{short}-{name}");
-        let dir = self.chat_dir(session).join(CHAT_ATTACHMENTS_DIR);
-        std::fs::create_dir_all(&dir)?;
-        let file = dir.join(relative);
-        std::fs::write(&file, bytes)?;
-        let path = file.to_string_lossy().to_string();
+        let (id, name, path) = self.stage_file_file(session, name, bytes)?;
 
         let created_at = crate::validate::now_ms();
         let inserted = self.conn.execute(
@@ -926,7 +888,7 @@ impl Storage {
             ],
         );
         if let Err(error) = inserted {
-            let _ = std::fs::remove_file(&file);
+            let _ = std::fs::remove_file(&path);
             return Err(error.into());
         }
         self.emit_blob_add(
@@ -1666,6 +1628,236 @@ impl Storage {
         Ok(())
     }
 
+    /// 用户这一句 + 附件 + 请求回执，**一个事务**（B2）。
+    ///
+    /// 顺序是：先把附件字节解出来落盘（事务外，解不开就整批失败），再一个事务里写
+    /// 单元、附件行、请求回执；事务失败就把刚落的文件删掉，库里一个字节都没动。
+    /// 同一个 `request_id` 已经落过时不再插第二份用户消息——重发拿到的是同一份历史。
+    pub fn append_user_turn_with_assets(
+        &mut self,
+        session: SessionId,
+        unit: &AtomicUnit,
+        images: &[nmoi_core::message::ImagePart],
+        files: &[nmoi_core::message::FilePart],
+        request_id: Option<&str>,
+        at: i64,
+    ) -> Result<(), StorageError> {
+        self.ensure_writable(session)?;
+        unit.validate()?;
+        if let Some(call) = unit.pending_calls().first() {
+            return Err(StorageError::Inconsistent(format!(
+                "单元 {} 的调用 {call} 还没有结果：只存结束，不存进行时",
+                unit.id
+            )));
+        }
+        if unit.id.session() != session {
+            return Err(StorageError::Inconsistent(format!(
+                "单元 {} 不属于会话 {}",
+                unit.id, session
+            )));
+        }
+        let message = unit
+            .messages
+            .first()
+            .map(|message| message.id.clone())
+            .ok_or_else(|| StorageError::Inconsistent("用户单元里没有消息".to_string()))?;
+        let request_id = request_id.map(str::trim).filter(|id| !id.is_empty());
+        if let Some(id) = request_id {
+            let saved = self.turn_request_saved(id)?;
+            if saved {
+                return Ok(());
+            }
+        }
+
+        struct Staged {
+            id: String,
+            name: String,
+            mime: String,
+            kind: &'static str,
+            path: String,
+            size: i64,
+            bytes: Vec<u8>,
+        }
+        let mut staged: Vec<Staged> = Vec::new();
+        let mut written: Vec<String> = Vec::new();
+        let created_at = crate::validate::now_ms();
+        let stage_result: Result<(), StorageError> = (|| {
+            for part in images {
+                let bytes = nmoi_core::base64::decode(&part.data).ok_or_else(|| {
+                    StorageError::Inconsistent(format!("附件 base64 解不开（消息 {message}）"))
+                })?;
+                let (id, path) = self.stage_image_file(session, &part.mime, &bytes)?;
+                written.push(path.clone());
+                staged.push(Staged {
+                    id,
+                    name: String::new(),
+                    mime: part.mime.trim().to_string(),
+                    kind: "image",
+                    path,
+                    size: bytes.len() as i64,
+                    bytes,
+                });
+            }
+            for file in files {
+                let bytes = nmoi_core::base64::decode(&file.data)
+                    .ok_or_else(|| format!("文件 base64 解不开（{}）", file.name))
+                    .map_err(StorageError::Inconsistent)?;
+                let (id, name, path) = self.stage_file_file(session, &file.name, &bytes)?;
+                written.push(path.clone());
+                staged.push(Staged {
+                    id,
+                    name,
+                    mime: file.mime.trim().to_string(),
+                    kind: "file",
+                    path,
+                    size: bytes.len() as i64,
+                    bytes,
+                });
+            }
+            Ok(())
+        })();
+        if let Err(error) = stage_result {
+            for path in &written {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(error);
+        }
+
+        let write_result: Result<(), StorageError> = (|| {
+            let tx = self.conn.transaction()?;
+            if !conversation_exists_in(&tx, session)? {
+                return Err(StorageError::Inconsistent(format!("会话 {session} 不存在")));
+            }
+            insert_unit_rows(&tx, session, unit)?;
+            for item in &staged {
+                tx.execute(
+                    "INSERT INTO attachments(id, conv_id, message_id, name, mime, bytes, path, size, created_at, kind)
+                     VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9)",
+                    params![
+                        item.id,
+                        session.to_string(),
+                        message.to_string(),
+                        item.name,
+                        item.mime,
+                        item.path,
+                        item.size,
+                        created_at,
+                        item.kind,
+                    ],
+                )?;
+            }
+            if let Some(id) = request_id {
+                tx.execute(
+                    "INSERT OR REPLACE INTO turn_requests(request_id, conv_id, message_id, at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![id, session.to_string(), message.to_string(), at],
+                )?;
+            }
+            tx.execute(
+                "UPDATE conversations SET updated_at = ?1 WHERE id = ?2",
+                params![crate::validate::now_ms(), session.to_string()],
+            )?;
+            let reloaded = load_unit_in(&tx, &unit.id)?;
+            if &reloaded != unit {
+                return Err(StorageError::Inconsistent(format!(
+                    "单元 {} 写入后读回不一致",
+                    unit.id
+                )));
+            }
+            tx.commit()?;
+            Ok(())
+        })();
+        if let Err(error) = write_result {
+            for path in &written {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(error);
+        }
+
+        if self.sync_dir.is_some() {
+            self.emit_op(Op::new(
+                &self.device,
+                OpBody::UnitAppend {
+                    session: session.to_string(),
+                    unit: unit.clone(),
+                },
+            ));
+        }
+        for item in &staged {
+            self.emit_blob_add(
+                session,
+                &item.id,
+                &message,
+                &item.name,
+                &item.mime,
+                item.kind,
+                item.size,
+                created_at,
+                &item.bytes,
+            );
+        }
+        Ok(())
+    }
+
+    /// 把一张图片写到会话私有目录（B2）：校验 + 落盘，返回 `(附件 id, 路径)`。
+    fn stage_image_file(
+        &self,
+        session: SessionId,
+        mime: &str,
+        bytes: &[u8],
+    ) -> Result<(String, String), StorageError> {
+        let mime = mime.trim();
+        if !mime.starts_with("image/") {
+            return Err(StorageError::Inconsistent(format!(
+                "附件只收图片，给的是 {mime:?}"
+            )));
+        }
+        if bytes.is_empty() {
+            return Err(StorageError::Inconsistent("图片是空的".to_string()));
+        }
+        if bytes.len() > MAX_ATTACHMENT_BYTES {
+            return Err(StorageError::Inconsistent(format!(
+                "图片 {} 字节，超过上限 {}",
+                bytes.len(),
+                MAX_ATTACHMENT_BYTES
+            )));
+        }
+        let id = Uuid::now_v7().to_string();
+        let dir = self.attachment_dir(session);
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(format!("{id}.{}", extension_for(mime)));
+        std::fs::write(&file, bytes)?;
+        Ok((id, file.to_string_lossy().to_string()))
+    }
+
+    /// 把一份文件写到会话自己的 `chat/attachments/`（B2），返回 `(附件 id, 落库名, 路径)`。
+    fn stage_file_file(
+        &self,
+        session: SessionId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<(String, String, String), StorageError> {
+        let name = sanitize_file_name(name);
+        if bytes.is_empty() {
+            return Err(StorageError::Inconsistent("文件是空的".to_string()));
+        }
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err(StorageError::Inconsistent(format!(
+                "文件 {} 字节，超过上限 {}",
+                bytes.len(),
+                MAX_FILE_BYTES
+            )));
+        }
+        let id = Uuid::now_v7().to_string();
+        let short = &id[id.len().saturating_sub(8)..];
+        let relative = format!("{short}-{name}");
+        let dir = self.chat_dir(session).join(CHAT_ATTACHMENTS_DIR);
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(relative);
+        std::fs::write(&file, bytes)?;
+        Ok((id, name, file.to_string_lossy().to_string()))
+    }
+
     pub fn load_units(&self, session: SessionId) -> Result<Vec<AtomicUnit>, StorageError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, unit_id, unit_kind, unit_closed, seq, role, source,
@@ -1808,29 +2000,28 @@ impl Storage {
             |row| row.get(0),
         )?;
 
-        // 这一页的头尾（都是 seq）：往上翻取"游标之前最后 N 个"，往下翻取"游标之后最先 N 个"。
-        let bounds = if forward {
-            "SELECT MIN(first_seq), MAX(first_seq) FROM (
-                 SELECT MIN(seq) AS first_seq FROM messages
-                  WHERE conv_id = ?1 AND (?2 IS NULL OR seq > ?2)
-                  GROUP BY unit_id
-                  ORDER BY first_seq ASC
+        // 游标是**单元**的序号（那一页最后一个单元的首条 seq），所以过滤必须落在单元上：
+        // 先按消息过滤再分组，会把游标那个单元的后几条又捞回来，它带着整个单元重复出现（B5）。
+        let units_cte = "WITH units AS (
+                SELECT unit_id, MIN(seq) AS first_seq, MAX(seq) AS last_seq
+                  FROM messages WHERE conv_id = ?1 GROUP BY unit_id
+             )";
+        let order = if forward { "ASC" } else { "DESC" };
+        let compare = if forward { ">" } else { "<" };
+        let bounds = format!(
+            "{units_cte}
+             SELECT MIN(first_seq), MAX(first_seq), MAX(last_seq) FROM (
+                 SELECT first_seq, last_seq FROM units
+                  WHERE (?2 IS NULL OR first_seq {compare} ?2)
+                  ORDER BY first_seq {order}
                   LIMIT ?3
              )"
-        } else {
-            "SELECT MIN(first_seq), MAX(first_seq) FROM (
-                 SELECT MIN(seq) AS first_seq FROM messages
-                  WHERE conv_id = ?1 AND (?2 IS NULL OR seq < ?2)
-                  GROUP BY unit_id
-                  ORDER BY first_seq DESC
-                  LIMIT ?3
-             )"
-        };
-        let (first, last): (Option<i64>, Option<i64>) =
-            self.conn
-                .query_row(bounds, params![session_text, cursor, take], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
+        );
+        let (first, last_first, last_seq): (Option<i64>, Option<i64>, Option<i64>) = self
+            .conn
+            .query_row(&bounds, params![session_text, cursor, take], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
         let Some(first) = first else {
             return Ok(UnitPage {
                 units: Vec::new(),
@@ -1842,31 +2033,20 @@ impl Storage {
                 start_index: total_units.max(0) as usize,
             });
         };
-        let last = last.unwrap_or(first);
+        let last = last_first.unwrap_or(first);
+        let last_seq = last_seq.unwrap_or(last);
 
-        let page = if forward {
-            "WITH page AS (
-                SELECT unit_id FROM (
-                    SELECT unit_id, MIN(seq) AS first_seq
-                      FROM messages
-                     WHERE conv_id = ?1 AND (?2 IS NULL OR seq > ?2)
-                     GROUP BY unit_id
-                     ORDER BY first_seq ASC
-                     LIMIT ?3
-                ) ORDER BY first_seq ASC
-            )"
-        } else {
-            "WITH page AS (
-                SELECT unit_id FROM (
-                    SELECT unit_id, MIN(seq) AS first_seq
-                      FROM messages
-                     WHERE conv_id = ?1 AND (?2 IS NULL OR seq < ?2)
-                     GROUP BY unit_id
-                     ORDER BY first_seq DESC
-                     LIMIT ?3
-                ) ORDER BY first_seq ASC
-            )"
-        };
+        let page = format!(
+            "{units_cte},
+             page AS (
+                 SELECT unit_id FROM (
+                     SELECT unit_id, first_seq FROM units
+                      WHERE (?2 IS NULL OR first_seq {compare} ?2)
+                      ORDER BY first_seq {order}
+                      LIMIT ?3
+                 ) ORDER BY first_seq ASC
+             )"
+        );
 
         let mut stmt = self.conn.prepare(&format!(
             "{page}
@@ -1963,7 +2143,7 @@ impl Storage {
         )?;
         let has_newer: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE conv_id = ?1 AND seq > ?2)",
-            params![session_text, last],
+            params![session_text, last_seq],
             |row| row.get(0),
         )?;
         let older: i64 = self.conn.query_row(
@@ -3072,6 +3252,20 @@ impl FromStrValue for SessionId {
 impl nmoi_core::session::HistoryStore for Storage {
     fn append_unit(&mut self, session: SessionId, unit: &AtomicUnit) -> Result<(), String> {
         Storage::append_unit(self, session, unit).map_err(|error| error.to_string())
+    }
+
+    /// 用户这一句 + 附件 + 请求回执一个事务（B2）。
+    fn append_user_turn(
+        &mut self,
+        session: SessionId,
+        unit: &AtomicUnit,
+        images: &[nmoi_core::message::ImagePart],
+        files: &[nmoi_core::message::FilePart],
+        request_id: Option<&str>,
+        at: i64,
+    ) -> Result<(), String> {
+        Storage::append_user_turn_with_assets(self, session, unit, images, files, request_id, at)
+            .map_err(|error| error.to_string())
     }
 
     /// 请求 id 与用户消息的对应（D632）：`wasUserTextSaved` 那条路的判据。

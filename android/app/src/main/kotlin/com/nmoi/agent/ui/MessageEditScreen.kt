@@ -1,6 +1,7 @@
 package com.nmoi.agent.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -137,6 +139,7 @@ internal fun MessageEditScreen(
 
     fun save() {
         val before = original ?: return
+        if (busy || blocked) return
         val parsed = try {
             parseEditTurn(text)
         } catch (error: EditDocException) {
@@ -201,43 +204,29 @@ internal fun MessageEditScreen(
             errorLine = null
             return
         }
-        if (edits.length() == 0) {
+        if (edits.length() == 0 && doomed.isEmpty()) {
             notice = "什么都没改"
             noticeIsError = false
             return
         }
 
+        // 点击这一刻把要交的东西定下来：正文改动、附件集合、保留策略。
+        // 保存期间冻结相关操作，失败时原样留着让用户重试（B1）。
+        val removals = doomed.toList()
+        val detachOnly = keepOldVersion
         busy = true
         notice = null
         errorLine = null
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                ChatRepository.applyTurnEdits(databasePath, edits)
+                ChatRepository.applyTurnEdits(databasePath, edits, removals, detachOnly)
             }
             busy = false
-            // 附件摘除（D446）：与正文改动一起提交。
-            // `allow_new_version` 开着 → 只摘行（旧版本还引用着那份文件）；
-            // 关着 → 行与文件一起删（真的删掉了）。
-            if (doomed.isNotEmpty()) {
-                val ids = doomed.toList()
-                val detachOnly = keepOldVersion
-                withContext(Dispatchers.IO) {
-                    withStorageHandle(databasePath) { handle ->
-                        for (id in ids) {
-                            if (detachOnly) {
-                                NmoiFfi.detachAttachment(handle, id)
-                            } else {
-                                NmoiFfi.deleteAttachment(handle, id)
-                            }
-                        }
-                        Result.success(Unit)
-                    }
-                }
-                doomed = emptySet()
-            }
             result.onSuccess { envelope ->
                 val written = envelope.optInt("written", 0)
                 val removed = envelope.optInt("removed", 0)
+                val detached = envelope.optInt("detached", 0)
+                val left = envelope.optInt("files_left", 0)
                 val blocks = envelope.optJSONArray("blocks")
                 val names = (0 until (blocks?.length() ?: 0))
                     .mapNotNull { blocks?.optString(it)?.takeIf { name -> name.isNotEmpty() } }
@@ -245,8 +234,11 @@ internal fun MessageEditScreen(
                     append("已保存：")
                     append(names.joinToString("、").ifEmpty { "$written 块" })
                     if (removed > 0) append("（删掉 $removed 条消息）")
+                    if (detached > 0) append("（摘掉 $detached 个附件）")
+                    if (left > 0) append("；有 $left 个文件没删掉，库里已经摘了")
                 }
                 noticeIsError = false
+                doomed = emptySet()
                 onSaved()
                 onBack()
             }.onFailure { failure ->
@@ -304,24 +296,29 @@ internal fun MessageEditScreen(
                                     },
                                     modifier = Modifier.weight(1f),
                                 )
-                                Text(
-                                    text = if (dropped) "保存后移除" else "×",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (dropped) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        MaterialTheme.colorScheme.error
-                                    },
+                                Box(
+                                    contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .clickable {
+                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                        .clickable(enabled = !busy) {
                                             doomed = if (dropped) {
                                                 doomed - file.id
                                             } else {
                                                 doomed + file.id
                                             }
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                )
+                                        },
+                                ) {
+                                    Text(
+                                        text = if (dropped) "保存后移除" else "×",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (dropped) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.error
+                                        },
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    )
+                                }
                             }
                         }
                     }

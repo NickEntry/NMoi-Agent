@@ -14,7 +14,7 @@
 use nmoi_core::edit::{message_tokens, plan_ops, BlockOp, BlockSelector, PlannedOp};
 use nmoi_core::ids::{MessageId, SessionId, UnitId};
 use nmoi_core::settings::DOC_VERSION;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -54,6 +54,18 @@ pub struct UnitEditOutcome {
     pub unchanged: Vec<String>,
     /// 写成功的块名，顺序与计划一致（界面提示行直接用）。
     pub blocks: Vec<String>,
+    /// 摘掉的附件行数（B1：与块改动同一个事务）。
+    pub detached: usize,
+}
+
+/// 一次提交里要摘掉的附件（B1）。
+///
+/// `detach` 真 = 只删库里那一行（旧版本还引用着那份文件）；假 = 行与文件一起删。
+/// 文件不能靠 SQLite 回滚，所以事务只收路径，提交之后调用方再删。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentRemoval {
+    pub id: String,
+    pub detach: bool,
 }
 
 impl Storage {
@@ -84,7 +96,23 @@ impl Storage {
         &mut self,
         edits: &[nmoi_core::edit::TurnEdit],
     ) -> Result<UnitEditOutcome, StorageError> {
-        if edits.is_empty() {
+        Ok(self.apply_turn_edits_with(edits, &[])?.0)
+    }
+
+    /// 块改动 + 附件摘除，**一个事务**（B1）。
+    ///
+    /// 以前界面先提交正文、再逐个调 `detach_attachment`：正文失败时附件照样被删，
+    /// 第二个附件失败时第一个已经没了，中间还夹着两次 `busy` 切换。
+    /// 现在一次提交里全部校验、全部落库，事务成功之后才动盘上的文件。
+    ///
+    /// 返回 `(账本, 待删文件路径)`：文件不能靠 SQLite 回滚，所以只收集路径，
+    /// 提交之后由调用方删——先删文件再提交，回滚了文件就回不来了。
+    pub fn apply_turn_edits_with(
+        &mut self,
+        edits: &[nmoi_core::edit::TurnEdit],
+        removals: &[AttachmentRemoval],
+    ) -> Result<(UnitEditOutcome, Vec<String>), StorageError> {
+        if edits.is_empty() && removals.is_empty() {
             return Err(StorageError::Inconsistent("没有给任何改动".into()));
         }
         let mut seen: Vec<&MessageId> = Vec::new();
@@ -165,14 +193,49 @@ impl Storage {
                 tools: tools.clone(),
             });
         }
-        let session = session.expect("groups 非空，上面一定填过会话");
+        // 附件摘除：先核对归属（必须和这次编辑同一个会话），再和块改动一起进事务。
+        let mut removal_rows: Vec<(String, Option<String>, bool)> = Vec::new();
+        for item in removals {
+            let found: Option<(String, Option<String>)> = self
+                .conn
+                .query_row(
+                    "SELECT conv_id, path FROM attachments WHERE id = ?1",
+                    [&item.id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((conv, path)) = found else {
+                // 已经不在了：目标已经达成，不算错误。
+                continue;
+            };
+            let this_session = conv
+                .parse::<SessionId>()
+                .map_err(|error| StorageError::Inconsistent(format!("会话 id 不合法：{error}")))?;
+            match session {
+                Some(known) if known != this_session => {
+                    return Err(StorageError::Inconsistent(format!(
+                        "附件 {} 属于另一个会话（{this_session}），不能和这里的编辑一起提交",
+                        item.id
+                    )))
+                }
+                Some(_) => {}
+                None => session = Some(this_session),
+            }
+            removal_rows.push((item.id.clone(), path, item.detach));
+        }
+        let Some(session) = session else {
+            return Ok((UnitEditOutcome::default(), Vec::new()));
+        };
 
         // 上限在**动库之前**查：改到一半才发现超了，库里已经多了半批。
-        let used = self.undo_count(session)?;
-        if used + total_ops > MAX_OPS_PER_SESSION {
-            return Err(StorageError::Inconsistent(format!(
-                "这个会话已经改过 {used} 处（上限 {MAX_OPS_PER_SESSION} 处）：再改就先让用户确认"
-            )));
+        // 只摘附件（没有块动作）不占这个额度。
+        if total_ops > 0 {
+            let used = self.undo_count(session)?;
+            if used + total_ops > MAX_OPS_PER_SESSION {
+                return Err(StorageError::Inconsistent(format!(
+                    "这个会话已经改过 {used} 处（上限 {MAX_OPS_PER_SESSION} 处）：再改就先让用户确认"
+                )));
+            }
         }
 
         let mut outcome = UnitEditOutcome::default();
@@ -181,11 +244,12 @@ impl Storage {
                 .unchanged
                 .extend(step.plan.unchanged.iter().cloned());
         }
-        // 全部是"和原文一样"：不算错误，但没有任何东西要写。
+        // 全部是"和原文一样"、也没有附件要摘：不算错误，但没有任何东西要写。
         if steps.iter().all(|step| {
             step.plan.ops.is_empty() && step.plan.remove_parts.is_empty() && step.tools.is_none()
-        }) {
-            return Ok(outcome);
+        }) && removal_rows.is_empty()
+        {
+            return Ok((outcome, Vec::new()));
         }
 
         let at = crate::validate::now_ms();
@@ -461,8 +525,23 @@ impl Storage {
             }
         }
 
+        // 5) 附件摘除：行跟块改动同一个事务；要删的文件只记路径，提交之后再说。
+        let mut cleanup: Vec<String> = Vec::new();
+        for (id, path, detach) in &removal_rows {
+            let changed = tx.execute("DELETE FROM attachments WHERE id = ?1", [id])?;
+            if changed == 0 {
+                return Err(StorageError::Inconsistent(format!(
+                    "附件 {id} 在提交前已经不在库里了"
+                )));
+            }
+            outcome.detached += 1;
+            if !*detach {
+                cleanup.extend(path.clone());
+            }
+        }
+
         tx.commit()?;
-        Ok(outcome)
+        Ok((outcome, cleanup))
     }
 
     /// 这个会话已经记了多少条 undo（= 改过多少处）。每会话上限就靠它数。

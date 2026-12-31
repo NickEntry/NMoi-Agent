@@ -2421,9 +2421,38 @@ pub extern "C" fn nmoi_storage_apply_unit_edits_json(
         // "改一次正文把工具卡全清掉"，所以 `None` 与 `Some(vec![])` 必须分开。
         let mut resolved: Vec<nmoi_core::edit::TurnEdit> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
+        // 附件摘除（B1）：与块改动同一个事务。`keep_old_version` 开着 = 只摘行（旧版本还引用着文件）。
+        let keep_old_version = value
+            .get("keep_old_version")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let removals: Vec<nmoi_storage::blockedit::AttachmentRemoval> = match value.get("removals")
+        {
+            None => Vec::new(),
+            Some(slot) => slot
+                .as_array()
+                .ok_or_else(|| FfiError::new("bad_argument", "`removals` 要是一个附件 id 数组"))?
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .map(|id| nmoi_storage::blockedit::AttachmentRemoval {
+                            id: id.to_string(),
+                            detach: keep_old_version,
+                        })
+                        .ok_or_else(|| {
+                            FfiError::new(
+                                "bad_argument",
+                                "`removals` 里有一项不是非空字符串（要附件 id）",
+                            )
+                        })
+                })
+                .collect::<Result<Vec<_>, FfiError>>()?,
+        };
         let entries: Vec<&Value> = match value.get("edits").and_then(Value::as_array) {
             Some(list) => {
-                if list.is_empty() {
+                if list.is_empty() && removals.is_empty() {
                     return Err(FfiError::new(
                         "bad_argument",
                         "`edits` 是空的：要改就指明改哪条消息的哪几块",
@@ -2431,7 +2460,13 @@ pub extern "C" fn nmoi_storage_apply_unit_edits_json(
                 }
                 list.iter().collect()
             }
-            None => vec![&value],
+            None => {
+                if removals.is_empty() {
+                    vec![&value]
+                } else {
+                    Vec::new()
+                }
+            }
         };
         for (position, entry) in entries.into_iter().enumerate() {
             let which = position + 1;
@@ -2485,7 +2520,23 @@ pub extern "C" fn nmoi_storage_apply_unit_edits_json(
             .map(|edit| edit.message.to_string())
             .unwrap_or_default();
         with_storage(handle, |storage| {
-            let outcome = storage.apply_turn_edits(&resolved).map_err(storage_error)?;
+            let (outcome, cleanup) = storage
+                .apply_turn_edits_with(&resolved, &removals)
+                .map_err(storage_error)?;
+            // 事务已经提交：盘上的文件这时候才能删。删不掉只影响磁盘占用，
+            // 不改已经落库的结果（行已经摘了，界面以库为准）。
+            let mut files_removed = 0usize;
+            let mut files_left = 0usize;
+            for path in &cleanup {
+                if !std::path::Path::new(path).is_file() {
+                    continue;
+                }
+                if std::fs::remove_file(path).is_ok() {
+                    files_removed += 1;
+                } else {
+                    files_left += 1;
+                }
+            }
             Ok(json!({
                 "message": first,
                 "messages": resolved
@@ -2496,6 +2547,9 @@ pub extern "C" fn nmoi_storage_apply_unit_edits_json(
                 "removed": outcome.removed,
                 "blocks": outcome.blocks,
                 "unchanged": outcome.unchanged,
+                "detached": outcome.detached,
+                "files_removed": files_removed,
+                "files_left": files_left,
             }))
         })
     })

@@ -25,6 +25,12 @@ internal object ScheduleStore {
     private const val FILE = "nmoi_schedules"
     private const val KEY_JOBS = "jobs"
 
+    /**
+     * 所有写入都从这一把锁里过（B3）：界面的开关、跑完的回执、启动时重排
+     * 都会"读整份 → 改 → 写整份"，不串起来就会互相盖掉。
+     */
+    private val lock = Any()
+
     fun load(context: Context): List<Schedule.Job> {
         val raw = prefs(context).getString(KEY_JOBS, "") ?: return emptyList()
         if (raw.isBlank()) return emptyList()
@@ -52,18 +58,75 @@ internal object ScheduleStore {
      * "读整份再写整份"，各写一遍就会出现"某一处忘了读、直接写自己手上那份"——
      * 那一下会把别处刚改的东西盖掉。
      */
-    fun upsert(context: Context, job: Schedule.Job): List<Schedule.Job> {
-        val jobs = load(context).toMutableList()
-        val index = jobs.indexOfFirst { it.id == job.id }
-        if (index >= 0) jobs[index] = job else jobs += job
-        save(context, jobs)
-        return jobs
+    fun upsert(context: Context, job: Schedule.Job): List<Schedule.Job> =
+        mutate(context) { jobs ->
+            val index = jobs.indexOfFirst { it.id == job.id }
+            if (index >= 0) {
+                jobs.toMutableList().also { it[index] = job }
+            } else {
+                jobs + job
+            }
+        } ?: load(context)
+
+    /** 同 [upsert]，但要告诉调用方**写进去了没有**——失败不能显示「已保存」。 */
+    fun upsertChecked(context: Context, job: Schedule.Job): Boolean =
+        mutate(context) { jobs ->
+            val index = jobs.indexOfFirst { it.id == job.id }
+            if (index >= 0) {
+                jobs.toMutableList().also { it[index] = job }
+            } else {
+                jobs + job
+            }
+        } != null
+
+    /**
+     * 运行回执（B3）：只改**还在、还开着、下一次时间仍是领取时那一版**的任务。
+     *
+     * 任务跑完的时候用户可能已经把它删了、关了、或者改了周期——用旧对象 upsert
+     * 会把它写回来。这里三条都不成立时什么都不写，返回 `false`。
+     */
+    fun recordRun(
+        context: Context,
+        job: Schedule.Job,
+        claimedNextAt: Long,
+        change: (Schedule.Job) -> Schedule.Job,
+    ): Boolean {
+        var wrote = false
+        mutate(context) { jobs ->
+            val index = jobs.indexOfFirst { it.id == job.id }
+            if (index < 0) return@mutate jobs
+            val current = jobs[index]
+            if (!current.enabled || current.nextAt != claimedNextAt) return@mutate jobs
+            wrote = true
+            jobs.toMutableList().also { it[index] = change(current) }
+        }
+        return wrote
     }
 
-    fun remove(context: Context, id: String): List<Schedule.Job> {
-        val jobs = load(context).filterNot { it.id == id }
-        save(context, jobs)
-        return jobs
+    fun remove(context: Context, id: String): List<Schedule.Job> =
+        mutate(context) { jobs -> jobs.filterNot { it.id == id } } ?: load(context)
+
+    fun removeChecked(context: Context, id: String): Boolean =
+        mutate(context) { jobs -> jobs.filterNot { it.id == id } } != null
+
+    /** 整份重排（开机重挂）：同样走那把锁，返回写进去的那一份。 */
+    fun retimeAll(
+        context: Context,
+        change: (Schedule.Job) -> Schedule.Job,
+    ): List<Schedule.Job> = mutate(context) { jobs -> jobs.map(change) } ?: load(context)
+
+    /**
+     * 真正的读改写：锁里读最新一份、改、写；写失败时返回 `null`（调用方不该说"已保存"）。
+     *
+     * 单进程互斥解决不了跨进程（`ScheduleReceiver` 在同一个进程里，但闹钟可能把
+     * 另一个进程叫起来），所以回执那条路另外还按 `nextAt` 核对了一遍。
+     */
+    private fun mutate(
+        context: Context,
+        change: (List<Schedule.Job>) -> List<Schedule.Job>,
+    ): List<Schedule.Job>? = synchronized(lock) {
+        val after = change(load(context))
+        if (save(context, after)) after else null
     }
 
     /** 新建一条（`enabled = false`，让用户先看清再开）。 */
