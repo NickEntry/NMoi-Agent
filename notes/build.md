@@ -72,18 +72,19 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      32,077,862
-sha256    c5cbb2df1ebb1f98f0b730e3efca7125（前 32）
-commit    fix(vertex): PEM 先解成 DER 再交给 ring 的 from_pkcs8（D646）
-CI run   52779371302（ci）；verify 52779371270 绿（android-check 52775241228 绿，Kotlin 之后没动）
+字节      32,099,478
+sha256    8a9f6b1ec3e3f48eb329e76606077f77（前 32）
+commit    fix(meter): 计量指纹按草稿内容 + 锁不跨 IO、按代次收结果（D647）
+CI run   52996047989（ci）；verify 52993432042 绿（Rust 最后改动是 d102d47，verify 按路径触发）；
+         android-check 52996048139 绿
 发布包    /workspace/NMoi-Agent-release.apk（R8 开 + 资源缩小，D635/D638；非 debuggable、同签名）
-          19,347,412 / d1c4540be439921dc32bcbb751fc3ce0 / 同一 run 的 nmoi-release-apk
+          19,360,640 / 20052571c5384b318f3cca6ffc0052b8 / 同一 run 的 nmoi-release-apk
 version   versionName = "1.0" / versionCode = 1（构建时可填 -PversionName / -PversionCode）
 schema    v28（D632：turn_requests 表）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
           assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
-          `cmp` 与下载件一致（32,077,862 / c5cbb2df；release 19,347,412 / d1c4540b）
+          `cmp` 与下载件一致（32,099,478 / 8a9f6b1e；release 19,360,640 / 20052571）
 快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525）
 词表      assets/tokenizers/builtin-1017.json 在包里
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里；
@@ -98,6 +99,7 @@ ABI       `lib/` 只有 `arm64-v8a`（`abiFilters` 过滤，D637）
           FOREGROUND_SERVICE(+DATA_SYNC) / RECEIVE_BOOT_COMPLETED /
           MANAGE_EXTERNAL_STORAGE(+两个旧版 SD 卡权限带 maxSdkVersion)。
 
+上一份（D646）  32,077,862 / c5cbb2df1ebb1f98f0b730e3efca7125 / run 52779371302
 上一份（D645）  32,066,962 / 6bb5a474c1ae20d3cac6f9dc73a1bd70 / run 52762530541
 上一份（D644）  32,013,898 / b9a0dbe704d237add127ad22b96f69fc / run 52649182851
 上一份（D643）  31,942,994 / 9bfa1d6b134f624769856bdedd103c95 / run 52441973637

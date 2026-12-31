@@ -14153,3 +14153,48 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   七样/四件齐全、`cmp` 一致、JNI 124、签名不变。
 - 两次 verify 红都在测试密钥上：第一次是 `"\` 续行把 PEM 的换行吃掉了；第二次是 ring 的
   `from_pkcs8` 只吃 DER（PEM 报 `InvalidEncoding`）→ 加了 `pkcs8_der`（PEM 剥壳 + base64 解）。
+
+## D647 只读 review 的挡住项与几条建议（2026-12-31）
+
+一份只读 review（`/chat/attachments/NMoi-Agent-review.md`，基线 `aa1d6ce`）点了 5 条挡住项、11 条建议。
+这一轮把挡住项全部落掉，外加 S1 / S3 / S4 / S7 / S11 的几处。
+
+- **B1 整轮编辑一次提交**：
+  - `storage::blockedit::apply_turn_edits_with(edits, removals)`：附件摘除与块改动**同一个事务**；
+    事务里只收要删的文件路径，提交之后由 FFI 删（文件不能靠 SQLite 回滚）。
+  - `nmoi_storage_apply_unit_edits_json` 认 `removals: [id…]` 与 `keep_old_version`，
+    出参多 `detached / files_removed / files_left`；**没有新 JNI 符号**（仍 124）。
+  - Kotlin `MessageEditScreen.save()`：只删附件也能保存；`busy` 冻结 ×；失败保留选择；
+    成功一次报「已保存：…（摘掉 N 个附件）」；× 的触达区到 48dp。
+- **B2 用户这一句 + 附件 + 请求回执一次提交**：`HistoryStore::append_user_turn`（默认实现走老的三步，
+  给内存实现与测试夹具）；`Storage::append_user_turn_with_assets` 先把字节落盘、再一个事务写
+  单元 / 附件行 / `turn_requests`，失败把刚落的文件删掉；同一个 `request_id` 已落过就不再插第二份。
+  `put_attachment` / `put_file_attachment` 抽出 `stage_image_file` / `stage_file_file` 共用。
+- **B3 定时任务写入串行化**：`ScheduleStore` 所有写入走一把锁里的 `mutate`；
+  `recordRun(claimedNextAt)` 只改「还在、还开着、`nextAt` 仍是领取时那一版」的那一条（删了不复活）；
+  `upsertChecked` / `removeChecked` 返回写没写成，界面失败不说「已保存」；开机重排走 `retimeAll`。
+- **B4 合并恢复先写核对信息**：`writeMeta(mode, base_digest)` 在 `writePending` **之前**写；
+  `applyPendingDatabase` 缺 meta / 快照没成 / 摘要缺失 / 摘要不等 → 都不换库，删掉待换库并报出原因；
+  `writePending` 失败不再静默；`swap` 放不回原位也拒。
+- **B5 分页游标按单元**：`load_units_window` 的过滤从「消息 `seq`」挪到「单元 `first_seq`」，
+  `has_newer` 用页末单元的 `MAX(seq)`。（当前数据单元都只有一条消息，这条是给老库/导入数据的加固。）
+- **S1 搜索下推**：`search_messages_in(query, limit, assistant)`，助手过滤在 SQL 的 `LIMIT` 之前；
+  FFI 认 `assistant`；抽屉按当前助手搜，命中不在已加载的 50 行里也按 id 打开；会话列表 `items(key=id)`。
+- **S3 世界书**：`LorebookStore.saveText` 先写 `.tmp` + fsync 再原子换名；`LorebookScreen.commit`
+  串行（`Mutex`）在 IO 上写，**写成功才换界面上的那一份**。
+- **S4 工作区**：新增 `WorkspaceRepository.resolveRef`（不数文件），工具面板 / 发请求 / MCP 改用它；
+  工具面板的工作区列表挪到 IO。
+- **S7 计量**：指纹改成「整段文本的 hashCode + 长度」（等长替换会重算）；
+  `ContextMeter.ask` 的锁不跨 IO、按代次收结果、`busy` 在异常路径也收。
+- **S11 备份**：预检期间保持 `busy`（不再先放掉再 inspect）；临时文件谁持有谁清。
+- 顺带修的两条 clippy（stable 1.101 新告警）：`svs_onnx.rs` 的 `manual_clamp`、`vertex.rs` 的 `manual_div_ceil`。
+- **测试**：`storage/tests/turn_assets.rs`（新，3 条：一次提交 / 同 request_id 不重复 / 坏附件不留痕）；
+  `storage/tests/unit_edit.rs` 加 3 条（只摘附件、只摘行、第二步失败整批回滚）。
+- **没做**（下一轮）：S2 自动保存草稿、S5 流式增量协议、S6 Markdown 虚拟化、S8 缓存版本键、S9 页面过渡、
+  S10 终端锁、S1 的「整轮编辑窗口 400 单元」与「会话信息计数口径」。
+- 真机清单：`verification-sheet.md` 212–218。
+- CI：`verify` 52993432042 绿（d102d47，Rust 最后改动；32c8c9f 只动 Kotlin，verify 按路径没跑）、
+  `ci` 52996047989 绿（7m）、`android-check` 52996048139 绿。
+  APK debug **32,099,478 / 8a9f6b1ec3e3f48eb329e76606077f774249c511a61b6c0557f1b88ad1b601c2**；
+  release **19,360,640 / 20052571c5384b318f3cca6ffc0052b82d7fd42faa1f444d2d61fbf2961fa770**；
+  七样/四件齐全、`cmp` 一致、JNI 124、签名不变。
