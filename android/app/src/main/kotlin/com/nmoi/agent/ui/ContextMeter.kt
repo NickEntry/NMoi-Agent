@@ -61,6 +61,9 @@ internal object ContextMeter {
     /** 串行化：两条路同时想重算（定时 + 草稿）时，后到的等前一条算完，不并发两份 FFI。 */
     private val lock = Mutex()
 
+    /** 每个 key 第几次算（S7）：晚到的旧结果不能盖掉新指纹那一份。 */
+    private val generation = mutableMapOf<String, Int>()
+
     /**
      * 一份数属于谁：会话（新会话是 `new`）+ 模型 + 窗口。
      *
@@ -91,7 +94,7 @@ internal object ContextMeter {
      * 只删**不是当前**的：当前那一份正在被顶栏与面板读，删了会闪一下「计算中」。
      */
     fun keep(key: String) {
-        val stale = (usage.keys + busy.keys + failure.keys + fingerprint.keys)
+        val stale = (usage.keys + busy.keys + failure.keys + fingerprint.keys + generation.keys)
             .filter { it != key }
             .toSet()
         stale.forEach {
@@ -99,6 +102,7 @@ internal object ContextMeter {
             busy.remove(it)
             failure.remove(it)
             fingerprint.remove(it)
+            generation.remove(it)
         }
     }
 
@@ -108,6 +112,7 @@ internal object ContextMeter {
         failure.remove(key)
         busy.remove(key)
         fingerprint.remove(key)
+        generation.remove(key)
     }
 
     /**
@@ -125,30 +130,47 @@ internal object ContextMeter {
         sessionId: String?,
         extra: JSONObject,
         window: Long,
-    ): Boolean = lock.withLock {
-        if (fingerprint[key] == stamp) return@withLock false
-        busy[key] = true
-        val result = withContext(Dispatchers.IO) {
-            runCatching {
-                withStorageHandle(databasePath) { handle ->
-                    NmoiFfi.contextBreakdown(handle, sessionId.orEmpty(), extra)
-                }.getOrThrow()
-            }
+    ): Boolean {
+        // 锁只护状态，不跨 IO（S7）：被取消时 `finally` 里把 busy 收掉，
+        // 计算结果按代次接收，晚到的旧结果不能盖掉新指纹。
+        val mine = lock.withLock {
+            if (fingerprint[key] == stamp) return false
+            busy[key] = true
+            val next = (generation[key] ?: 0) + 1
+            generation[key] = next
+            next
         }
-        result.fold(
-            onSuccess = { envelope ->
-                usage[key] = parseUsage(envelope)
-                failure.remove(key)
-                fingerprint[key] = stamp
-            },
-            onFailure = { error ->
-                // 有旧数就留着旧数（只把原因写到旁边），没旧数才显示"算不出来"。
-                // **不记指纹**：失败不该被当成"算过了"，下一次还要试。
-                failure[key] = error.message ?: "算不出来"
-            },
-        )
-        busy[key] = false
-        true
+        val result = try {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    withStorageHandle(databasePath) { handle ->
+                        NmoiFfi.contextBreakdown(handle, sessionId.orEmpty(), extra)
+                    }.getOrThrow()
+                }
+            }
+        } catch (failure: Throwable) {
+            lock.withLock {
+                if (generation[key] == mine) busy[key] = false
+            }
+            throw failure
+        }
+        lock.withLock {
+            if (generation[key] != mine) return true
+            result.fold(
+                onSuccess = { envelope ->
+                    usage[key] = parseUsage(envelope)
+                    failure.remove(key)
+                    fingerprint[key] = stamp
+                },
+                onFailure = { error ->
+                    // 有旧数就留着旧数（只把原因写到旁边），没旧数才显示"算不出来"。
+                    // **不记指纹**：失败不该被当成"算过了"，下一次还要试。
+                    failure[key] = error.message ?: "算不出来"
+                },
+            )
+            busy[key] = false
+        }
+        return true
     }
 
     /** 把 `nmoi_context_breakdown_json` 的结果读成一份 [Usage]。 */

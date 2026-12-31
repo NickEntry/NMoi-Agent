@@ -1192,10 +1192,12 @@ internal fun ChatScreen(
         ).joinToString("|")
     }
     LaunchedEffect(meterStamp) {
-        // 草稿长度走 `snapshotFlow`：打字不重组这一层，防抖照旧（停下来 400ms 再算）。
-        snapshotFlow { draftState.value.length }.collectLatest { draftLen ->
+        // 草稿内容走 `snapshotFlow`：打字不重组这一层，防抖照旧（停下来 400ms 再算）。
+        // 用整段文本而不是长度（S7）：等长替换（4 个英文字换 4 个汉字）长度没变，
+        // 只看长度的话计量就停在旧值上。
+        snapshotFlow { draftState.value }.collectLatest { snapshot ->
             delay(400)
-            val draftText = draftState.value
+            val draftText = snapshot
             val extra = withContext(Dispatchers.IO) {
                 runCatching {
                     val books = assistant.lorebooks
@@ -1244,7 +1246,7 @@ internal fun ChatScreen(
             // 指纹相同就什么都不做（`ask` 自己判）。
             ContextMeter.ask(
                 key = meterKey,
-                stamp = "$meterStamp|$draftLen",
+                stamp = "$meterStamp|${draftText.hashCode()}|${draftText.length}",
                 databasePath = databasePath,
                 sessionId = sessionId,
                 extra = extra,
