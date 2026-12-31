@@ -1917,12 +1917,14 @@ internal fun ToolSheet(
     var folded by remember { mutableStateOf(ToolingRepository.foldedGroups(context)) }
     var picking by remember(sessionId) { mutableStateOf(false) }
     var workspaceMenuFor by remember { mutableStateOf<com.nmoi.agent.ui.Workspace?>(null) }
-    val workspaces = remember { WorkspaceRepository.list(context) }
+    // 工作区列表要数文件（S4）：放到 IO 上，先给空表，读到再画。
+    var workspaces by remember { mutableStateOf(emptyList<com.nmoi.agent.ui.Workspace>()) }
 
     LaunchedEffect(Unit) {
         catalog = withContext(Dispatchers.IO) {
             parseToolCatalog(NmoiFfi.toolNames().getOrNull())
         }
+        workspaces = withContext(Dispatchers.IO) { WorkspaceRepository.list(context) }
     }
     LaunchedEffect(sessionId) {
         val sid = sessionId ?: return@LaunchedEffect
@@ -1957,7 +1959,7 @@ internal fun ToolSheet(
     //
     // 会话这一级（`shown`）与助手那一级（`assistantWorkspaceId`）都为空 = 没绑。
     val resolved = remember(shown, assistantWorkspaceId) {
-        WorkspaceRepository.resolve(context, shown ?: assistantWorkspaceId)
+        WorkspaceRepository.resolveRef(context, shown ?: assistantWorkspaceId)
     }
     val hasWorkspace = !shown.isNullOrBlank() || !assistantWorkspaceId.isNullOrBlank()
 
@@ -1979,7 +1981,7 @@ internal fun ToolSheet(
                 )
                 WorkspaceChoice(
                     title = "跟随助手",
-                    note = WorkspaceRepository.resolve(context, assistantWorkspaceId).name,
+                    note = WorkspaceRepository.resolveRef(context, assistantWorkspaceId).name,
                     selected = shown == null,
                     onClick = {
                         if (sessionId == null) {

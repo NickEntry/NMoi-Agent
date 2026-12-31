@@ -145,7 +145,7 @@ fn bad_attachment_leaves_nothing_behind() {
         "请求回执也不该落"
     );
     let images = storage.attachment_dir(session);
-    let left = std::fs::read_dir(&images)
+    let left = std::fs::read_dir(images)
         .map(|rows| rows.filter_map(Result::ok).count())
         .unwrap_or(0);
     assert_eq!(left, 0, "先落盘的那张也要清掉");

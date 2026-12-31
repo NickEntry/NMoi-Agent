@@ -131,38 +131,49 @@ internal fun BackupScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             busy = "正在读备份包…"
-            val picked = withContext(Dispatchers.IO) {
-                runCatching {
-                    // 从 SAF 复制到缓存：原生层要真路径，content uri 不是路径。
-                    val temp = File(context.cacheDir, "nmoi-import-${System.currentTimeMillis()}.7z")
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        temp.outputStream().use { output -> input.copyTo(output) }
-                    } ?: error("打不开选中的文件")
-                    temp
-                }
-            }
-            busy = null
-            picked.fold(
-                onSuccess = { file ->
-                    val inspected = withContext(Dispatchers.IO) {
-                        BackupImport.inspect(context, file)
+            // 临时文件谁持有谁清（S11）：只有交接给 `pending` / `passwordFor` 才算交出去。
+            var owned: File? = null
+            try {
+                val picked = withContext(Dispatchers.IO) {
+                    runCatching {
+                        // 从 SAF 复制到缓存：原生层要真路径，content uri 不是路径。
+                        val temp = File(context.cacheDir, "nmoi-import-${System.currentTimeMillis()}.7z")
+                        owned = temp
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            temp.outputStream().use { output -> input.copyTo(output) }
+                        } ?: error("打不开选中的文件")
+                        temp
                     }
-                    inspected.fold(
-                        onSuccess = { inspection -> pending = file to inspection },
-                        onFailure = { failure ->
-                            if (failure is BackupImport.NeedsPassword) {
-                                // 加密包：先要密码。**文件留着**——用户输完密码要接着用。
-                                passwordFor = file
-                                notice = null
-                            } else {
-                                file.delete()
-                                notice = "读不了这个包：${failure.message}"
-                            }
-                        },
-                    )
-                },
-                onFailure = { notice = "导入失败：${it.message}" },
-            )
+                }
+                picked.fold(
+                    onSuccess = { file ->
+                        // 预检期间仍然占着 `busy`（S11）：不然第二次选择会和这一份撞写 `pending`。
+                        val inspected = withContext(Dispatchers.IO) {
+                            BackupImport.inspect(context, file)
+                        }
+                        inspected.fold(
+                            onSuccess = { inspection ->
+                                pending = file to inspection
+                                owned = null
+                            },
+                            onFailure = { failure ->
+                                if (failure is BackupImport.NeedsPassword) {
+                                    // 加密包：先要密码。**文件留着**——用户输完密码要接着用。
+                                    passwordFor = file
+                                    owned = null
+                                    notice = null
+                                } else {
+                                    notice = "读不了这个包：${failure.message}"
+                                }
+                            },
+                        )
+                    },
+                    onFailure = { notice = "导入失败：${it.message}" },
+                )
+            } finally {
+                owned?.let { file -> runCatching { file.delete() } }
+                busy = null
+            }
         }
     }
 

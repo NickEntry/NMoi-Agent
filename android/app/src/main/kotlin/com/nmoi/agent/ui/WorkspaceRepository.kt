@@ -78,6 +78,34 @@ internal object WorkspaceRepository {
         return measure(context, wanted)
     }
 
+    /**
+     * 只要"这个 id 指哪个目录、叫什么"（S4）：**不数文件**。
+     *
+     * 组合里、发请求前、开终端前要的只是路径；`resolve` 会走一遍 `Files.walkFileTree`，
+     * 五万个文件的目录在主线上一走就是一下卡顿。
+     */
+    fun resolveRef(context: Context, id: String?): Workspace {
+        val wanted = id?.trim().orEmpty()
+        if (wanted.isEmpty() || wanted == DEFAULT_ID) return ref(context, DEFAULT_ID)
+        val dir = dir(context, wanted)
+        if (!dir.isDirectory) {
+            NLog.w("Tools", "工作区 $wanted 不在了，退回默认工作区")
+            return ref(context, DEFAULT_ID)
+        }
+        return ref(context, wanted)
+    }
+
+    private fun ref(context: Context, id: String): Workspace {
+        val dir = dir(context, id)
+        return Workspace(
+            id = id,
+            name = if (id == DEFAULT_ID) "共享工作区" else readName(dir) ?: id,
+            dir = dir,
+            files = 0,
+            bytes = 0,
+        )
+    }
+
     /** 全部工作区：默认那个排最前，其余按名字。 */
     fun list(context: Context): List<Workspace> {
         val rows = mutableListOf(measure(context, DEFAULT_ID))

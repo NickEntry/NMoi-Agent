@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -124,13 +126,22 @@ internal fun LorebookScreen(context: Context, databasePath: String, onBack: () -
 
     // 每次改动都从**当前树**拷一份再改：`JSONObject` 是可变对象，原地改不会触发重组，
     // 界面上就会出现"点了没反应"。拷一份还顺手拿到了要落盘的那份文本。
+    //
+    // 写盘串行、在 IO 上，**写成功才换界面上的那一份**（S3）：写失败时界面还留着旧值，
+    // 不会出现"屏幕上已经是新值、盘上还是旧的"。
+    val writeLock = remember { Mutex() }
     fun commit(block: (JSONObject) -> JSONObject) {
-        val next = runCatching { block(JSONObject(root.toString())) }.getOrElse { error ->
-            notice = "改不动：${error.message ?: error.javaClass.simpleName}"
-            return
+        scope.launch {
+            writeLock.withLock {
+                val next = runCatching { block(JSONObject(root.toString())) }.getOrElse { error ->
+                    notice = "改不动：${error.message ?: error.javaClass.simpleName}"
+                    return@launch
+                }
+                withContext(Dispatchers.IO) { LorebookStore.save(context, next) }
+                    .onSuccess { root = next }
+                    .onFailure { notice = "存盘失败：${it.message}" }
+            }
         }
-        root = next
-        LorebookStore.save(context, next).onFailure { notice = "存盘失败：${it.message}" }
     }
 
     fun book(id: String): JSONObject? = LorebookStore.book(root, id)

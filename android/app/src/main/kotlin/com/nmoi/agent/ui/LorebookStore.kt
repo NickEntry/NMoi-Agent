@@ -105,8 +105,35 @@ internal object LorebookStore {
 
     fun library(context: Context): JSONObject = parse(text(context))
 
-    fun save(context: Context, root: JSONObject): Result<Unit> = runCatching {
-        file(context).writeText(root.toString(2))
+    /**
+     * 落盘（S3）：先写同目录的 `.tmp`，fsync 之后再原子换名。
+     *
+     * 直接 `writeText` 写到一半被杀，留下的是一份半截 JSON——下一次读就整库空掉。
+     */
+    fun save(context: Context, root: JSONObject): Result<Unit> = saveText(context, root.toString(2))
+
+    fun saveText(context: Context, text: String): Result<Unit> = runCatching {
+        val target = file(context)
+        val temp = File(target.parentFile, "${target.name}.tmp")
+        java.io.FileOutputStream(temp).use { out ->
+            out.write(text.toByteArray(Charsets.UTF_8))
+            out.flush()
+            out.fd.sync()
+        }
+        try {
+            java.nio.file.Files.move(
+                temp.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (unsupported: java.nio.file.AtomicMoveNotSupportedException) {
+            java.nio.file.Files.move(
+                temp.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        }
     }
 
     /** 空库：还没有文件、或者文件读不出来时用。 */

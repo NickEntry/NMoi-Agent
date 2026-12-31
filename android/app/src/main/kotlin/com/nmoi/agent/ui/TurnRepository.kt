@@ -405,7 +405,7 @@ internal object TurnRepository {
         } else {
             null
         }
-        val bound = WorkspaceRepository.resolve(context, override ?: assistant.workspaceId)
+        val bound = WorkspaceRepository.resolveRef(context, override ?: assistant.workspaceId)
         val workspace = ToolingRepository.open(context, bound.dir)
         if (workspace.isFailure) {
             NLog.w("Turn", "工作区绑不上：${workspace.exceptionOrNull()?.message}")

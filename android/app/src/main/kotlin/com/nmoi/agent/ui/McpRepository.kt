@@ -286,7 +286,7 @@ internal object McpRepository {
                     ?: throw McpConfigException(
                         "隔离环境还没装好（设置 → 工具与工作区 → 隔离环境）",
                     )
-                val workspace = WorkspaceRepository.resolve(context, server.workspaceId)
+                val workspace = WorkspaceRepository.resolveRef(context, server.workspaceId)
                 row.put("envir", EnvirConfig.json(context, installed, null))
                 row.put("workspace", workspace.dir.absolutePath)
             }
