@@ -622,12 +622,12 @@ impl<T: Transport> ChatClient<T> {
     }
 
     /// 两条路共用的重试循环：`send` 成功就交回去，失败就按编排等一会儿再来。
-    fn retrying<T>(
+    fn retrying<R>(
         &self,
         policy: &RetryPolicy,
         cancel: &dyn Cancellation,
-        send: impl Fn(&Self) -> Result<T, ChatError>,
-    ) -> Result<T, RetryError> {
+        send: impl Fn(&Self) -> Result<R, ChatError>,
+    ) -> Result<R, RetryError> {
         let mut entropy = Entropy::default();
         let mut index = 0usize;
         let mut spent_ms = 0u64;

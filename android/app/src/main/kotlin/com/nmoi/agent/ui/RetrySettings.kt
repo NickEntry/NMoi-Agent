@@ -117,7 +117,7 @@ internal fun RetrySettingsCards(
 
     ChipListCard(
         title = "可重试状态码",
-        items = codesOf(spec, "codes"),
+        items = codesOf(spec, "codes").map { it.toString() },
         onAdd = { raw ->
             val code = raw.trim().toIntOrNull()
             if (code == null || code < 100 || code > 599) {
