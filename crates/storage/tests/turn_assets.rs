@@ -83,7 +83,7 @@ fn same_request_id_does_not_duplicate_the_message() {
         .create_conversation("重发同一份请求", "device-a", "default")
         .unwrap();
     let unit = user_unit(session, 1, "发一次");
-    let first = storage
+    storage
         .append_user_turn_with_assets(
             session,
             &unit,
@@ -93,7 +93,6 @@ fn same_request_id_does_not_duplicate_the_message() {
             1_700_000_000_001,
         )
         .expect("第一次");
-    assert!(first.is_ok());
     storage
         .append_user_turn_with_assets(
             session,

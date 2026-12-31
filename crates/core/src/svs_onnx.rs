@@ -593,7 +593,7 @@ pub fn render(runner: &dyn OnnxRunner, request: &SvsRequest) -> Result<SvsAudio,
         acoustic_feeds.push(("spk_embed", spk_embed.clone()));
     }
     let depth = if config.use_variable_depth {
-        request.depth.clamp(0.0, config.max_depth.max(0.0).min(1.0))
+        request.depth.clamp(0.0, config.max_depth.clamp(0.0, 1.0))
     } else {
         1.0
     };

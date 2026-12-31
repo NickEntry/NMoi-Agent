@@ -2325,10 +2325,24 @@ impl Storage {
         query: &str,
         limit: usize,
     ) -> Result<Vec<MessageHit>, StorageError> {
+        self.search_messages_in(query, limit, None)
+    }
+
+    /// 按助手收窄的会话搜索（S1）：过滤在 SQL 的 `LIMIT` **之前**。
+    ///
+    /// 以前是先全局取 50 个命中、再拿这 50 条的会话 id 去筛助手——
+    /// 另一个助手占满最近 50 条时，当前助手一条都搜不出来。
+    pub fn search_messages_in(
+        &self,
+        query: &str,
+        limit: usize,
+        assistant: Option<&str>,
+    ) -> Result<Vec<MessageHit>, StorageError> {
         let needle = query.trim();
         if needle.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
+        let assistant = assistant.map(str::trim).filter(|id| !id.is_empty());
         let pattern = format!("%{}%", escape_like(needle));
         let mut stmt = self.conn.prepare(
             "SELECT m.conv_id, c.title, m.id, m.seq, m.role,
@@ -2339,10 +2353,11 @@ impl Storage {
              WHERE p.kind = 'text'
                AND json_valid(p.body)
                AND json_extract(p.body, '$.text') LIKE ?1 ESCAPE '\\'
+               AND (?3 IS NULL OR c.assistant_id = ?3)
              ORDER BY m.created_at DESC, m.seq DESC
              LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![pattern, (limit * 4) as i64], |row| {
+        let rows = stmt.query_map(params![pattern, (limit * 4) as i64, assistant], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,

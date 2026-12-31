@@ -335,6 +335,7 @@ internal object BackupImport {
                 meta.delete()
                 temp.renameTo(meta)
             }
+            true
         }.getOrDefault(false)
     }
 

@@ -560,9 +560,14 @@ pub extern "C" fn nmoi_storage_search_json(handle: u64, spec: *const c_char) -> 
             .and_then(Value::as_u64)
             .unwrap_or(DEFAULT_SEARCH_LIMIT as u64)
             .clamp(1, MAX_SEARCH_LIMIT as u64) as usize;
+        let assistant = root
+            .get("assistant")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
         let hits = with_storage(handle, |storage| {
             storage
-                .search_messages(&query, limit)
+                .search_messages_in(&query, limit, assistant)
                 .map_err(storage_error)
         })?;
         Ok(json!({

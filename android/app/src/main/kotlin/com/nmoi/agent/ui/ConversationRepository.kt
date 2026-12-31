@@ -247,11 +247,14 @@ internal object ConversationRepository {
         databasePath: String,
         query: String,
         limit: Int = 50,
+        assistantId: String? = null,
     ): Result<List<SearchHit>> {
         val needle = query.trim()
         if (needle.isEmpty()) return Result.success(emptyList())
         return withStorageHandle(databasePath) { handle ->
-            NmoiFfi.storageSearch(handle, JSONObject().put("query", needle).put("limit", limit))
+            val spec = JSONObject().put("query", needle).put("limit", limit)
+            if (!assistantId.isNullOrBlank()) spec.put("assistant", assistantId)
+            NmoiFfi.storageSearch(handle, spec)
                 .mapCatching { envelope -> parseSearchHits(envelope.optJSONArray("hits")) }
         }
     }

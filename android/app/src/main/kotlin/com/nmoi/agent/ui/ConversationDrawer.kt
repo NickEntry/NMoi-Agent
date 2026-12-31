@@ -488,6 +488,8 @@ private fun DrawerPanel(
 
     // 搜索（D510）：每次改词都取消上一轮、等 250 ms 再问库。
     // 每敲一个字就开一次库（`quick_check` + 读盘）在输入法快的时候会排队。
+    // 助手范围**下推给 SQL**（S1）：以前是先全局取 50 条再筛，另一个助手占满
+    // 最近 50 条时当前助手一条都搜不出来。
     LaunchedEffect(query, searchAll) {
         val needle = query.trim()
         if (needle.isEmpty()) {
@@ -498,17 +500,18 @@ private fun DrawerPanel(
         }
         searching = true
         kotlinx.coroutines.delay(250)
-        hits = ConversationRepository.search(databasePath, needle, searchLimit).getOrElse { failure ->
-            onHint("搜索失败：${failure.message}")
-            emptyList()
-        }
+        val scope = if (searchAll) null else activeAssistant.id
+        hits = ConversationRepository.search(databasePath, needle, searchLimit, scope)
+            .getOrElse { failure ->
+                onHint("搜索失败：${failure.message}")
+                emptyList()
+            }
         searched = true
         searching = false
     }
-    // 当前助手那一档只留这个助手名下的会话：命中是**全库**回来的，
-    // 两态的区别就在这里，而不是再查一次库。
-    val scopedHits = if (searchAll) hits else hits.filter { it.session in assistantScope }
-    val outsideCount = hits.size - scopedHits.size
+    // 当前助手那一档的命中已经是 SQL 筛过的；「全部」那一档才需要标出别处的条数。
+    val scopedHits = hits
+    val outsideCount = if (searchAll) hits.count { it.session !in assistantScope } else 0
     var renameTarget by remember { mutableStateOf<ConversationRow?>(null) }
     var deleteTarget by remember { mutableStateOf<ConversationRow?>(null) }
     /** 「我」那一层（D515）：改名字、换头像。 */
@@ -623,12 +626,17 @@ private fun DrawerPanel(
                 searched = searched,
                 query = query.trim(),
                 onOpen = { hit ->
-                    val row = rows.firstOrNull { it.id == hit.session }
-                    if (row != null) {
-                        onOpenConversation(row)
-                    } else {
-                        onHint("这条在别的助手里：把搜索框向右滑，切到「搜索全部会话」")
-                    }
+                    // 命中的会话可能不在抽屉已加载的那 50 行里（S1）：按 id 打开，
+                    // 不依赖 `rows` 里有没有它。
+                    val row = rows.firstOrNull { it.id == hit.session } ?: ConversationRow(
+                        id = hit.session,
+                        title = hit.title,
+                        preview = hit.snippet,
+                        model = null,
+                        updatedAt = "",
+                        incomplete = false,
+                    )
+                    onOpenConversation(row)
                 },
             )
         } else {
@@ -644,7 +652,7 @@ private fun DrawerPanel(
                     }
                 }
 
-                items(ordered) { row ->
+                items(ordered, key = { it.id }) { row ->
                     // 当前行按 **id** 高亮，不按标题：两个会话重名是常事。
                     val current = currentId != null && row.id == currentId
                     Surface(
