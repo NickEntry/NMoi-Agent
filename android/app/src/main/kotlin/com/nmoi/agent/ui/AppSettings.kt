@@ -27,6 +27,7 @@ internal object AppSettings {
     private const val KEY_IMAGE_MODE = "context.image_mode"
     private const val KEY_REGEN_OLD = "turn.regen_old"
     private const val KEY_RETRY = "turn.retry"
+    private const val KEY_RETRY_SPEC = "turn.retry.spec"
     private const val KEY_IMAGE_TEMP = "context.image_temp_limit"
     private const val KEY_SUGGEST = "context.suggest"
     private const val KEY_ABSOLUTE = "context.absolute"
@@ -193,6 +194,23 @@ internal object AppSettings {
     fun setRetry(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_RETRY, enabled).apply()
         NLog.i("Settings", "失败自动重试：${if (enabled) "开" else "关"}")
+    }
+
+    /** 自动重试的整份编排（D648）：开关 + 模式 + 时刻表 / 间隔 + 三张清单。 */
+    fun retrySpec(context: Context): org.json.JSONObject {
+        val raw = prefs(context).getString(KEY_RETRY_SPEC, "").orEmpty()
+        val spec = if (raw.isBlank()) {
+            org.json.JSONObject()
+        } else {
+            runCatching { org.json.JSONObject(raw) }.getOrElse { org.json.JSONObject() }
+        }
+        return RetrySpec.withDefaults(spec, enabled = retry(context))
+    }
+
+    fun setRetrySpec(context: Context, spec: org.json.JSONObject) {
+        prefs(context).edit().putString(KEY_RETRY_SPEC, spec.toString()).apply()
+        val enabled = spec.optBoolean("enabled", false)
+        if (enabled != retry(context)) setRetry(context, enabled)
     }
 
     fun setRegenOldMessage(context: Context, value: String) {

@@ -442,6 +442,13 @@ pub enum Part {
         code: String,
         text: String,
     },
+    /// 这一轮失败时留下的报错块（D648）：挂在助手消息末尾，**不进上下文**，点「已读」就删。
+    Error {
+        id: String,
+        code: String,
+        text: String,
+        at: i64,
+    },
 }
 
 impl Part {
@@ -451,7 +458,8 @@ impl Part {
             Part::Text { id, .. }
             | Part::Reasoning { id, .. }
             | Part::Image { id, .. }
-            | Part::Notice { id, .. } => id,
+            | Part::Notice { id, .. }
+            | Part::Error { id, .. } => id,
             Part::Tool(tool) => &tool.part,
         }
     }
@@ -463,15 +471,17 @@ impl Part {
             Part::Tool(_) => "tool",
             Part::Image { .. } => "image",
             Part::Notice { .. } => "notice",
+            Part::Error { .. } => "error",
         }
     }
 
     /// 这一块的文字（工具块没有：它的文字在 `arguments` 与结果里）。
     pub fn text(&self) -> Option<&str> {
         match self {
-            Part::Text { text, .. } | Part::Reasoning { text, .. } | Part::Notice { text, .. } => {
-                Some(text)
-            }
+            Part::Text { text, .. }
+            | Part::Reasoning { text, .. }
+            | Part::Notice { text, .. }
+            | Part::Error { text, .. } => Some(text),
             Part::Tool(_) | Part::Image { .. } => None,
         }
     }
@@ -498,6 +508,9 @@ impl Part {
                 body
             }
             Part::Notice { code, text, .. } => serde_json::json!({ "code": code, "text": text }),
+            Part::Error { code, text, at, .. } => {
+                serde_json::json!({ "code": code, "text": text, "at": at })
+            }
             Part::Tool(tool) => {
                 // `note` 只在有值时写：老库里没有这个键，读的时候当 `None`。
                 // 写一个 `null` 进去等于给每一块都加一个"这个键存在但没值"，
@@ -557,6 +570,12 @@ impl Part {
                 id: part_id,
                 code: text("code"),
                 text: text("text"),
+            }),
+            "error" => Ok(Part::Error {
+                id: part_id,
+                code: text("code"),
+                text: text("text"),
+                at: value.get("at").and_then(|slot| slot.as_i64()).unwrap_or(0),
             }),
             "tool" => Ok(Part::Tool(ToolPart {
                 part: part_id,
@@ -933,6 +952,12 @@ impl Message {
                     feed(b"N");
                     feed(text.as_bytes());
                 }
+                Part::Error { code, text, .. } => {
+                    feed(b"E");
+                    feed(code.as_bytes());
+                    feed(b"\0");
+                    feed(text.as_bytes());
+                }
                 Part::Image { attachment, .. } => {
                     feed(b"I");
                     feed(attachment.as_bytes());
@@ -987,6 +1012,11 @@ impl Message {
     pub fn remove_parts(&mut self, ids: &[String]) {
         self.parts
             .retain(|part| !ids.iter().any(|id| id == part.id()));
+    }
+
+    /// 按种类摘块（D648）：报错块「已读」时用。
+    pub fn remove_parts_by_kind(&mut self, kind: &str) {
+        self.parts.retain(|part| part.kind() != kind);
     }
 
     /// 整份换掉（读库那条路用）。
@@ -1313,7 +1343,8 @@ impl Message {
                 }
                 (Part::Text { text: slot, .. }, false)
                 | (Part::Reasoning { text: slot, .. }, false)
-                | (Part::Notice { text: slot, .. }, false) => {
+                | (Part::Notice { text: slot, .. }, false)
+                | (Part::Error { text: slot, .. }, false) => {
                     *slot = text;
                     true
                 }
@@ -1359,6 +1390,17 @@ impl Message {
             attachment: attachment.into(),
             mime: mime.into(),
             size,
+        });
+    }
+
+    /// 挂一个报错块（D648）：这一轮失败时留下，界面点「已读」就删。
+    pub fn push_error(&mut self, code: impl Into<String>, text: impl Into<String>, at: i64) {
+        let id = self.next_part_id();
+        self.parts.push(Part::Error {
+            id,
+            code: code.into(),
+            text: text.into(),
+            at,
         });
     }
 

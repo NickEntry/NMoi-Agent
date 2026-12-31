@@ -206,6 +206,10 @@ internal object NmoiFfi {
         call("list_all_attachments") { NativeBridge.listAllAttachmentsJson(handle) }
 
     /** 删一张附件（D216）。 */
+    /** 「已读」（D648）：删掉这条消息上的报错块。 */
+    suspend fun dismissError(handle: Long, message: String): Result<JSONObject> =
+        call("dismiss_error") { NativeBridge.dismissErrorJson(handle, message) }
+
     suspend fun deleteAttachment(handle: Long, id: String): Result<JSONObject> =
         call("delete_attachment") { NativeBridge.deleteAttachmentJson(handle, id) }
 

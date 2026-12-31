@@ -52,6 +52,8 @@ internal data class ChatMessage(
      * 界面那时不画变更卡片。
      */
     val changes: List<ChangeRow> = emptyList(),
+    /** 报错块（D648）。`null` = 这条消息没有报错。 */
+    val error: ChatErrorBlock? = null,
     /**
      * 端点报回来的用量（D442）。**只有整轮最后那条助手消息有**。
      *
@@ -204,6 +206,14 @@ internal data class ChatFile(
     val kind: String,
     val reason: String,
     val declaration: String,
+)
+
+/** 报错块（D648）：挂在助手消息末尾，不进上下文，点「已读」就删。 */
+internal data class ChatErrorBlock(
+    val id: String,
+    val code: String,
+    val text: String,
+    val at: Long,
 )
 
 internal data class ChatUnit(
@@ -381,6 +391,14 @@ private fun parseMessages(array: JSONArray?): List<ChatMessage> {
                     images = parseImages(message.optJSONArray("images")),
                     files = parseFiles(message.optJSONArray("files")),
                     changes = parseChanges(message.optJSONArray("changes")),
+                    error = message.optJSONObject("error")?.let { row ->
+                        ChatErrorBlock(
+                            id = row.text("id"),
+                            code = row.text("code", "unknown"),
+                            text = row.text("text"),
+                            at = row.optLong("at", 0L),
+                        )
+                    },
                     usage = parseUsage(message.optJSONObject("usage")),
                     turnEnd = message.optBoolean("turn_end", false),
                 ),

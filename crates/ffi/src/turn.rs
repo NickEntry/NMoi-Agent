@@ -124,6 +124,8 @@ struct PartialText {
     /// 不然界面拿"总量 - 已有"算出来永远是 0，正文卡在 50 KB 不动。
     text_total: u64,
     reasoning_total: u64,
+    /// 正在重试第几次 / 最多几次（D648）。`None` = 没在重试。
+    retry: Option<(u32, u32)>,
 }
 
 const PARTIAL_KEEP: usize = 50_000;
@@ -142,6 +144,22 @@ fn partial_new_round(session: &str) {
     slot.reasoning.clear();
     slot.text_total = 0;
     slot.reasoning_total = 0;
+    slot.retry = None;
+}
+
+/// 正在重试（D648）：界面在消息底部写「正在重试（1/4）」。
+fn partial_set_retry(session: &str, attempt: u32, max: u32) {
+    let mut table = partials_lock();
+    let slot = table.entry(session.to_string()).or_default();
+    slot.retry = if attempt == 0 {
+        None
+    } else {
+        Some((attempt, max))
+    };
+}
+
+fn partial_retry(session: &str) -> Option<(u32, u32)> {
+    partials_lock().get(session).and_then(|slot| slot.retry)
 }
 
 fn partial_append(session: &str, text: &str, reasoning: &str) {
@@ -1692,11 +1710,121 @@ fn turn_json(turn: &SessionTurn, presets: &Value) -> Value {
 ///
 /// 为什么默认关：重试会**在用户看不到的地方等**（最长三分钟）。默认开的话，
 /// 一次 429 会表现为"点了发送没反应"，而这类误判很难解释。
+/// 会话层的失败 → FFI 错误。两条路（run / regen）共用一份。
+fn map_turn_error(error: SessionError) -> FfiError {
+    match error {
+        // 过绝对线不是"失败"，是"先压再发"（D90）。
+        SessionError::CompactionRequired { used, usable } => FfiError::new(
+            "compaction_required",
+            format!("上下文已达绝对线（{used}/{usable} token），先压缩再发"),
+        ),
+        other => FfiError::new("turn", other.to_string())
+            .with_status(other.http_status())
+            .with_overflow(other.overflow()),
+    }
+}
+
 fn retry_policy(root: &Value) -> Option<RetryPolicy> {
-    if root.get("retry").and_then(Value::as_bool).unwrap_or(false) {
-        Some(RetryPolicy::default())
-    } else {
-        None
+    match root.get("retry") {
+        // 老形状（D513）：一个布尔，`true` 用出厂表。
+        Some(Value::Bool(true)) => Some(RetryPolicy::default()),
+        Some(Value::Bool(false)) | None | Some(Value::Null) => None,
+        Some(Value::Object(map)) => {
+            if !map.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+                return None;
+            }
+            let mut policy = RetryPolicy::default();
+            if let Some(on) = map.get("on_network").and_then(Value::as_bool) {
+                policy.retry_on_network = on;
+            }
+            let mode = map
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("interval");
+            policy.mode = if mode == "schedule" {
+                let mut moments: Vec<u64> = map
+                    .get("moments_ms")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_u64)
+                            .filter(|ms| *ms <= nmoi_core::retry::MAX_SCHEDULE_MS)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                moments.sort_unstable();
+                moments.dedup();
+                nmoi_core::retry::RetryMode::Schedule {
+                    moments_ms: moments,
+                }
+            } else {
+                nmoi_core::retry::RetryMode::Interval {
+                    max_retries: map
+                        .get("max_retries")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(3)
+                        .min(50) as u32,
+                    first_min_ms: map
+                        .get("first_min_ms")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(1000),
+                    first_max_ms: map
+                        .get("first_max_ms")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(2000),
+                    formula: map
+                        .get("formula")
+                        .and_then(Value::as_str)
+                        .unwrap_or("*2")
+                        .to_string(),
+                    max_delay_ms: map
+                        .get("max_delay_ms")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(8000),
+                    jitter_pct: map
+                        .get("jitter_pct")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        .min(100) as u32,
+                }
+            };
+            if let Some(list) = map.get("codes").and_then(Value::as_array) {
+                policy.retry_codes.items = list
+                    .iter()
+                    .filter_map(Value::as_u64)
+                    .filter(|code| *code <= u16::MAX as u64)
+                    .map(|code| code as u16)
+                    .collect();
+            }
+            if let Some(list) = map.get("stop_codes").and_then(Value::as_array) {
+                policy.stop_codes.items = list
+                    .iter()
+                    .filter_map(Value::as_u64)
+                    .filter(|code| *code <= u16::MAX as u64)
+                    .map(|code| code as u16)
+                    .collect();
+            }
+            if let Some(list) = map.get("keywords").and_then(Value::as_array) {
+                policy.retry_keywords.items = list
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|word| !word.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            if let Some(list) = map.get("stop_keywords").and_then(Value::as_array) {
+                policy.stop_keywords.items = list
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|word| !word.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            Some(policy)
+        }
+        _ => None,
     }
 }
 
@@ -2041,17 +2169,7 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
                 &session_config,
                 input.now_ms,
             )
-            .map_err(|error| match error {
-                // 过绝对线不是"失败"，是"先压再发"（D90）。给一个能分支的 code，
-                // 让 UI 不至于要在错误文案里认字符串。
-                SessionError::CompactionRequired { used, usable } => FfiError::new(
-                    "compaction_required",
-                    format!("上下文已达绝对线（{used}/{usable} token），先压缩再发"),
-                ),
-                other => FfiError::new("turn", other.to_string())
-                    .with_status(other.http_status())
-                    .with_overflow(other.overflow()),
-            })
+            .map_err(map_turn_error)
         };
         // 上下文 / 请求两条日志通道（D573 / 审查第 7 条）：**总是**装钩子。
         //
@@ -2060,10 +2178,38 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
         // 用户关掉某个通道时，Kotlin 侧读到之后自己丢弃（`NLog` 已经那样做了），
         // 这一层不做判断：在这里判的话，开关一改就要重新装钩子。
         let log_sink: nmoi_core::eventlog::Sink = std::rc::Rc::new(push_log);
-        let turn = nmoi_core::eventlog::scope(log_sink, || match (sink, round_hook) {
-            (Some(sink), Some(round)) => nmoi_core::progress::scope_with_round(sink, round, call),
-            _ => call(),
-        })?;
+        let retry_key = session_key.clone();
+        let retry_hook: nmoi_core::progress::RetryHook =
+            std::rc::Rc::new(move |attempt: u32, max: u32| {
+                partial_set_retry(&retry_key, attempt, max);
+            });
+        let turn_result = nmoi_core::eventlog::scope(log_sink, || match (sink, round_hook) {
+            (Some(sink), Some(round)) => {
+                nmoi_core::progress::scope_with_retry(sink, round, retry_hook, call)
+            }
+            _ => nmoi_core::progress::scope_with_retry(
+                std::rc::Rc::new(|_: &str, _: &str| {}),
+                std::rc::Rc::new(|| {}),
+                retry_hook,
+                call,
+            ),
+        });
+        let turn = match turn_result {
+            Ok(turn) => turn,
+            Err(error) => {
+                // 这一轮真的停了：把最后一次报错挂成一条报错块（D648）。
+                // 只有"不再重试"的失败才走到这里——重试中的那几次在 core 内部消化掉了。
+                let message = match &error {
+                    SessionError::Agent(inner) => inner.to_string(),
+                    other => other.to_string(),
+                };
+                if !crate::errorblock::is_cancel(&message) {
+                    let (code, text) = crate::errorblock::classify(&message, error.http_status());
+                    let _ = storage.append_error_message(input.session, &code, &text, input.now_ms);
+                }
+                return Err(map_turn_error(error));
+            }
+        };
 
         // L2 校准：这一轮的真实用量反推出来的因子，落库给下一轮用（D95）。
         // 写不进去也不该让已经跑完的这一轮失败——用户的话已经落库了。
@@ -2279,11 +2425,17 @@ pub extern "C" fn nmoi_turn_busy_since_json(session: *const c_char, done_from: i
         } else {
             Vec::new()
         };
+        let retry = if running {
+            partial_retry(session)
+        } else {
+            None
+        };
         Ok(json!({
             "session": session,
             "running": running,
             "cancelled": cancelled,
             "hard_cancelled": hard_cancelled,
+            "retry": retry.map(|(attempt, max)| json!({ "attempt": attempt, "max": max })),
             "asks": asks,
             "round": round,
             "text": text,
@@ -2570,19 +2722,23 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
                 input.now_ms,
             )
         };
+        let retry_key = input.session.to_string();
+        let retry_hook: nmoi_core::progress::RetryHook =
+            std::rc::Rc::new(move |attempt: u32, max: u32| {
+                partial_set_retry(&retry_key, attempt, max);
+            });
         let outcome = match (sink, round_hook) {
-            (Some(sink), Some(round)) => nmoi_core::progress::scope_with_round(sink, round, call),
-            _ => call(),
-        }
-        .map_err(|error| match error {
-            SessionError::CompactionRequired { used, usable } => FfiError::new(
-                "compaction_required",
-                format!("上下文已达绝对线（{used}/{usable} token），先压缩再发"),
+            (Some(sink), Some(round)) => {
+                nmoi_core::progress::scope_with_retry(sink, round, retry_hook, call)
+            }
+            _ => nmoi_core::progress::scope_with_retry(
+                std::rc::Rc::new(|_: &str, _: &str| {}),
+                std::rc::Rc::new(|| {}),
+                retry_hook,
+                call,
             ),
-            other => FfiError::new("turn", other.to_string())
-                .with_status(other.http_status())
-                .with_overflow(other.overflow()),
-        })?;
+        }
+        .map_err(map_turn_error)?;
 
         // 待办清单（D541）：与 `turn_run` 同一条口径——动过才写回。
         let touched = todo_touched.load(Ordering::SeqCst);

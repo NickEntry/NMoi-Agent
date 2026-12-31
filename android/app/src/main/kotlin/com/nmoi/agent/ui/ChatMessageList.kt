@@ -234,6 +234,8 @@ internal fun MessageArea(
      * `null` = 这一屏不接（预览/测试里挂的），那颗图标会灰着。
      */
     onTranslateMessage: ((String) -> Unit)? = null,
+    /** 「已读」：删掉某条消息上的报错块（D648）。 */
+    onDismissError: (String) -> Unit = {},
 ) {
     if (snapshot == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -550,6 +552,13 @@ internal fun MessageArea(
                 dividerAbove = dividerAbove,
                 onRemoveDivider = onRemoveDivider,
             )
+            val errorRow = unit.messages.lastOrNull()?.error
+            if (errorRow != null) {
+                ErrorBlockRow(
+                    error = errorRow,
+                    onDismiss = { onDismissError(unit.messages.last().id) },
+                )
+            }
         }
 
         // 线插在最后一条消息之后时没有"下一行"可挂，就摆在列表末尾。
@@ -780,6 +789,7 @@ internal fun LiveReplyRow(
             )
         }
         val note = when {
+            reply.retry != null -> "正在重试（${reply.retry.first}/${reply.retry.second}）"
             reply.cut -> "这一轮没写完：上面是已经收到的部分（没存进库里，点一下收掉）"
             reply.append && reply.text.isBlank() && reply.reasoning.isBlank() ->
                 "正在接着写…（前半段还在那一版里）"
@@ -2647,3 +2657,87 @@ internal fun CompactedBanner(
     }
 }
 
+
+
+/** 报错块的标题（D648）：按 `code` 填，认不出的一律「错误信息」。 */
+internal fun errorTitleOf(code: String, text: String): String = when {
+    text.isBlank() -> "未知错误，无报错信息"
+    code == "network" -> "网络错误"
+    code == "auth" -> "鉴权失败"
+    code == "http_429" -> "HTTP 429 · 服务过载"
+    code.startsWith("http_5") -> "HTTP ${code.removePrefix("http_")} · 服务端错误"
+    code.startsWith("http_") -> "HTTP ${code.removePrefix("http_")}"
+    else -> "错误信息"
+}
+
+/**
+ * 报错块（D648）：挂在助手消息末尾，不进上下文。
+ *
+ * 只有「已读」一个动作——点掉就从库里删了这条块，重进页面不再出现。
+ */
+@Composable
+internal fun ErrorBlockRow(
+    error: ChatErrorBlock,
+    onDismiss: () -> Unit,
+) {
+    var open by remember(error.id) { mutableStateOf(false) }
+    val title = errorTitleOf(error.code, error.text)
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+    ) {
+        Column(modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .background(MaterialTheme.colorScheme.error, CircleShape),
+                ) {
+                    Text(
+                        text = "!",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.errorContainer,
+                    )
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(start = 8.dp),
+                )
+                Text(
+                    text = "已读",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.75f),
+                    modifier = Modifier
+                        .clickable(onClick = onDismiss)
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                )
+            }
+            if (error.text.isNotBlank()) {
+                Text(
+                    text = error.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                    maxLines = if (open) Int.MAX_VALUE else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 28.dp, end = 8.dp, top = 4.dp),
+                )
+                if (error.text.length > 60) {
+                    Text(
+                        text = if (open) "收起" else "详情",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .padding(start = 28.dp, top = 6.dp)
+                            .clickable { open = !open },
+                    )
+                }
+            }
+        }
+    }
+}

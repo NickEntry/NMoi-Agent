@@ -206,6 +206,8 @@ pub(crate) fn parse_sub_agents(root: &Value) -> Result<Vec<SubAgentSpec>, crate:
 struct JobRow {
     parent: String,
     status: String,
+    /// 失败 / 被停时的原因（D648）。成功时是空串。
+    reason: String,
 }
 
 fn jobs() -> &'static Mutex<HashMap<String, JobRow>> {
@@ -471,6 +473,7 @@ impl SubAgentHost for SubAgentHostImpl {
                 JobRow {
                     parent: self.parent_session.clone(),
                     status: "running".to_string(),
+                    reason: String::new(),
                 },
             );
         }
@@ -511,6 +514,10 @@ impl SubAgentHost for SubAgentHostImpl {
             if let Ok(mut table) = jobs().lock() {
                 if let Some(row) = table.get_mut(&job) {
                     row.status = status.to_string();
+                    row.reason = match status {
+                        "done" => String::new(),
+                        _ => notice.clone(),
+                    };
                 }
             }
         });
@@ -518,6 +525,17 @@ impl SubAgentHost for SubAgentHostImpl {
             job_id,
             conversation_id: session.to_string(),
         }))
+    }
+
+    fn status(&self, job_id: &str) -> Result<nmoi_core::subagent::JobStatus, String> {
+        let table = jobs().lock().map_err(|_| "job 表锁坏了".to_string())?;
+        let Some(row) = table.get(job_id) else {
+            return Err(format!("没有这个后台任务：{job_id}"));
+        };
+        Ok(nmoi_core::subagent::JobStatus {
+            state: row.status.clone(),
+            reason: row.reason.clone(),
+        })
     }
 
     fn list(

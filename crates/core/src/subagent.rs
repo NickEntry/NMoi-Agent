@@ -19,10 +19,11 @@ use crate::tools::{required_str, Lane, Tool, ToolContext, ToolOutcome};
 pub const TOOL_DISPATCH: &str = "sub_agent";
 pub const TOOL_LIST: &str = "sub_agent_list";
 pub const TOOL_READ: &str = "sub_agent_read";
+pub const TOOL_STATUS: &str = "sub_agent_status";
 
 /// 这三个工具的名字（`agent` 按名单过滤声明表时用）。
 pub fn is_subagent_tool(name: &str) -> bool {
-    matches!(name, TOOL_DISPATCH | TOOL_LIST | TOOL_READ)
+    matches!(name, TOOL_DISPATCH | TOOL_LIST | TOOL_READ | TOOL_STATUS)
 }
 
 /// 一次派遣里注入的一条（D645）。
@@ -160,6 +161,17 @@ pub trait SubAgentHost: Send + Sync {
         conversation_id: &str,
         ids: &[String],
     ) -> Result<Vec<MessageBody>, String>;
+
+    /// 一个后台任务现在什么样（D648）：`running` / `done` / `failed` / `cancelled`。
+    fn status(&self, job_id: &str) -> Result<JobStatus, String>;
+}
+
+/// 后台任务的状态回执（D648）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobStatus {
+    pub state: String,
+    /// 失败 / 被停时的原因；成功时是空串。
+    pub reason: String,
 }
 
 /// 解析 `injections` 参数。每一条都要能点名——写错位置不该静默丢掉。
@@ -410,6 +422,69 @@ impl Tool for SubAgentTool {
     }
 }
 
+/// 查一个后台子助手的生成状态（D648）：`running` / `done` / `failed` / `cancelled`。
+pub struct SubAgentStatusTool;
+
+impl Tool for SubAgentStatusTool {
+    fn lane(&self) -> Lane {
+        Lane::Read
+    }
+
+    fn name(&self) -> &str {
+        TOOL_STATUS
+    }
+
+    fn description(&self) -> &str {
+        concat!(
+            "查一个后台子助手跑到哪了：回 running / done / failed / cancelled。\n",
+            "失败或被停时带原因（reason）。job_id 是 sub_agent 后台派遣回执里给的那个。"
+        )
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "job_id": { "type": "string", "description": "后台派遣回执里的 job_id" }
+            },
+            "required": ["job_id"],
+            "additionalProperties": false
+        })
+    }
+
+    fn capability(&self) -> Capability {
+        Capability::SubAgent
+    }
+
+    fn invoke(&self, args: &Value, ctx: &ToolContext<'_>) -> ToolOutcome {
+        if let Err(reason) = ctx.policy.check(self.capability()) {
+            return ToolOutcome::denied(self.capability(), reason);
+        }
+        let host = match host_of(ctx) {
+            Ok(host) => host,
+            Err(outcome) => return outcome,
+        };
+        let job_id = match required_str(args, "job_id") {
+            Ok(value) => value.trim().to_string(),
+            Err(outcome) => return outcome,
+        };
+        if job_id.is_empty() {
+            return ToolOutcome::failed("job_id 不能是空的");
+        }
+        match host.status(&job_id) {
+            Err(message) => ToolOutcome::failed(message),
+            Ok(row) => ToolOutcome::ok(
+                json!({
+                    "job_id": job_id,
+                    "status": row.state,
+                    "reason": row.reason,
+                })
+                .to_string(),
+            ),
+        }
+    }
+}
+
 /// 列一个子会话里的消息状态（ID、角色、字数、首尾预览）。
 pub struct SubAgentListTool;
 
@@ -625,6 +700,17 @@ mod tests {
             }
         }
 
+        fn status(&self, job_id: &str) -> Result<JobStatus, String> {
+            if job_id == "job-1" {
+                Ok(JobStatus {
+                    state: "done".into(),
+                    reason: String::new(),
+                })
+            } else {
+                Err(format!("没有这个后台任务：{job_id}"))
+            }
+        }
+
         fn list(
             &self,
             assistant_id: &str,
@@ -834,6 +920,7 @@ mod tests {
             &SubAgentTool as &dyn Tool,
             &SubAgentListTool,
             &SubAgentReadTool,
+            &SubAgentStatusTool,
         ] {
             let outcome = call(
                 tool,

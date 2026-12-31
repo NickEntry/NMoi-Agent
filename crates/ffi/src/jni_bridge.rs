@@ -1304,6 +1304,33 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_listAllAttachmentsJso
     to_jstring(&mut env, text)
 }
 
+/// 「已读」（D648）：删掉这条消息上的报错块。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_dismissErrorJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    message: JString<'local>,
+) -> jstring {
+    let id = read_string(&mut env, &message);
+    let text = guarded(move || {
+        let Some(id) = id else {
+            return bad_string();
+        };
+        let Ok(c_id) = CString::new(id) else {
+            return take_json(crate::json::err_json(
+                "bad_argument",
+                "参数里有 NUL 字节（message）",
+            ));
+        };
+        take_json(crate::storage::nmoi_storage_dismiss_error_json(
+            handle as u64,
+            c_id.as_ptr(),
+        ))
+    });
+    to_jstring(&mut env, text)
+}
+
 /// 删一张附件（D216）。
 #[no_mangle]
 pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_deleteAttachmentJson<'local>(

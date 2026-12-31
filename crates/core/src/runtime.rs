@@ -459,6 +459,11 @@ impl ChatError {
         }
     }
 
+    /// 网络层错误（连不上、超时、被重置）：没有状态码可判，重不重试看那个开关（D648）。
+    pub fn is_network(&self) -> bool {
+        matches!(self, ChatError::Transport(_))
+    }
+
     /// 整轮失败时值不值得重发一次。语义错误（400/401/404）不值得。
     pub fn is_retryable(&self) -> bool {
         match self {
@@ -600,14 +605,43 @@ impl<T: Transport> ChatClient<T> {
         policy: &RetryPolicy,
         cancel: &dyn Cancellation,
     ) -> Result<Completion, RetryError> {
+        self.retrying(policy, cancel, |client| client.complete(request))
+    }
+
+    /// 带时间点重试的**流式**调用（D648）：只重发"一个字节都没收到"的那一段。
+    ///
+    /// 以前只有非流式那条路会重试——开着流式时第一次 429 就直接报错，
+    /// 设置里的"失败自动重试"等于没生效。
+    pub fn chat_retrying(
+        &self,
+        request: &ChatRequest,
+        policy: &RetryPolicy,
+        cancel: &dyn Cancellation,
+    ) -> Result<ChatStream, RetryError> {
+        self.retrying(policy, cancel, |client| client.chat(request))
+    }
+
+    /// 两条路共用的重试循环：`send` 成功就交回去，失败就按编排等一会儿再来。
+    fn retrying<T>(
+        &self,
+        policy: &RetryPolicy,
+        cancel: &dyn Cancellation,
+        send: impl Fn(&Self) -> Result<T, ChatError>,
+    ) -> Result<T, RetryError> {
         let mut entropy = Entropy::default();
         let mut index = 0usize;
-        let mut spent_s = 0.0f64;
+        let mut spent_ms = 0u64;
+        let mut prev_ms = 0u64;
+        let mut first_ms = 0u64;
         loop {
-            match self.complete(request) {
-                Ok(done) => return Ok(done),
+            match send(self) {
+                Ok(done) => {
+                    // 重试成功：那行「正在重试」要立刻收掉（D648）。
+                    crate::progress::retry(0, 0);
+                    return Ok(done);
+                }
                 Err(error) => {
-                    // `complete()` 成功才会交出正文，所以到了这里一定是"零字节"。
+                    // 到了这里一定是"零字节"：流还没开始，重发不会拼出两条半截回复。
                     let mut rng = || entropy.next_f64();
                     let decision = policy.plan(
                         Attempt {
@@ -615,14 +649,19 @@ impl<T: Transport> ChatClient<T> {
                             error_text: &error.to_string(),
                             index,
                             written_any: false,
-                            spent_s,
+                            spent_ms,
+                            prev_ms,
+                            first_ms,
+                            network: error.is_network(),
                         },
                         &mut rng,
                     );
                     match decision {
                         Decision::GiveUp { reason } => return Err(RetryError { error, reason }),
-                        Decision::Retry { wait_s } => {
-                            if wait(Duration::from_secs_f64(wait_s), cancel)
+                        Decision::Retry { wait_ms } => {
+                            // 重试进度（D648）：界面在正在输出的消息底部写「正在重试（n/m）」。
+                            crate::progress::retry(index as u32 + 1, policy.mode.max_retries());
+                            if wait(Duration::from_millis(wait_ms), cancel)
                                 == WaitOutcome::Cancelled
                             {
                                 return Err(RetryError {
@@ -630,7 +669,11 @@ impl<T: Transport> ChatClient<T> {
                                     reason: GiveUpReason::Cancelled,
                                 });
                             }
-                            spent_s += wait_s;
+                            spent_ms = spent_ms.saturating_add(wait_ms);
+                            if index == 0 {
+                                first_ms = wait_ms;
+                            }
+                            prev_ms = wait_ms;
                             index += 1;
                         }
                     }
@@ -2812,10 +2855,9 @@ mod tests {
     /// 零等待的策略：测试里不该真的睡 1 到 2 秒。
     fn instant_retry() -> RetryPolicy {
         RetryPolicy {
-            bands: vec![
-                crate::retry::WaitBand::new(0.0, 0.0),
-                crate::retry::WaitBand::new(0.0, 0.0),
-            ],
+            mode: crate::retry::RetryMode::Schedule {
+                moments_ms: vec![0, 0],
+            },
             ..RetryPolicy::default()
         }
     }
@@ -2898,10 +2940,9 @@ mod tests {
         let client = ChatClient::new(transport).with_retry(ReconnectPolicy::off());
         let policy = RetryPolicy {
             // 一小时：要是没被取消，这个测试会挂住。
-            bands: vec![crate::retry::WaitBand::new(3_600.0, 3_600.0)],
-            // 预算也放宽：不然会在"等不等"这一步就被 BudgetExhausted 挡下来，
-            // 测到的就不是"等的时候被取消"了。
-            total_budget_s: 10_000.0,
+            mode: crate::retry::RetryMode::Schedule {
+                moments_ms: vec![3_600_000],
+            },
             ..RetryPolicy::default()
         };
         let started = std::time::Instant::now();

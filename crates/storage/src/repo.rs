@@ -1858,6 +1858,92 @@ impl Storage {
         Ok((id, name, file.to_string_lossy().to_string()))
     }
 
+    /// 追加一条只带报错块的助手消息（D648）：这一轮失败时挂在会话末尾。
+    ///
+    /// 报错块不进上下文（`wire.rs` 跳过它），界面上点「已读」就整条删掉。
+    pub fn append_error_message(
+        &mut self,
+        session: SessionId,
+        code: &str,
+        text: &str,
+        at: i64,
+    ) -> Result<MessageId, StorageError> {
+        let last: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM messages WHERE conv_id = ?1",
+            [session.to_string()],
+            |row| row.get(0),
+        )?;
+        let seq = last.max(0) as u64 + 1;
+        let id = MessageId::new(session, seq);
+        let mut message = Message::text(
+            id.clone(),
+            Role::Assistant,
+            SourceTag::Watch,
+            "",
+            0,
+            at,
+            LogicalClock::new(seq),
+        );
+        message.push_error(code, text, at);
+        let unit = AtomicUnit::turn(message)
+            .map_err(|error| StorageError::Inconsistent(error.to_string()))?;
+        self.append_unit(session, &unit)?;
+        Ok(id)
+    }
+
+    /// 「已读」（D648）：删掉这条消息上的报错块；整条只剩报错块就连消息一起删。
+    pub fn dismiss_error(&mut self, message: &MessageId) -> Result<bool, StorageError> {
+        let (unit_text,): (String,) = match self
+            .conn
+            .query_row(
+                "SELECT unit_id FROM messages WHERE id = ?1",
+                [message.to_string()],
+                |row| Ok((row.get(0)?,)),
+            )
+            .optional()?
+        {
+            Some(row) => row,
+            None => return Ok(false),
+        };
+        let unit_id = unit_text
+            .parse::<UnitId>()
+            .map_err(|error| StorageError::Inconsistent(format!("单元 id 不合法：{error}")))?;
+        let unit = self.load_unit(&unit_id)?;
+        let Some(original) = unit.messages.iter().find(|row| &row.id == message) else {
+            return Ok(false);
+        };
+        let mut message_row = original.clone();
+        let before = message_row.parts().len();
+        message_row.remove_parts_by_kind("error");
+        if message_row.parts().len() == before {
+            return Ok(false);
+        }
+        let tx = self.conn.transaction()?;
+        if message_row.parts().is_empty() {
+            tx.execute(
+                "DELETE FROM message_versions WHERE message_id = ?1",
+                [message.to_string()],
+            )?;
+            tx.execute(
+                "DELETE FROM edits WHERE message_id = ?1",
+                [message.to_string()],
+            )?;
+            tx.execute(
+                "DELETE FROM messages WHERE id = ?1 AND conv_id = ?2",
+                params![message.to_string(), message.session().to_string()],
+            )?;
+        } else {
+            message_row.revision = message_row.revision.saturating_add(1);
+            tx.execute(
+                "UPDATE messages SET revision = ?1 WHERE id = ?2",
+                params![message_row.revision, message.to_string()],
+            )?;
+            crate::parts::write_parts(&tx, &message_row)?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn load_units(&self, session: SessionId) -> Result<Vec<AtomicUnit>, StorageError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, unit_id, unit_kind, unit_closed, seq, role, source,

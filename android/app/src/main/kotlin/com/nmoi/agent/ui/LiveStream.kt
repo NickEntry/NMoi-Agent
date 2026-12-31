@@ -87,6 +87,8 @@ internal data class LiveReply(
      * 两种情况用户看到的都是"流式没生效"，不给一句话，他只能猜。
      */
     val sawDelta: Boolean = false,
+    /** 正在重试第几次 / 最多几次（D648）。只在重试那一段有值。 */
+    val retry: Pair<Int, Int>? = null,
     /** 正在跑的工具调用（0.15ak）。空 = 这一拍没有工具在跑。 */
     val calls: List<RunningCall> = emptyList(),
     /** 这一轮已经跑完的调用（D251），按发生顺序；**整轮累计**，跨 round 不清。 */
@@ -148,6 +150,8 @@ internal data class BusySnapshot(
     val calls: List<RunningCall> = emptyList(),
     /** 这一轮已经跑完的调用（D251）。 */
     val done: List<DoneCall> = emptyList(),
+    /** 正在重试第几次 / 最多几次（D648）。`null` = 没在重试。 */
+    val retry: Pair<Int, Int>? = null,
 )
 
 /** 轮询自己的状态：**见过一次 `running:true` 没有**。 */
@@ -212,6 +216,7 @@ internal fun advanceLive(reply: LiveReply, poll: LivePoll, snapshot: BusySnapsho
     val next = base.copy(
         text = growText(base.text, snapshot.textLen, snapshot.text),
         reasoning = growText(base.reasoning, snapshot.reasoningLen, snapshot.reasoning),
+        retry = snapshot.retry,
         running = if (started) snapshot.running else true,
         sawDelta = base.sawDelta || snapshot.textLen > 0 || snapshot.reasoningLen > 0,
         // 点了「关闭」之后 native 还会把这一条报上几拍（进程还没死），

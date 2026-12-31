@@ -111,6 +111,8 @@ fn expand_one(
                     }
                 }
                 Part::Notice { text: value, .. } => push_text(&mut text, value),
+                // 报错块**不进上下文**（D648）：它只给用户看。
+                Part::Error { .. } => {}
                 Part::Tool(_) => {
                     return Err(ChatError::Unsupported(format!(
                         "只有助手消息能带工具块，{} 是 {}",
@@ -175,6 +177,8 @@ fn expand_one(
                 push_text(&mut text, value);
             }
             Part::Notice { text: value, .. } => push_text(&mut text, value),
+            // 报错块不进上下文（D648）。
+            Part::Error { .. } => {}
             Part::Tool(tool) => {
                 if !tool.status.is_finished() {
                     return Err(ChatError::Unsupported(format!(

@@ -413,6 +413,9 @@ internal object NativeBridge {
     external fun listAllAttachmentsJson(handle: Long): String
 
     /** 删一张附件（D216）：行与文件一起删。回 `{"deleted":bool}`。 */
+    /** 「已读」（D648）：删掉这条消息上的报错块。 */
+    external fun dismissErrorJson(handle: Long, message: String): String
+
     external fun deleteAttachmentJson(handle: Long, attachment: String): String
 
     /** 校验子助手名单（D176）：`[{owner,id,description}]` → `{ok, problems:[{kind,message}]}`。 */

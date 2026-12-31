@@ -453,11 +453,21 @@ pub fn run_turn<T: Transport>(
             let mut cut_reason: Option<String> = None;
             let mut completion =
                 if config.stream {
-                    let mut stream = client.chat(&request).map_err(|error| AgentError::Model {
-                        message: error.to_string(),
-                        status: error.http_status(),
-                        overflow: error.overflow_hint(),
-                    })?;
+                    // 流式也走自动重试（D648）：只重发"一个字节都没收到"的那一段。
+                    let mut stream = match retry {
+                        Some(policy) => client.chat_retrying(&request, policy, cancel).map_err(
+                            |error| AgentError::Model {
+                                message: error.error.to_string(),
+                                status: error.error.http_status(),
+                                overflow: error.error.overflow_hint(),
+                            },
+                        )?,
+                        None => client.chat(&request).map_err(|error| AgentError::Model {
+                            message: error.to_string(),
+                            status: error.http_status(),
+                            overflow: error.overflow_hint(),
+                        })?,
+                    };
                     // 边收边自己留一份（D327）：`collect_all` 出错时不会把已经收到的字还回来，
                     // 而"收到过字"正是判断这一轮该不该按断流收尾的唯一依据。
                     let mut seen_text = String::new();
@@ -548,7 +558,7 @@ pub fn run_turn<T: Transport>(
                             Some(policy) => client
                                 .complete_retrying(&plain, policy, cancel)
                                 .map_err(|error| AgentError::Model {
-                                    message: error.to_string(),
+                                    message: error.error.to_string(),
                                     status: error.error.http_status(),
                                     overflow: error.error.overflow_hint(),
                                 })?,
@@ -570,7 +580,7 @@ pub fn run_turn<T: Transport>(
                         Some(policy) => client
                             .complete_retrying(&request, policy, cancel)
                             .map_err(|error| AgentError::Model {
-                                message: error.to_string(),
+                                message: error.error.to_string(),
                                 status: error.error.http_status(),
                                 overflow: error.error.overflow_hint(),
                             })?,

@@ -24,9 +24,13 @@ pub type Sink = Rc<dyn Fn(&str, &str)>;
 /// 看起来就是"气泡跳了一下"。所以每一轮开头先叫一声，让听的人把手里的缓冲清掉。
 pub type RoundHook = Rc<dyn Fn()>;
 
+/// 重试进度回调：`(第几次, 最多几次)`（D648）。界面在消息底部写「正在重试（1/4）」。
+pub type RetryHook = Rc<dyn Fn(u32, u32)>;
+
 thread_local! {
     static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
     static ROUND: RefCell<Option<RoundHook>> = const { RefCell::new(None) };
+    static RETRY: RefCell<Option<RetryHook>> = const { RefCell::new(None) };
 }
 
 /// 在这个作用域里装一个增量钩子；**离开作用域自动还原**（panic 也还原）。
@@ -39,20 +43,43 @@ pub fn scope<R>(sink: Sink, body: impl FnOnce() -> R) -> R {
 
 /// 同 [`scope`]，多一个"换轮了"的钩子（界面要清掉上一轮那截）。
 pub fn scope_with_round<R>(sink: Sink, round: RoundHook, body: impl FnOnce() -> R) -> R {
-    struct Restore(Option<Sink>, Option<RoundHook>);
+    scope_with_retry(sink, round, Rc::new(|_, _| {}), body)
+}
+
+/// 同 [`scope_with_round`]，再多一个"正在重试"的钩子（D648）。
+pub fn scope_with_retry<R>(
+    sink: Sink,
+    round: RoundHook,
+    retry: RetryHook,
+    body: impl FnOnce() -> R,
+) -> R {
+    struct Restore(Option<Sink>, Option<RoundHook>, Option<RetryHook>);
     impl Drop for Restore {
         fn drop(&mut self) {
             let previous = self.0.take();
             SINK.with(|slot| *slot.borrow_mut() = previous);
             let previous = self.1.take();
             ROUND.with(|slot| *slot.borrow_mut() = previous);
+            let previous = self.2.take();
+            RETRY.with(|slot| *slot.borrow_mut() = previous);
         }
     }
 
     let previous_sink = SINK.with(|slot| slot.replace(Some(sink)));
     let previous_round = ROUND.with(|slot| slot.replace(Some(round)));
-    let _guard = Restore(previous_sink, previous_round);
+    let previous_retry = RETRY.with(|slot| slot.replace(Some(retry)));
+    let _guard = Restore(previous_sink, previous_round, previous_retry);
     body()
+}
+
+/// 这一轮正在重试第 `attempt` 次（最多 `max` 次）。没装钩子就是空操作。
+pub fn retry(attempt: u32, max: u32) {
+    RETRY.with(|slot| {
+        let borrowed = slot.borrow();
+        if let Some(hook) = borrowed.as_ref() {
+            hook(attempt, max);
+        }
+    });
 }
 
 /// 一轮模型请求开始（工具往返之后会再来一次）。没装钩子就是空操作。

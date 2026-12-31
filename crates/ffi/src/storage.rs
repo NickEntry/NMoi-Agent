@@ -589,6 +589,24 @@ pub extern "C" fn nmoi_storage_search_json(handle: u64, spec: *const c_char) -> 
     })
 }
 
+/// 「已读」（D648）：删掉这条消息上的报错块，整条只剩报错块就连消息一起删。
+///
+/// 出参：`{dismissed: bool}`。
+#[no_mangle]
+pub extern "C" fn nmoi_storage_dismiss_error_json(
+    handle: u64,
+    message: *const c_char,
+) -> *mut c_char {
+    run_json(|| {
+        let text = read_str(message, "message")?;
+        let id = parse_message(text)?;
+        with_storage(handle, |storage| {
+            let dismissed = storage.dismiss_error(&id).map_err(storage_error)?;
+            Ok(json!({ "dismissed": dismissed }))
+        })
+    })
+}
+
 /// 删一个会话（0.15d）。出参：`{deleted: bool}`。
 ///
 /// `deleted=false` 不算失败：两个入口（长按菜单、多选删除）同时点到同一条是真会发生的。
@@ -1414,6 +1432,16 @@ fn units_envelope(
                         // 思考块（D158）：以前只存不发，界面上根本看不到它——
                         // "存了但看不见"正是用户最反感的那种。这里带出去。
                         "reasoning": message.reasoning(),
+                        // 报错块（D648）：挂在助手消息末尾，不进上下文。
+                        "error": message.parts().iter().find_map(|part| match part {
+                            nmoi_core::message::Part::Error { id, code, text, at } => Some(json!({
+                                "id": id,
+                                "code": code,
+                                "text": text,
+                                "at": at,
+                            })),
+                            _ => None,
+                        }),
                         // 块清单（D257）：编辑按 `part:p3` 定位，删一个调用不会
                         // 让后面的块错位。只给 id 与种类，内容还在上面那几个字段里。
                         "parts": message

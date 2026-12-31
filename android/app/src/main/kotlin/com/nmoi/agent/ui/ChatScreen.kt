@@ -960,6 +960,9 @@ internal fun ChatScreen(
                 reasoning = info.optString("reasoning", ""),
                 calls = runningCallsOf(info),
                 done = doneCallsOf(info),
+                retry = info.optJSONObject("retry")?.let { row ->
+                    row.optInt("attempt", 0) to row.optInt("max", 0)
+                },
             )
             // 抽帧（D529）：模型调 `Media-Frames` 时，core 那一侧在等帧出现。
             // 这里看到那条调用在跑就抽——**必须在这一拍做**，因为 core 正卡在它自己的
@@ -2448,6 +2451,14 @@ internal fun ChatScreen(
                             openGroups[key] = openGroups[key] != true
                         },
                         onDismissCut = { liveState.value = null },
+                        onDismissError = { id ->
+                            scope.launch {
+                                ChatRepository.dismissError(databasePath, id).fold(
+                                    onSuccess = { reloadKey += 1 },
+                                    onFailure = { notice = "没删掉这条报错：${it.message}" },
+                                )
+                            }
+                        },
                         selecting = selecting,
                         selected = selected,
                         onLongPressMessage = { id ->

@@ -667,6 +667,7 @@ impl ToolRegistry {
         registry.register(Box::new(crate::subagent::SubAgentTool));
         registry.register(Box::new(crate::subagent::SubAgentListTool));
         registry.register(Box::new(crate::subagent::SubAgentReadTool));
+        registry.register(Box::new(crate::subagent::SubAgentStatusTool));
         registry
     }
 
@@ -3008,6 +3009,7 @@ mod tests {
             "sub_agent",
             "sub_agent_list",
             "sub_agent_read",
+            "sub_agent_status",
         ];
         let mut got = names.clone();
         got.sort_unstable();

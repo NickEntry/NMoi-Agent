@@ -4427,7 +4427,9 @@ mod tests {
         let mut store = MemStore::default();
         let retry = crate::retry::RetryPolicy {
             // 零等待：测试不该真的睡 1 秒。
-            bands: vec![crate::retry::WaitBand::new(0.0, 0.0)],
+            mode: crate::retry::RetryMode::Schedule {
+                moments_ms: vec![0],
+            },
             ..crate::retry::RetryPolicy::default()
         };
         let config = SessionConfig {

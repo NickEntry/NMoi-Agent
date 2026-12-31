@@ -157,7 +157,7 @@ pub use provider::{
 };
 pub use retry::{
     wait, Attempt, CodeList, Decision, Entropy, GiveUpReason, KeywordList, PartialDecision,
-    RetryList, RetryPolicy, WaitBand, WaitOutcome,
+    RetryList, RetryMode, RetryPolicy, WaitOutcome,
 };
 pub use roles::{
     run as run_role, sanitize_title, ModelRole, RoleCall, RoleConfig, RoleMeter, RoleOutcome,

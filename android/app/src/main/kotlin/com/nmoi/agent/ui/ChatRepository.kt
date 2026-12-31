@@ -554,6 +554,12 @@ internal object ChatRepository {
             .onFailure { NLog.w("Edit", "整轮编辑失败：${it.message}") }
     }
 
+    /** 「已读」（D648）：删掉这条消息上的报错块。 */
+    suspend fun dismissError(databasePath: String, messageId: String): Result<Boolean> =
+        withHandle(databasePath) { handle ->
+            NmoiFfi.dismissError(handle, messageId).map { it.optBoolean("dismissed", false) }
+        }
+
     /**
      * 删掉这条消息本身（连正文带版本，D152）。
      *

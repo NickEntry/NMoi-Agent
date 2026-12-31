@@ -536,7 +536,7 @@ internal object TurnRepository {
                     .put("presets", PresetRepository.assetsText(context))
                     .put("now_ms", System.currentTimeMillis())
                     // 失败自动重试（D513）：默认关；开着时 core 按出厂那张表等一会儿再发。
-                    .put("retry", AppSettings.retry(context))
+                    .put("retry", AppSettings.retrySpec(context))
                     // 工具轮数上限（D244）：安全阀，不是产品决定。用户在应用设置里能调。
                     .put("max_rounds", AppSettings.maxRounds(context))
                     // 上下文媒体上限（D248 / D526）：四类各算各的——图 20、视频 / 音频各 4。
