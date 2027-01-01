@@ -4751,13 +4751,10 @@ mod retry_wiring_tests {
         assert!(!interval.retry_on_network);
         assert_eq!(interval.retry_codes.items, vec![429]);
         assert_eq!(interval.stop_keywords.items, vec!["y".to_string()]);
-        assert!(
-            retry_policy(&json!({
-                "retry": { "enabled": true, "mode": "schedule", "moments_ms": [] }
-            }))
-            .expect("空时刻表")
-            .is_enabled()
-                == false
-        );
+        assert!(!retry_policy(&json!({
+            "retry": { "enabled": true, "mode": "schedule", "moments_ms": [] }
+        }))
+        .expect("空时刻表")
+        .is_enabled());
     }
 }
