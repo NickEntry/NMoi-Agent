@@ -14198,3 +14198,37 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   APK debug **32,099,478 / 8a9f6b1ec3e3f48eb329e76606077f774249c511a61b6c0557f1b88ad1b601c2**；
   release **19,360,640 / 20052571c5384b318f3cca6ffc0052b82d7fd42faa1f444d2d61fbf2961fa770**；
   七样/四件齐全、`cmp` 一致、JNI 124、签名不变。
+
+## D648 自动重试的两种编排 + 报错块 + 子 AGENT 状态工具（2026-12-31）
+
+- **重试编排**（`core/src/retry.rs` 重写）：
+  - `RetryMode::Schedule { moments_ms }`（时刻编排：失败后第 N 毫秒各重试一次，只算等待时间）
+    与 `RetryMode::Interval { max_retries, first_min_ms, first_max_ms, formula, max_delay_ms, jitter_pct }`。
+    空时刻表 / `max_retries = 0` 都算关（`is_enabled`）。
+  - 算式 `eval_formula`（`+ - * / ( )` 与 `x`，开头是运算符就补 `x`）；不成立（空 / 语法错 / 除零）
+    回落到首次那一次的延迟。抖动 `±pct%` 只作用在后续，首次吃区间。
+  - `RetryPolicy` 去掉了 `bands` / `total_budget_s`，多了 `retry_on_network` 与 `mode`；
+    `classify` 顺序：停止码 → 停止词 → 可重试码 → 重试词 → 网络错误（看开关）→ Unknown。
+  - `Attempt` 多了 `spent_ms / prev_ms / first_ms / network`；`Decision::Retry { wait_ms }`。
+- **流式也走重试**（`ChatClient::retrying`）：`complete_retrying` 与新的 `chat_retrying` 共用一个循环；
+  只在"一个字节都没收到"时重发；重试成功立刻清掉进度（`progress::retry(0, 0)`）。
+- **重试进度**：`progress::retry(attempt, max)` → FFI 写进 partial 表 → `turn_busy` 多 `retry:{attempt,max}`
+  → Kotlin `LiveReply.retry` → 正在输出的消息底部灰字「正在重试（1/4）」。只在重试那一段有，落库不带。
+- **报错块**（`Part::Error { id, code, text, at }`）：
+  - `wire.rs` 跳过它（**不进上下文**）；`Storage::append_error_message` 在 turn 失败时追加一条
+    只带报错块的助手消息（`SessionError::Agent` 用内层错误文本）；取消/停止不挂（`errorblock::is_cancel`）。
+  - 分类 `ffi/src/errorblock.rs`：`empty` / `network` / `auth` / `http_<code>` / `unknown`；
+    Kotlin `errorTitleOf` 填标题（网络错误 / 鉴权失败 / HTTP 429 · 服务过载 / 错误信息 / 未知错误，无报错信息）。
+  - 「已读」：`nmoi_storage_dismiss_error_json` → `Storage::dismiss_error`（摘掉 error 块，整条只剩它就删消息）；
+    JNI 多一个 `dismissErrorJson`（**124 → 125**）。
+- **设置**：`AppSettings.retrySpec`（一份 JSON）+ `RetrySettings.kt`（开关 / 网络开关 / 两种编排 / 三张清单），
+  替换掉设置页原来那张「失败自动重试」卡；`TurnRepository` 发 `retry` 从布尔换成这份 JSON
+  （FFI 两种形状都认）。
+- **子 AGENT 状态工具**：`sub_agent_status {job_id}` → `{status: running|done|failed|cancelled, reason}`；
+  `SubAgentHost::status` + FFI job 表多 `reason`；`ToolGroups` 补名字。
+- **没做**：重试时刻表在真机上的计时精度、报错块在编辑页里的显示（编辑整轮时看不到它）。
+- 真机清单：`verification-sheet.md` 219–224。
+- CI：`verify` 53063851265 绿、`ci` 53063851375 绿（4m07s）、`android-check` 53060863476 绿。
+  APK debug **32,165,938 / dd095b4019dc814bcc9ddb3ca39a6c154adb33736ca9a14f3511136b9af2e341**；
+  release **19,390,892 / 8cdea514260398a148b21771499ad962d1ddfd1ec0f6e98ec1f0293c3308af7e**；
+  七样/四件齐全、`cmp` 一致、JNI **125**、签名不变。
