@@ -108,9 +108,9 @@ internal fun RetrySettingsCards(
                 }
             }
             if (scheduleMode) {
-                ScheduleEditor(spec, ::edit, notice)
+                ScheduleEditor(spec, { block -> edit(block) }, notice)
             } else {
-                IntervalEditor(spec, ::edit)
+                IntervalEditor(spec, { block -> edit(block) })
             }
         }
     }

@@ -2169,7 +2169,6 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
                 &session_config,
                 input.now_ms,
             )
-            .map_err(map_turn_error)
         };
         // 上下文 / 请求两条日志通道（D573 / 审查第 7 条）：**总是**装钩子。
         //
