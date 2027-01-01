@@ -4723,6 +4723,41 @@ mod retry_wiring_tests {
         assert!(policy.enabled);
         assert!(policy.retry_codes.items.contains(&429));
         assert!(policy.stop_codes.items.contains(&400));
-        assert!(policy.total_budget_s > 0.0);
+        assert!(policy.is_enabled(), "出厂那份编排要能用");
+    }
+
+    /// 新形状（D648）：两种编排 + 网络开关 + 清单都能读进来。
+    #[test]
+    fn retry_spec_reads_both_modes() {
+        let schedule = retry_policy(&json!({
+            "retry": { "enabled": true, "mode": "schedule", "moments_ms": [15000, 0, 60000] }
+        }))
+        .expect("要有策略");
+        match schedule.mode {
+            nmoi_core::retry::RetryMode::Schedule { moments_ms } => {
+                assert_eq!(moments_ms, vec![0, 15000, 60000]);
+            }
+            other => panic!("{other:?}"),
+        }
+        let interval = retry_policy(&json!({
+            "retry": {
+                "enabled": true, "mode": "interval", "max_retries": 2,
+                "first_min_ms": 500, "first_max_ms": 500, "formula": "*3",
+                "max_delay_ms": 5000, "jitter_pct": 10, "on_network": false,
+                "codes": [429], "stop_codes": [400], "keywords": ["x"], "stop_keywords": ["y"]
+            }
+        }))
+        .expect("要有策略");
+        assert!(!interval.retry_on_network);
+        assert_eq!(interval.retry_codes.items, vec![429]);
+        assert_eq!(interval.stop_keywords.items, vec!["y".to_string()]);
+        assert!(
+            retry_policy(&json!({
+                "retry": { "enabled": true, "mode": "schedule", "moments_ms": [] }
+            }))
+            .expect("空时刻表")
+            .is_enabled()
+                == false
+        );
     }
 }
