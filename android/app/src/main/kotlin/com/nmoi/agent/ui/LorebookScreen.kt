@@ -1381,7 +1381,7 @@ private fun EntrySheet(
         mutableStateOf(entry.optInt("delayUntilRecursion", 0).toString())
     }
 
-    val key = listOf(
+    fun currentKey() = listOf(
         name, content, position, role, keywords, secondary, logic, wholeWords,
         useRegex, caseSensitive, constant, injectDepth, scanDepth, priority,
         sticky, cooldown, delay,
@@ -1390,52 +1390,65 @@ private fun EntrySheet(
         selective,
         preventRecursion, excludeRecursion, delayUntilRecursion,
     )
-    LaunchedEffect(key) {
-        delay(100)
-        onApply(
-            JSONObject()
-                .put("name", name.trim())
-                .put("content", content)
-                .put("position", position)
-                .put("role", role)
-                .put("keywords", LorebookStore.splitKeywords(keywords))
-                .put("keySecondary", LorebookStore.splitKeywords(secondary))
-                .put("selectiveLogic", logic)
-                .put("matchWholeWords", wholeWords)
-                .put("useRegex", useRegex)
-                .put("caseSensitive", caseSensitive)
-                .put("constantActive", constant)
-                .put("injectDepth", injectDepth.trim().toIntOrNull()?.coerceIn(0, 999) ?: 4)
-                .put("scanDepth", scanDepth.trim().toIntOrNull()?.coerceIn(0, 999) ?: 4)
-                .put("priority", priority.trim().toIntOrNull()?.coerceIn(0, 9999) ?: 0)
-                .put("sticky", sticky.trim().toIntOrNull()?.coerceIn(0, 99) ?: 0)
-                .put("cooldown", cooldown.trim().toIntOrNull()?.coerceIn(0, 99) ?: 0)
-                .put("delay", delay.trim().toIntOrNull()?.coerceIn(0, 99) ?: 0)
-                // ---- ST 的字段 ----
-                .put("outletName", outletName.trim())
-                .put("probability", probability.trim().toIntOrNull()?.coerceIn(0, 100) ?: 100)
-                .put("useProbability", useProbability)
-                .put("group", group.trim())
-                .put("groupOverride", groupOverride)
-                .put("groupWeight", groupWeight.trim().toIntOrNull()?.coerceIn(0, 9999) ?: 100)
-                .put("useGroupScoring", useGroupScoring)
-                .put("ignoreBudget", ignoreBudget)
-                .put("characterFilterNames", LorebookStore.splitKeywords(filterNames))
-                .put("characterFilterTags", LorebookStore.splitKeywords(filterTags))
-                .put("characterFilterExclude", filterExclude)
-                .put("triggers", LorebookStore.splitKeywords(triggers))
-                .put("selective", selective)
-                // 递归三项（D492）。键名照 ST：读的时候 `format.rs` 认的就是这三个。
-                .put("preventRecursion", preventRecursion)
-                .put("excludeRecursion", excludeRecursion)
-                .put(
-                    "delayUntilRecursion",
-                    delayUntilRecursion.trim().toIntOrNull()?.coerceIn(0, 99) ?: 0,
-                ),
+    val key = currentKey()
+    fun buildFields(): JSONObject = JSONObject()
+        .put("name", name.trim())
+        .put("content", content)
+        .put("position", position)
+        .put("role", role)
+        .put("keywords", LorebookStore.splitKeywords(keywords))
+        .put("keySecondary", LorebookStore.splitKeywords(secondary))
+        .put("selectiveLogic", logic)
+        .put("matchWholeWords", wholeWords)
+        .put("useRegex", useRegex)
+        .put("caseSensitive", caseSensitive)
+        .put("constantActive", constant)
+        .put("injectDepth", injectDepth.trim().toIntOrNull()?.coerceIn(0, 999) ?: 4)
+        .put("scanDepth", scanDepth.trim().toIntOrNull()?.coerceIn(0, 999) ?: 4)
+        .put("priority", priority.trim().toIntOrNull()?.coerceIn(0, 9999) ?: 0)
+        .put("sticky", sticky.trim().toIntOrNull()?.coerceIn(0, 99) ?: 0)
+        .put("cooldown", cooldown.trim().toIntOrNull()?.coerceIn(0, 99) ?: 0)
+        .put("delay", delay.trim().toIntOrNull()?.coerceIn(0, 99) ?: 0)
+        // ---- ST 的字段 ----
+        .put("outletName", outletName.trim())
+        .put("probability", probability.trim().toIntOrNull()?.coerceIn(0, 100) ?: 100)
+        .put("useProbability", useProbability)
+        .put("group", group.trim())
+        .put("groupOverride", groupOverride)
+        .put("groupWeight", groupWeight.trim().toIntOrNull()?.coerceIn(0, 9999) ?: 100)
+        .put("useGroupScoring", useGroupScoring)
+        .put("ignoreBudget", ignoreBudget)
+        .put("characterFilterNames", LorebookStore.splitKeywords(filterNames))
+        .put("characterFilterTags", LorebookStore.splitKeywords(filterTags))
+        .put("characterFilterExclude", filterExclude)
+        .put("triggers", LorebookStore.splitKeywords(triggers))
+        .put("selective", selective)
+        // 递归三项（D492）。键名照 ST：读的时候 `format.rs` 认的就是这三个。
+        .put("preventRecursion", preventRecursion)
+        .put("excludeRecursion", excludeRecursion)
+        .put(
+            "delayUntilRecursion",
+            delayUntilRecursion.trim().toIntOrNull()?.coerceIn(0, 99) ?: 0,
         )
+    // 盘上那一份（S2）：没改过不写；关面板前先 flush 再关，最后一字不丢。
+    var savedKey by remember { mutableStateOf(currentKey()) }
+    fun flush() {
+        val now = currentKey()
+        if (now == savedKey) return
+        savedKey = now
+        onApply(buildFields())
+    }
+    LaunchedEffect(key) {
+        if (key == savedKey) return@LaunchedEffect
+        delay(100)
+        flush()
+    }
+    fun leave() {
+        flush()
+        onDismiss()
     }
 
-    SheetFrame(title = "条目", onDismiss = onDismiss) {
+    SheetFrame(title = "条目", onDismiss = { leave() }) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1676,7 +1689,7 @@ private fun EntrySheet(
             ) {
                 ChipButton("删除这一条", primary = false, onClick = onDelete)
                 Spacer(Modifier.weight(1f))
-                ChipButton("完成", primary = true, onClick = onDismiss)
+                ChipButton("完成", primary = true, onClick = { leave() })
             }
         }
     }
@@ -1977,18 +1990,30 @@ private fun BookSettingsSheet(
     var tokenBudget by remember { mutableStateOf(book.optInt("tokenBudget", 0).toString()) }
     var recursive by remember { mutableStateOf(book.optBoolean("recursiveScanning", false)) }
 
-    val key = listOf(scanDepth, tokenBudget, recursive)
+    fun currentKey() = listOf(scanDepth, tokenBudget, recursive)
+    val key = currentKey()
+    fun buildFields(): JSONObject = JSONObject()
+        .put("scanDepth", scanDepth.trim().toIntOrNull()?.coerceIn(0, 999) ?: 4)
+        .put("tokenBudget", tokenBudget.trim().toIntOrNull()?.coerceIn(0, 1_000_000) ?: 0)
+        .put("recursiveScanning", recursive)
+    var savedKey by remember { mutableStateOf(currentKey()) }
+    fun flush() {
+        val now = currentKey()
+        if (now == savedKey) return
+        savedKey = now
+        onApply(buildFields())
+    }
     LaunchedEffect(key) {
+        if (key == savedKey) return@LaunchedEffect
         delay(100)
-        onApply(
-            JSONObject()
-                .put("scanDepth", scanDepth.trim().toIntOrNull()?.coerceIn(0, 999) ?: 4)
-                .put("tokenBudget", tokenBudget.trim().toIntOrNull()?.coerceIn(0, 1_000_000) ?: 0)
-                .put("recursiveScanning", recursive),
-        )
+        flush()
+    }
+    fun leave() {
+        flush()
+        onDismiss()
     }
 
-    SheetFrame(title = "册设置", onDismiss = onDismiss) {
+    SheetFrame(title = "册设置", onDismiss = { leave() }) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

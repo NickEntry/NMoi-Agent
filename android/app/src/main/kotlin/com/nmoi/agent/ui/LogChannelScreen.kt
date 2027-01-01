@@ -94,15 +94,22 @@ internal fun LogChannelScreen(kind: LogKind, onBack: () -> Unit) {
             scope.launch {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
-                        val text = NLog.readAll(context, kind)
+                        // 稳定快照（S11）：确认之后才读，前面排着的日志都已经写完。
+                        val bytes = NLog.readAllBytes(context, kind)
                         context.contentResolver.openOutputStream(uri)?.use { stream ->
-                            stream.write(text.toByteArray(Charsets.UTF_8))
+                            // 按块复制：慢的是 SAF 那一头，快照已经在内存里，不在任何锁里等它。
+                            var offset = 0
+                            while (offset < bytes.size) {
+                                val chunk = minOf(64 * 1024, bytes.size - offset)
+                                stream.write(bytes, offset, chunk)
+                                offset += chunk
+                            }
                         } ?: error("打不开目标文件")
-                        text.length
+                        bytes.size
                     }
                 }
                 message = result.fold(
-                    onSuccess = { "已导出 $it 个字符" },
+                    onSuccess = { "已导出 $it 字节" },
                     onFailure = { "导出失败：${it.message ?: it.javaClass.simpleName}" },
                 )
             }

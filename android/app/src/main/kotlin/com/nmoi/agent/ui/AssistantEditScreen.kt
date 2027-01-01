@@ -229,23 +229,27 @@ internal fun AssistantEditScreen(
      * 落库：校验在前、写入在后，失败只说话、不改 `entry`。
      *
      * 整页走这一条路——改了停手 300 ms 落一次，所以这页没有「保存」按钮。
-     * 锁是给"连着改两个字段"用的：两次写入必须按顺序落地，不然后写的会被先写的盖回去。
+     * 快照在锁里现拼（S2）：排队等锁期间用户又改的字不会被旧快照盖掉；
+     * 与 `entry` 相同就不写（只打开不编辑 = 写入 0 次）。
      */
-    suspend fun commit(next: AssistantEntry) {
-        if (gone) return
-        saveLock.withLock {
-            if (gone) return@withLock
+    suspend fun commit(): Boolean {
+        if (gone) return false
+        return saveLock.withLock {
+            if (gone) return@withLock false
+            val base = entry ?: return@withLock false
+            val next = compose(base)
+            if (next == base) return@withLock true
             val problems = withContext(Dispatchers.IO) {
                 AssistantRepository.validateSubAgents(databasePath, next)
             }.getOrElse { error ->
                 notice = "校验失败：${error.message}"
                 noticeIsError = true
-                return@withLock
+                return@withLock false
             }
             if (problems.isNotEmpty()) {
                 notice = problems.joinToString("\n")
                 noticeIsError = true
-                return@withLock
+                return@withLock false
             }
             withContext(Dispatchers.IO) { AssistantRepository.save(databasePath, next) }.fold(
                 onSuccess = {
@@ -253,10 +257,12 @@ internal fun AssistantEditScreen(
                     notice = null
                     noticeIsError = false
                     onChanged()
+                    true
                 },
                 onFailure = {
                     notice = "保存失败：${it.message}"
                     noticeIsError = true
+                    false
                 },
             )
         }
@@ -269,13 +275,31 @@ internal fun AssistantEditScreen(
     ) {
         val base = entry ?: return@LaunchedEffect
         if (!loadedOnce) return@LaunchedEffect
+        if (compose(base) == base) return@LaunchedEffect
         delay(300)
-        commit(compose(base))
+        commit()
     }
 
-    // 返回键（D314）：先收确认卡，再离开。这一页没有"未保存的改动"——都落过库了。
+    var leaving by remember(assistantId) { mutableStateOf(false) }
+    /** 返回 / 系统返回都走这一条（S2）：先把没落下的那一份写完，写成功才退。 */
+    fun requestLeave() {
+        if (leaving) return
+        val base = entry
+        if (!loadedOnce || gone || base == null || compose(base) == base) {
+            onBack()
+            return
+        }
+        leaving = true
+        scope.launch {
+            val ok = commit()
+            leaving = false
+            if (ok) onBack()
+        }
+    }
+
+    // 返回键（D314）：先收确认卡，再离开。
     BackHandler {
-        if (confirmDelete) confirmDelete = false else onBack()
+        if (confirmDelete) confirmDelete = false else requestLeave()
     }
 
     val ownModel = choices.firstOrNull {
@@ -320,7 +344,7 @@ internal fun AssistantEditScreen(
                 modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BackButton(onBack = onBack)
+                BackButton(onBack = { requestLeave() })
                 Text(
                     text = "助手",
                     style = MaterialTheme.typography.headlineSmall,

@@ -420,10 +420,22 @@ private fun RolePromptSheet(
     onDismiss: () -> Unit,
 ) {
     var text by remember(role) { mutableStateOf(AppSettings.roleSystem(context, role.key)) }
+    // 盘上那一份（S2）：没改过不写，离开前先 flush 再关。
+    var savedText by remember(role) { mutableStateOf(text) }
+    fun flushText() {
+        if (text == savedText) return
+        AppSettings.setRoleSystem(context, role.key, text)
+        savedText = text
+    }
     // 停手 100 ms 落盘。`text` 变了就重来一次，所以连打不会一直写盘。
     LaunchedEffect(text) {
+        if (text == savedText) return@LaunchedEffect
         delay(100)
-        AppSettings.setRoleSystem(context, role.key, text)
+        flushText()
+    }
+    fun leave() {
+        flushText()
+        onDismiss()
     }
     var thinking by remember(role) { mutableStateOf(AppSettings.roleThinking(context, role.key)) }
     var ownBooks by remember(role) { mutableStateOf(AppSettings.roleLorebooks(context, role.key)) }
@@ -436,7 +448,7 @@ private fun RolePromptSheet(
         }
     }
     val unsupported = thinking.isNotEmpty() && levels.none { it.first == thinking }
-    SheetFrame(title = "${role.title} · 提示词", onDismiss = onDismiss) {
+    SheetFrame(title = "${role.title} · 提示词", onDismiss = { leave() }) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -540,10 +552,11 @@ private fun RolePromptSheet(
                     ChipButton("恢复默认", primary = false) {
                         text = ""
                         AppSettings.setRoleSystem(context, role.key, "")
+                        savedText = ""
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                ChipButton("收起", primary = true, onClick = onDismiss)
+                ChipButton("收起", primary = true, onClick = { leave() })
             }
         }
     }
@@ -562,26 +575,47 @@ private fun GlobalSystemSheet(
     onChange: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    LaunchedEffect(value) {
-        delay(100)
-        AppSettings.setGlobalSystem(context, value)
+    // 本地一份 state（S2）：离开时读的是此刻的文本，不是上一次组合的参数。
+    var text by remember { mutableStateOf(value) }
+    var saved by remember { mutableStateOf(AppSettings.globalSystem(context)) }
+    fun flush() {
+        if (text == saved) return
+        AppSettings.setGlobalSystem(context, text)
+        saved = text
     }
-    SheetFrame(title = "系统提示词 · 所有角色", onDismiss = onDismiss) {
+    LaunchedEffect(text) {
+        if (text == saved) return@LaunchedEffect
+        delay(100)
+        flush()
+    }
+    fun leave() {
+        flush()
+        onDismiss()
+    }
+    SheetFrame(title = "系统提示词 · 所有角色", onDismiss = { leave() }) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
         ) {
             // 与助手页那一格是同一个组件（D435）：框右上角放大 + 从文件导入。
-            AssistantPromptField(value = value, onChange = onChange)
+            AssistantPromptField(
+                value = text,
+                onChange = {
+                    text = it
+                    onChange(it)
+                },
+            )
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (value.isNotEmpty()) {
+                if (text.isNotEmpty()) {
                     ChipButton("清空", primary = false) {
+                        text = ""
                         onChange("")
                         AppSettings.setGlobalSystem(context, "")
+                        saved = ""
                     }
                 }
                 Spacer(Modifier.weight(1f))

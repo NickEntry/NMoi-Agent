@@ -72,10 +72,27 @@ private object PageCache {
 
     fun size(): Int = synchronized(lock) { entries.size }
 
-    fun key(session: String, what: String): String = "$session|$what"
+    fun key(session: String, version: String, what: String): String = "$session|v$version|$what"
 }
 
 internal object ChatRepository {
+    /**
+     * 每个会话的数据版本（S8）：写成功时 +1，读/预取/发布的缓存键都带它。
+     *
+     * 为什么要有：以前清缓存是另一条 `LaunchedEffect(reloadKey)`，读页的 `produceState`
+     * 可能先一步命中旧缓存、随后缓存被清掉却不再重读——屏幕就停在旧页上。
+     * 版本在写成功那一刻先加，读的键跟着变，旧页自然命中不到。
+     */
+    private val versions = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun dataVersion(sessionId: String): Long = versions[sessionId] ?: 0L
+
+    /** 库里动过（新消息 / 改版本）：版本 +1 并清掉整份页缓存（铁律①）。 */
+    fun bumpVersion(sessionId: String) {
+        versions.merge(sessionId, 1L) { old, _ -> old + 1 }
+        PageCache.forget()
+    }
+
     suspend fun load(databasePath: String, sessionId: String, limit: Long = 80L): ChatSnapshot =
         withContext(Dispatchers.IO) {
             try {
@@ -108,9 +125,10 @@ internal object ChatRepository {
         sessionId: String,
         before: Long? = null,
         limit: Long = PAGE_SIZE,
+        version: String = dataVersion(sessionId).toString(),
     ): ChatSnapshot = withContext(Dispatchers.IO) {
         try {
-            loadPageInner(databasePath, sessionId, before, limit)
+            loadPageInner(databasePath, sessionId, before, limit, version)
         } catch (failure: Throwable) {
             empty("读会话时出错：${failure.javaClass.simpleName}: ${failure.message}")
         }
@@ -127,10 +145,11 @@ internal object ChatRepository {
         sessionId: String,
         after: Long? = null,
         limit: Long = PAGE_SIZE,
+        version: String = dataVersion(sessionId).toString(),
     ): ChatSnapshot = withContext(Dispatchers.IO) {
         try {
             // 先查缓存再开库（D624）：以前是先开句柄、命中缓存直接 return，句柄就漏了。
-            val cacheKey = PageCache.key(sessionId, after?.let { "after:$it" } ?: "head")
+            val cacheKey = PageCache.key(sessionId, version, after?.let { "after:$it" } ?: "head")
             PageCache.get(cacheKey)?.let { return@withContext it }
             if (!NativeBridge.loaded) {
                 return@withContext empty("原生层没加载（${NativeBridge.failureMessage ?: "未知原因"}）")
@@ -177,7 +196,12 @@ internal object ChatRepository {
      * - **不一次全读**：一页一页来，每页之间再等 150 ms，磁盘上只排一项。
      * 失败不当错误：预载只是提前量，真用到了会再读一次。
      */
-    suspend fun prefetchAround(databasePath: String, sessionId: String, page: ChatPage?) {
+    suspend fun prefetchAround(
+        databasePath: String,
+        sessionId: String,
+        page: ChatPage?,
+        version: String = dataVersion(sessionId).toString(),
+    ) {
         if (page == null || page.isEmpty) return
         delay(600)
         // 只补"确实还有那一头"的：`truncated` = 上面还有更早的，`hasNewer` = 下面还有更新的。
@@ -195,18 +219,18 @@ internal object ChatRepository {
         for ((what, cursor) in plan) {
             delay(150)
             val cacheKey = when (what) {
-                "head" -> PageCache.key(sessionId, "head")
-                "tail" -> PageCache.key(sessionId, "tail")
-                "home" -> PageCache.key(sessionId, "before:$cursor")
-                else -> PageCache.key(sessionId, "after:$cursor")
+                "head" -> PageCache.key(sessionId, version, "head")
+                "tail" -> PageCache.key(sessionId, version, "tail")
+                "home" -> PageCache.key(sessionId, version, "before:$cursor")
+                else -> PageCache.key(sessionId, version, "after:$cursor")
             }
             if (PageCache.get(cacheKey) != null) continue
             val started = System.nanoTime()
             when (what) {
-                "head" -> loadAfter(databasePath, sessionId, after = null)
-                "tail" -> loadPage(databasePath, sessionId, before = null)
-                "home" -> loadPage(databasePath, sessionId, before = cursor)
-                else -> loadAfter(databasePath, sessionId, after = cursor)
+                "head" -> loadAfter(databasePath, sessionId, after = null, version = version)
+                "tail" -> loadPage(databasePath, sessionId, before = null, version = version)
+                "home" -> loadPage(databasePath, sessionId, before = cursor, version = version)
+                else -> loadAfter(databasePath, sessionId, after = cursor, version = version)
             }
             val cost = (System.nanoTime() - started) / 1_000_000
             val ok = PageCache.get(cacheKey) != null
@@ -217,9 +241,13 @@ internal object ChatRepository {
         }
     }
 
-    /** 库里动过（新消息 / 改版本）：五页缓存整份丢掉（铁律①）。 */
-    fun forgetPages() {
-        PageCache.forget()
+    /** 库里动过（新消息 / 改版本）：版本 +1，五页缓存整份丢掉（铁律①）。 */
+    fun forgetPages(sessionId: String? = null) {
+        if (sessionId != null) {
+            bumpVersion(sessionId)
+        } else {
+            PageCache.forget()
+        }
     }
 
     /** 迷你地图的一行（D365）：`preview` 是写入时算好的那 24 个字，不带正文。 */
@@ -280,8 +308,9 @@ internal object ChatRepository {
         sessionId: String,
         before: Long?,
         limit: Long,
+        version: String,
     ): ChatSnapshot {
-        val cacheKey = PageCache.key(sessionId, before?.let { "before:$it" } ?: "tail")
+        val cacheKey = PageCache.key(sessionId, version, before?.let { "before:$it" } ?: "tail")
         PageCache.get(cacheKey)?.let { return it }
         if (!NativeBridge.loaded) return empty("原生层没加载（${NativeBridge.failureMessage ?: "未知原因"}）")
         val generation = PageCache.generation()

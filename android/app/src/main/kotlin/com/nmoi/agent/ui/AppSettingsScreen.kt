@@ -113,93 +113,97 @@ internal fun AppSettingsScreen(
     // 当前在哪一页（`null` = 索引页）+ 搜索词（D276）。
     var section by remember { mutableStateOf<SettingsSection?>(null) }
     var refreshText by remember { mutableStateOf(AppSettings.uiRefreshMs(context).toString()) }
-    // 输入框自动保存（D277）：停手 **100 ms** 就写，不用再点"用这个值"。
+    // 输入框自动保存（D277 / S2）：停手 **100 ms** 就写，不用再点"用这个值"。
     //
-    // 只在这一页**显示时**监听：`LaunchedEffect` 跟着组合走，离开页面就取消，
-    // 不会在后台空转。每一行自己判"这个数合不合法"——不合法就当没改，
-    // 用户继续打字时不会把半截数字写进去。
-    LaunchedEffect(windowText) {
-        delay(100)
-        windowText.trim().toIntOrNull()?.takeIf { it > 0 }
-            ?.let { AppSettings.setDefaultContextWindow(context, it) }
+    // 每一行自己判"这个数合不合法"——不合法就当没改，用户继续打字时不会把半截数字
+    // 写进去；与盘上那一份相同就不写（只打开不编辑 = 写入 0 次）。
+    // 离开页面前把还没落下的那一份立刻 flush 掉，最后一字不丢。
+    fun applyWindow() {
+        val value = windowText.trim().toIntOrNull()?.takeIf { it > 0 } ?: return
+        if (value != AppSettings.defaultContextWindow(context)) {
+            AppSettings.setDefaultContextWindow(context, value)
+        }
     }
-    LaunchedEffect(roundsText) {
-        delay(100)
-        roundsText.trim().toIntOrNull()?.takeIf { it in 0..10_000 }
-            ?.let { AppSettings.setMaxRounds(context, it) }
+    fun applyRounds() {
+        val value = roundsText.trim().toIntOrNull()?.takeIf { it in 0..10_000 } ?: return
+        if (value != AppSettings.maxRounds(context)) AppSettings.setMaxRounds(context, value)
     }
     // 导入体积上限（D567）：同样**空着不写**（清空是"正在改"的中间状态）。
-    LaunchedEffect(importLimitText) {
-        delay(100)
-        importLimitText.trim().toIntOrNull()
-            ?.takeIf { it in 0..AppSettings.MAX_IMPORT_LIMIT_MB }
-            ?.let { AppSettings.setImportLimitMb(context, it) }
+    fun applyImportLimit() {
+        val value = importLimitText.trim().toIntOrNull()
+            ?.takeIf { it in 0..AppSettings.MAX_IMPORT_LIMIT_MB } ?: return
+        if (value != AppSettings.importLimitMb(context)) AppSettings.setImportLimitMb(context, value)
     }
     // 技能描述截断（D554）：**空着不写**。清空输入框是一个中间状态——
     // 用户可能正要把 160 改成 40，清空那一下不该被记成"0"（那会顺手把截断关掉）。
-    LaunchedEffect(skillCharsText) {
-        delay(100)
-        skillCharsText.trim().toIntOrNull()
-            ?.takeIf { it in 0..AppSettings.MAX_SKILL_DESCRIPTION_CHARS }
-            ?.let { AppSettings.setSkillDescriptionChars(context, it) }
+    fun applySkillChars() {
+        val value = skillCharsText.trim().toIntOrNull()
+            ?.takeIf { it in 0..AppSettings.MAX_SKILL_DESCRIPTION_CHARS } ?: return
+        if (value != AppSettings.skillDescriptionChars(context)) {
+            AppSettings.setSkillDescriptionChars(context, value)
+        }
     }
-    LaunchedEffect(imageLimitText) {
-        delay(100)
-        imageLimitText.trim().toIntOrNull()?.takeIf { it in 1..AppSettings.MAX_IMAGE_LIMIT }
-            ?.let { AppSettings.setImageLimit(context, it) }
+    fun applyImageLimit() {
+        val value = imageLimitText.trim().toIntOrNull()
+            ?.takeIf { it in 1..AppSettings.MAX_IMAGE_LIMIT } ?: return
+        if (value != AppSettings.imageLimit(context)) AppSettings.setImageLimit(context, value)
     }
-    LaunchedEffect(videoLimitText) {
-        delay(100)
-        videoLimitText.trim().toIntOrNull()?.takeIf { it in 1..AppSettings.MAX_IMAGE_LIMIT }
-            ?.let { AppSettings.setVideoLimit(context, it) }
+    fun applyVideoLimit() {
+        val value = videoLimitText.trim().toIntOrNull()
+            ?.takeIf { it in 1..AppSettings.MAX_IMAGE_LIMIT } ?: return
+        if (value != AppSettings.videoLimit(context)) AppSettings.setVideoLimit(context, value)
     }
-    LaunchedEffect(audioLimitText) {
-        delay(100)
-        audioLimitText.trim().toIntOrNull()?.takeIf { it in 1..AppSettings.MAX_IMAGE_LIMIT }
-            ?.let { AppSettings.setAudioLimit(context, it) }
+    fun applyAudioLimit() {
+        val value = audioLimitText.trim().toIntOrNull()
+            ?.takeIf { it in 1..AppSettings.MAX_IMAGE_LIMIT } ?: return
+        if (value != AppSettings.audioLimit(context)) AppSettings.setAudioLimit(context, value)
     }
-    LaunchedEffect(imageTempText) {
-        delay(100)
-        imageTempText.trim().toIntOrNull()?.takeIf { it in 0..AppSettings.MAX_IMAGE_LIMIT }
-            ?.let { AppSettings.setImageTempLimit(context, it) }
+    fun applyImageTemp() {
+        val value = imageTempText.trim().toIntOrNull()
+            ?.takeIf { it in 0..AppSettings.MAX_IMAGE_LIMIT } ?: return
+        if (value != AppSettings.imageTempLimit(context)) AppSettings.setImageTempLimit(context, value)
     }
-    LaunchedEffect(suggestText) {
-        delay(100)
-        parsePercent(suggestText)?.takeIf { it in 30.0..95.0 }
-            ?.let { AppSettings.setSuggestLine(context, it / 100) }
+    fun applySuggest() {
+        val value = parsePercent(suggestText)?.takeIf { it in 30.0..95.0 } ?: return
+        if (kotlin.math.abs(value / 100 - AppSettings.suggestLine(context)) > 1e-4) {
+            AppSettings.setSuggestLine(context, value / 100)
+        }
     }
-    LaunchedEffect(absoluteText) {
-        delay(100)
-        parsePercent(absoluteText)?.takeIf { it in 40.0..99.0 }
-            ?.let { AppSettings.setAbsoluteLine(context, it / 100) }
+    fun applyAbsolute() {
+        val value = parsePercent(absoluteText)?.takeIf { it in 40.0..99.0 } ?: return
+        if (kotlin.math.abs(value / 100 - AppSettings.absoluteLine(context)) > 1e-4) {
+            AppSettings.setAbsoluteLine(context, value / 100)
+        }
     }
-    LaunchedEffect(reserveText) {
-        delay(100)
-        reserveText.trim().toIntOrNull()
-            ?.takeIf { it == 0 || it in AppSettings.MIN_RESERVE..AppSettings.MAX_RESERVE }
-            ?.let { AppSettings.setReserveOutput(context, it) }
+    fun applyReserve() {
+        val value = reserveText.trim().toIntOrNull()
+            ?.takeIf { it == 0 || it in AppSettings.MIN_RESERVE..AppSettings.MAX_RESERVE } ?: return
+        if (value != AppSettings.reserveOutput(context)) AppSettings.setReserveOutput(context, value)
     }
-    LaunchedEffect(refreshText) {
-        delay(100)
-        refreshText.trim().toIntOrNull()
-            ?.takeIf { it in AppSettings.MIN_UI_REFRESH..AppSettings.MAX_UI_REFRESH }
-            ?.let { AppSettings.setUiRefreshMs(context, it) }
+    fun applyRefresh() {
+        val value = refreshText.trim().toIntOrNull()
+            ?.takeIf { it in AppSettings.MIN_UI_REFRESH..AppSettings.MAX_UI_REFRESH } ?: return
+        if (value != AppSettings.uiRefreshMs(context)) AppSettings.setUiRefreshMs(context, value)
     }
-    LaunchedEffect(longText, shortText, qualityText) {
-        delay(100)
+    fun applyImageSize() {
         val long = longText.trim().toIntOrNull()
         val short = shortText.trim().toIntOrNull()
         val quality = qualityText.trim().toIntOrNull()
         if (long != null && long > 0 && short != null && short > 0 &&
             quality != null && quality in 1..100
         ) {
-            AppSettings.setImageLongEdge(context, long)
-            AppSettings.setImageShortEdge(context, short)
-            AppSettings.setImageQuality(context, quality)
+            if (long != AppSettings.imageLongEdge(context)) {
+                AppSettings.setImageLongEdge(context, long)
+            }
+            if (short != AppSettings.imageShortEdge(context)) {
+                AppSettings.setImageShortEdge(context, short)
+            }
+            if (quality != AppSettings.imageQuality(context)) {
+                AppSettings.setImageQuality(context, quality)
+            }
         }
     }
-    LaunchedEffect(smallText, largeText, hugeText, headText, tailText) {
-        delay(100)
+    fun applyRouter() {
         val small = smallText.trim().toIntOrNull()
         val large = largeText.trim().toIntOrNull()
         val huge = hugeText.trim().toIntOrNull()
@@ -209,16 +213,65 @@ internal fun AppSettingsScreen(
         if (small != null && large != null && huge != null && head != null && tail != null &&
             small <= large && large <= huge && head >= 0 && tail >= 0
         ) {
-            AppSettings.setRouterValue(context, "context.router.small", small)
-            AppSettings.setRouterValue(context, "context.router.large", large)
-            AppSettings.setRouterValue(context, "context.router.huge", huge)
-            AppSettings.setRouterValue(context, "context.router.head", head)
-            AppSettings.setRouterValue(context, "context.router.tail", tail)
+            val pairs = listOf(
+                "context.router.small" to (small to AppSettings.DEFAULT_ROUTER_SMALL),
+                "context.router.large" to (large to AppSettings.DEFAULT_ROUTER_LARGE),
+                "context.router.huge" to (huge to AppSettings.DEFAULT_ROUTER_HUGE),
+                "context.router.head" to (head to AppSettings.DEFAULT_ROUTER_HEAD),
+                "context.router.tail" to (tail to AppSettings.DEFAULT_ROUTER_TAIL),
+            )
+            for ((key, pair) in pairs) {
+                val (value, fallback) = pair
+                if (value != AppSettings.routerValue(context, key, fallback)) {
+                    AppSettings.setRouterValue(context, key, value)
+                }
+            }
         }
     }
+    fun flushFields() {
+        applyWindow()
+        applyRounds()
+        applyImportLimit()
+        applySkillChars()
+        applyImageLimit()
+        applyVideoLimit()
+        applyAudioLimit()
+        applyImageTemp()
+        applySuggest()
+        applyAbsolute()
+        applyReserve()
+        applyRefresh()
+        applyImageSize()
+        applyRouter()
+    }
+    LaunchedEffect(windowText) { delay(100); applyWindow() }
+    LaunchedEffect(roundsText) { delay(100); applyRounds() }
+    LaunchedEffect(importLimitText) { delay(100); applyImportLimit() }
+    LaunchedEffect(skillCharsText) { delay(100); applySkillChars() }
+    LaunchedEffect(imageLimitText) { delay(100); applyImageLimit() }
+    LaunchedEffect(videoLimitText) { delay(100); applyVideoLimit() }
+    LaunchedEffect(audioLimitText) { delay(100); applyAudioLimit() }
+    LaunchedEffect(imageTempText) { delay(100); applyImageTemp() }
+    LaunchedEffect(suggestText) { delay(100); applySuggest() }
+    LaunchedEffect(absoluteText) { delay(100); applyAbsolute() }
+    LaunchedEffect(reserveText) { delay(100); applyReserve() }
+    LaunchedEffect(refreshText) { delay(100); applyRefresh() }
+    LaunchedEffect(longText, shortText, qualityText) { delay(100); applyImageSize() }
+    LaunchedEffect(smallText, largeText, hugeText, headText, tailText) { delay(100); applyRouter() }
 
-    // 返回键：子页先回索引，索引才交给外面。
-    BackHandler(enabled = section != null) { section = null }
+    fun requestLeave() {
+        flushFields()
+        onBack()
+    }
+
+    // 返回键：子页先回索引，索引才交给外面（出去前先把没落下的写完）。
+    BackHandler(enabled = true) {
+        if (section != null) {
+            section = null
+        } else {
+            requestLeave()
+        }
+    }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -226,7 +279,7 @@ internal fun AppSettingsScreen(
                 modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BackButton(onBack = onBack)
+                BackButton(onBack = { requestLeave() })
                 Text(
                     text = section?.title ?: "应用设置",
                     style = MaterialTheme.typography.headlineSmall,

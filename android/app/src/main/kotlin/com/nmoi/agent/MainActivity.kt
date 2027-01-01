@@ -385,7 +385,10 @@ class MainActivity : ComponentActivity() {
                 var iconChoice by remember { mutableStateOf(AppIconSwitcher.load(context)) }
                 var iconWarning by remember { mutableStateOf<String?>(null) }
                 // 日志摘要给设置索引页那一行用；三种通道各自的开关在「日志 → 齿轮」里。
-                val logSummary = "3 通道 · 调试" + if (NLog.isEnabled(LogKind.Debug)) "开" else "关"
+                // 队列溢出（S11）也报在这里：丢了日志还一声不响，排查时最容易被当成"没发生"。
+                val logDropped = NLog.droppedCount()
+                val logSummary = "3 通道 · 调试" + if (NLog.isEnabled(LogKind.Debug)) "开" else "关" +
+                    if (logDropped > 0) " · 队列溢出 $logDropped 条" else ""
                 // 隔离环境装没装：设置索引页那一行要写实话，所以每次换页现读一次 state.json。
                 val envirStatus by produceState(initialValue = "", route) {
                     val from = Start.now()

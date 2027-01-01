@@ -101,6 +101,16 @@ internal object NLog {
     fun readAll(context: Context, kind: LogKind): String =
         LogFile.tail(logDir(context), kind.fileName, limitBytes(kind).toInt())
 
+    /**
+     * 整份的稳定快照（S11）：确认时队列里排在前面的事件都已经写完，导出不会少尾段。
+     * 返回字节而不是字符串——写进 SAF 流时按块复制，不在锁里等慢的那一头。
+     */
+    fun readAllBytes(context: Context, kind: LogKind): ByteArray =
+        LogFile.snapshotBytes(logDir(context), kind.fileName, limitBytes(kind).toInt())
+
+    /** 队列溢出丢掉的条数（诊断页显示）。 */
+    fun droppedCount(): Long = LogFile.droppedCount()
+
     fun clear(context: Context, kind: LogKind) = LogFile.clear(logDir(context), kind.fileName)
 
     private fun logDir(context: Context): File = File(context.filesDir, "logs")

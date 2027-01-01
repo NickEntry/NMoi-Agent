@@ -241,6 +241,16 @@ internal fun ChatScreen(
     val scope = rememberCoroutineScope()
     // 存完一条要重读：`produceState` 只有 key 变了才会重跑，所以用它当"刷新一下"。
     var reloadKey by remember { mutableStateOf(0) }
+    /**
+     * 库里动过（S8）：**先**把这一会话的数据版本加一，再发刷新。
+     *
+     * 两件事的顺序是承重的：读页的键里带着版本，版本先变，随后重跑的那次读就命中不到
+     * 旧页；反过来（先刷新、后清缓存）会让新的读先撞上旧缓存。
+     */
+    fun reload() {
+        sessionId?.let { ChatRepository.bumpVersion(it) }
+        reloadKey += 1
+    }
     // 压缩那一条线的详情（D324）：压过之后整段历史不再进请求，用户得能看见、也得能撤回。
     var showCompacted by remember(sessionId) { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -1022,7 +1032,7 @@ internal fun ChatScreen(
     // 开库闸放行之后重读一次（D452）：闸拦着的时候这一页读失败过，
     // 不重读就停在"读不出消息"上，而用户已经点过继续了。
     LaunchedEffect(StorageGate.epoch) {
-        if (StorageGate.epoch > 0) reloadKey += 1
+        if (StorageGate.epoch > 0) reload()
     }
 
     // 上下文图片清单（D248）：会话变了、或者这一轮收尾重读之后现问一次。
@@ -1062,31 +1072,39 @@ internal fun ChatScreen(
         } else {
             val from = Start.now()
             val path = File(context.filesDir, "nmoi.db").absolutePath
+            // 版本键（S8）：这一会话的数据版本 + 外部重读计数，读、预取、发布用同一个。
+            val version = "${ChatRepository.dataVersion(sessionId)}:$externalReload"
             val page = withContext(Dispatchers.IO) {
                 when (val where = anchor) {
                     // 只读一页（D355）：长会话不再"整条读进来再裁"。
-                    PageAnchor.Tail -> ChatRepository.loadPage(path, sessionId)
-                    PageAnchor.Head -> ChatRepository.loadAfter(path, sessionId, null)
-                    is PageAnchor.After -> ChatRepository.loadAfter(path, sessionId, where.seq)
+                    PageAnchor.Tail -> ChatRepository.loadPage(path, sessionId, version = version)
+                    PageAnchor.Head -> ChatRepository.loadAfter(path, sessionId, null, version = version)
+                    is PageAnchor.After ->
+                        ChatRepository.loadAfter(path, sessionId, where.seq, version = version)
                 }
             }
             Start.mark("消息首页", from)
-            page
+            // 过时响应直接丢（S8）：读完时版本已经变了，这一份不进界面。
+            if ("${ChatRepository.dataVersion(sessionId)}:$externalReload" != version) null else page
         }
     }
 
-    // 库里动过（新消息 / 改版本）就把预载的那几页丢掉（铁律①：动作的源是库里此刻那份）。
-    LaunchedEffect(reloadKey) {
-        ChatRepository.forgetPages()
-    }
     // 慢速预载这一圈（D367）：首页、尾页、上一页、下一页。当前页本来就在手上。
     // 换页之后也重新补一次——新位置的两邻才是接下来要用到的那两页。
-    LaunchedEffect(sessionId, reloadKey, anchor, snapshot?.page?.nextBefore, snapshot?.page?.nextAfter) {
+    LaunchedEffect(
+        sessionId,
+        reloadKey,
+        externalReload,
+        anchor,
+        snapshot?.page?.nextBefore,
+        snapshot?.page?.nextAfter,
+    ) {
         val sid = sessionId ?: return@LaunchedEffect
         ChatRepository.prefetchAround(
             File(context.filesDir, "nmoi.db").absolutePath,
             sid,
             snapshot?.page,
+            "${ChatRepository.dataVersion(sid)}:$externalReload",
         )
     }
 
@@ -1143,7 +1161,7 @@ internal fun ChatScreen(
         repeat(12) {
             delay(300)
             if (pending == null) return@LaunchedEffect
-            reloadKey += 1
+            reload()
         }
     }
 
@@ -1325,7 +1343,7 @@ internal fun ChatScreen(
     }
     val compressEpoch by compressEpochFlow.collectAsState()
     LaunchedEffect(compressEpoch) {
-        if (compressEpoch > 0) reloadKey += 1
+        if (compressEpoch > 0) reload()
     }
 
     // 聊天建议（D306）：一轮结束、输入框空着、最后一条是助手时，用「聊天建议」那个角色起几条。
@@ -1400,7 +1418,7 @@ internal fun ChatScreen(
                 val error = failed?.exceptionOrNull()?.message
                 selecting = false
                 selected = emptySet()
-                reloadKey += 1
+                reload()
                 notice = when {
                     error != null && gone == 0 -> "删除失败：$error"
                     error != null -> "删掉了 $gone 条，第 ${gone + 1} 条失败：$error"
@@ -1463,7 +1481,7 @@ internal fun ChatScreen(
     val switchVersion: (String, Long, String) -> Unit = { id, versionNo, view ->
         scope.launch {
             ChatRepository.switchVersion(databasePath, id, versionNo, view).fold(
-                onSuccess = { reloadKey += 1 },
+                onSuccess = { reload() },
                 onFailure = { notice = "切版本失败：${it.message}" },
             )
         }
@@ -1507,7 +1525,7 @@ internal fun ChatScreen(
             else -> scope.launch {
                 ChatRepository.editVersion(databasePath, message.id, versionNo, trimmed).fold(
                     onSuccess = {
-                        reloadKey += 1
+                        reload()
                         notice = "已保存（用户编辑：不改颜色）"
                     },
                     onFailure = { notice = "编辑失败：${it.message}" },
@@ -1527,7 +1545,7 @@ internal fun ChatScreen(
         scope.launch {
             ChatRepository.deleteVersion(databasePath, id, versionNo).fold(
                 onSuccess = { left ->
-                    reloadKey += 1
+                    reload()
                     notice = "已删除这一版（剩 $left 版）"
                 },
                 onFailure = { notice = "删版本失败：${it.message}" },
@@ -1541,7 +1559,7 @@ internal fun ChatScreen(
         scope.launch {
             ChatRepository.deleteMessage(databasePath, message.id).fold(
                 onSuccess = { removed ->
-                    reloadKey += 1
+                    reload()
                     notice = if (removed > 1) {
                         "已删除这条消息（连同它的 $removed 条工具往返）"
                     } else {
@@ -1755,7 +1773,7 @@ internal fun ChatScreen(
                             val previous = ((info?.active ?: 1) - 1).toLong()
                             if (previous >= 1L) {
                                 ChatRepository.deleteVersion(databasePath, anchor, previous)
-                                reloadKey += 1
+                                reload()
                             }
                         }
                     },
@@ -1798,7 +1816,7 @@ internal fun ChatScreen(
                 regenTarget = null
                 regenInPlace = false
                 settling = false
-                reloadKey += 1
+                reload()
             }
         }
     }
@@ -1909,7 +1927,7 @@ internal fun ChatScreen(
                                 draftState.value = ""
                                 // 同上：键还停在 `__new__` 上，等 effect 下一帧再存就晚了。
                                 drafts.saveText(sessionId, "")
-                                reloadKey += 1
+                                reload()
                                 notice = if (role == "user") {
                                     "已存为用户消息（没发给模型）"
                                 } else {
@@ -1958,7 +1976,7 @@ internal fun ChatScreen(
         pending = next.pending
         liveState.value = next.live
         notice = next.notice
-        if (next.reload) reloadKey += 1
+        if (next.reload) reload()
     }
 
     /**
@@ -2027,14 +2045,14 @@ internal fun ChatScreen(
             pending = next.pending
             liveState.value = next.live
             notice = next.notice
-            if (next.reload) reloadKey += 1
+            if (next.reload) reload()
         } else if (alive) {
             runningSession = sid
             // 切走再切回来：这一轮还在跑，把流式气泡重新立起来，轮询才会开始。
             if (liveState.value == null) liveState.value = LiveReply(round = 0, running = true)
             // 用户那条消息已经落库了（`turn_run` 先存再发），让库里那份顶掉乐观气泡。
             pending = null
-            reloadKey += 1
+            reload()
         }
     }
 
@@ -2215,7 +2233,7 @@ internal fun ChatScreen(
             pending = next.pending
             liveState.value = next.live
             notice = next.notice
-            if (next.reload) reloadKey += 1
+            if (next.reload) reload()
             next.restoreDraft?.let { draftState.value = it }
             if (next.restoreImages.isNotEmpty() && pendingImages.isEmpty()) {
                 pendingImages = next.restoreImages
@@ -2454,7 +2472,7 @@ internal fun ChatScreen(
                         onDismissError = { id ->
                             scope.launch {
                                 ChatRepository.dismissError(databasePath, id).fold(
-                                    onSuccess = { reloadKey += 1 },
+                                    onSuccess = { reload() },
                                     onFailure = { notice = "没删掉这条报错：${it.message}" },
                                 )
                             }
@@ -2523,7 +2541,7 @@ internal fun ChatScreen(
                                         } else {
                                             "这条线已经不在了"
                                         }
-                                        reloadKey += 1
+                                        reload()
                                     },
                                     onFailure = { notice = "没删成：${it.message}" },
                                 )
@@ -2541,7 +2559,7 @@ internal fun ChatScreen(
                                     }.fold(
                                         onSuccess = {
                                             notice = "已删除分界线：上面那些重新进请求"
-                                            reloadKey += 1
+                                            reload()
                                         },
                                         onFailure = { notice = "没删成：${it.message}" },
                                     )
@@ -2559,7 +2577,7 @@ internal fun ChatScreen(
                             dividerId = snapshot?.page?.dividerId,
                             onRestored = {
                                 showCompacted = false
-                                reloadKey += 1
+                                reload()
                             },
                             onDismiss = { showCompacted = false },
                         )
@@ -2633,7 +2651,7 @@ internal fun ChatScreen(
                                     result.fold(
                                         onSuccess = {
                                             notice = "已接管这条会话"
-                                            reloadKey += 1
+                                            reload()
                                         },
                                         onFailure = { notice = "接管失败：${it.message}" },
                                     )
@@ -2903,7 +2921,7 @@ internal fun ChatScreen(
                             onSuccess = { result ->
                                 val created = result.optBoolean("created", false)
                                 notice = if (created) "已在这里清空上下文" else "这里已经有一条分界线了"
-                                reloadKey += 1
+                                reload()
                             },
                             onFailure = { notice = "没插上：${it.message}" },
                         )
@@ -2920,7 +2938,7 @@ internal fun ChatScreen(
                             }.fold(
                                 onSuccess = {
                                     notice = "已还原：上面那些重新进请求"
-                                    reloadKey += 1
+                                    reload()
                                 },
                                 onFailure = { notice = "还原失败：${it.message}" },
                             )
@@ -3038,7 +3056,7 @@ internal fun ChatScreen(
                 sessionId = sessionId,
                 provider = choices.firstOrNull { it.first.id == assistant?.providerId }?.first,
                 modelId = assistant?.modelId.orEmpty(),
-                onDone = { reloadKey += 1 },
+                onDone = { reload() },
                 onDismiss = { compressSheet = false },
             )
         }
@@ -3571,7 +3589,7 @@ internal fun ChatScreen(
                 if (saved.isFailure) {
                     notice = "存这一版失败：${saved.exceptionOrNull()?.message}"
                 } else {
-                    reloadKey += 1
+                    reload()
                     if (!dropPrevious) {
                         notice = "两版都留着（这一版是这次收到的 ${failure.text.length} 字，切回去能看上一版）"
                     } else {
@@ -3584,7 +3602,7 @@ internal fun ChatScreen(
                         } else {
                             Result.success(0)
                         }
-                        reloadKey += 1
+                        reload()
                         notice = if (dropped.isSuccess) {
                             "只留这一版（上一版已删）"
                         } else {
@@ -3645,7 +3663,7 @@ internal fun ChatScreen(
                         } else {
                             Result.success(0)
                         }
-                        reloadKey += 1
+                        reload()
                         notice = if (dropped.isSuccess) {
                             "已回到上一版：这一版删掉了"
                         } else {
@@ -3663,7 +3681,7 @@ internal fun ChatScreen(
                         } else {
                             Result.success(0)
                         }
-                        reloadKey += 1
+                        reload()
                         notice = if (dropped.isSuccess) {
                             "只留这一版（上一版已删）"
                         } else {
@@ -3841,7 +3859,7 @@ internal fun ChatScreen(
                                             } else {
                                                 "这里已经有一条分界线了"
                                             }
-                                            reloadKey += 1
+                                            reload()
                                         },
                                         onFailure = { notice = "没插上：${it.message}" },
                                     )

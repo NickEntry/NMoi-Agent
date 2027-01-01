@@ -60,6 +60,8 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -476,6 +478,53 @@ internal fun ProviderEditScreen(
     var formLoaded by remember(providerId) { mutableStateOf(providerId == null) }
     /** 这份配置在库里存在（新建的那份按下「保存」之后也算）：存在之后改一格就落一格。 */
     var autoSaved by remember(providerId) { mutableStateOf(providerId != null) }
+    /** 盘上最后写成功的那一份（S2）：只打开不编辑 = 写入 0 次。 */
+    var savedEntry by remember(providerId) { mutableStateOf<ProviderEntry?>(null) }
+    val writeLock = remember(providerId) { Mutex() }
+    val keyLock = remember(providerId) { Mutex() }
+    val endpointKeyLock = remember(providerId) { Mutex() }
+    var leaving by remember(providerId) { mutableStateOf(false) }
+
+    /** 表单此刻拼成的那一份配置（不落库）。 */
+    fun currentEntry(): ProviderEntry {
+        val cleaned = models
+            .map { it.copy(id = it.id.trim()) }
+            .filter { it.id.isNotEmpty() }
+            .distinctBy { it.id }
+        val cleanedEndpoints = endpoints.map { it.toEndpoint() }
+        val chosen = activeModel.takeIf { candidate -> cleaned.any { it.id == candidate } }
+            ?: cleaned.firstOrNull()?.id.orEmpty()
+        return ProviderEntry(
+            id = id,
+            name = name.trim(),
+            kind = kind,
+            baseUrl = baseUrl.trim(),
+            apiPath = apiPath.trim(),
+            multiEndpoint = multiEndpoint,
+            endpoints = cleanedEndpoints,
+            models = cleaned,
+            activeModel = chosen,
+            multiKey = multiKey,
+            enabled = enabled,
+        )
+    }
+
+    /** 校验；null = 通过，否则是给用户看的那一句。 */
+    fun validateForm(entry: ProviderEntry): String? {
+        val endpointMissing = entry.endpoints.firstOrNull {
+            !it.baseUrl.startsWith("http://") && !it.baseUrl.startsWith("https://")
+        }
+        return when {
+            entry.name.isBlank() -> "给它起个名字（列表里认这一栏）"
+            entry.multiEndpoint && entry.endpoints.isEmpty() -> "多端点：先在上面勾一个或多个类型"
+            entry.multiEndpoint && endpointMissing != null ->
+                "${ProviderKinds.label(endpointMissing.kind)} 的 API Base URL 要以 http:// 或 https:// 开头"
+            !entry.multiEndpoint && !entry.baseUrl.startsWith("http://") &&
+                !entry.baseUrl.startsWith("https://") ->
+                "API Base URL 要以 http:// 或 https:// 开头"
+            else -> null
+        }
+    }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) { snapshot = ModelSnapshot.load(context) }
@@ -619,6 +668,7 @@ internal fun ProviderEditScreen(
                         }
                     }
                     formLoaded = true
+                    savedEntry = currentEntry()
                 },
                 onFailure = { notice = "读不到这份配置：${it.message}" },
             )
@@ -638,96 +688,150 @@ internal fun ProviderEditScreen(
         }
     }
 
-    fun persist(announce: Boolean = true, includeKey: Boolean = true) {
-        val cleaned = models
-            .map { it.copy(id = it.id.trim()) }
-            .filter { it.id.isNotEmpty() }
-            .distinctBy { it.id }
-        val cleanedEndpoints = endpoints.map { it.toEndpoint() }
-        val endpointMissing = cleanedEndpoints.firstOrNull {
-            !it.baseUrl.startsWith("http://") && !it.baseUrl.startsWith("https://")
+    /**
+     * 落库（S2）：写入串行、快照在锁里现拼、写完只在表单没变时回填。
+     *
+     * 以前每次 persist 都各自起协程：旧的那次晚一步成功，会把新的 models / activeModel
+     * 盖回去，还会把写盘期间新加的 pendingInferred 清掉。现在一把锁排到底。
+     */
+    suspend fun persistNow(announce: Boolean, includeKey: Boolean): Boolean = writeLock.withLock {
+        val entry = currentEntry()
+        val problem = validateForm(entry)
+        if (problem != null) {
+            if (announce) {
+                notice = problem
+                saving = false
+            }
+            return@withLock false
         }
-        when {
-            name.isBlank() -> {
-                if (announce) notice = "给它起个名字（列表里认这一栏）"
-                return
-            }
-            multiEndpoint && cleanedEndpoints.isEmpty() -> {
-                if (announce) notice = "多端点：先在上面勾一个或多个类型"
-                return
-            }
-            multiEndpoint && endpointMissing != null -> {
-                if (announce) {
-                    notice = "${ProviderKinds.label(endpointMissing.kind)} 的 API Base URL 要以 http:// 或 https:// 开头"
-                }
-                return
-            }
-            !multiEndpoint && !baseUrl.startsWith("http://") && !baseUrl.startsWith("https://") -> {
-                if (announce) notice = "API Base URL 要以 http:// 或 https:// 开头"
-                return
-            }
-        }
-        // **允许一个模型都没有**（用户 2026-10-31）：删光了就是"这个供应商还没选模型"，
-        // 以前这里硬拦一句"至少填一个模型"，于是删除看起来"没生效"——库里还是旧的那一份。
-        val chosen = activeModel.takeIf { candidate -> cleaned.any { it.id == candidate } }
-            ?: cleaned.firstOrNull()?.id.orEmpty()
-        val entry = ProviderEntry(
-            id = id,
-            name = name.trim(),
-            kind = kind,
-            baseUrl = baseUrl.trim(),
-            apiPath = apiPath.trim(),
-            multiEndpoint = multiEndpoint,
-            endpoints = cleanedEndpoints,
-            models = cleaned,
-            activeModel = chosen,
-            multiKey = multiKey,
-            enabled = enabled,
-        )
+        val inferredAtStart = pendingInferred
         if (announce) saving = true
-        scope.launch {
-            val stored = ProviderRepository.save(databasePath, entry, pendingInferred)
-            val keyed = if (!includeKey || keyDraft.isBlank()) {
-                Result.success(Unit)
-            } else {
-                withContext(Dispatchers.IO) { Vault.save(context, id, keyDraft.trim()) }
+        try {
+            val stored = withContext(Dispatchers.IO) {
+                ProviderRepository.save(databasePath, entry, inferredAtStart)
             }
-            if (announce) saving = false
-
             if (stored.isFailure) {
                 notice = "保存失败：${stored.exceptionOrNull()?.message}"
-                return@launch
+                return@withLock false
             }
+            savedEntry = entry
             autoSaved = true
-            models = cleaned
-            activeModel = chosen
+            // 写盘期间又改过：不回填，免得旧快照盖掉新字（下一次防抖会再写一遍）。
+            val stillCurrent = currentEntry() == entry
+            if (stillCurrent) {
+                models = entry.models
+                activeModel = entry.activeModel
+            }
+            // 只摘掉这次写进去的推断；写盘期间新加的留着。
+            pendingInferred = pendingInferred.filter { (modelId, fields) ->
+                inferredAtStart[modelId] != fields
+            }
             // 落盘之后**现读库**：来源标记是仓库比出来的，界面照抄一份算是两份规矩。
-            // 自动保存那条路不读：刚写进去的就是这一份，再读一遍只是多一次往返，
-            // 万一仓库那边归一化过（读回来和写进去不相等），还会自己把自己再触发一轮。
+            // 自动保存那条路不读：刚写进去的就是这一份，再读一遍只是多一次往返。
             if (announce) {
                 withContext(Dispatchers.IO) { ProviderRepository.load(databasePath, id) }
                     .onSuccess { fresh ->
-                        models = fresh.models
-                        sources = fresh.fieldSources
+                        if (currentEntry() == entry) {
+                            models = fresh.models
+                            sources = fresh.fieldSources
+                        }
                     }
             }
-            if (keyed.isFailure) {
-                notice = "配置存了，但密钥没存进去：${keyed.exceptionOrNull()?.message}"
-                return@launch
-            }
-            if (includeKey && keyDraft.isNotBlank()) {
-                keyDraft = ""
-                keyVisible = false
+            if (includeKey && keyDraft.trim().isNotEmpty()) {
+                val secret = keyDraft.trim()
+                val keyed = withContext(Dispatchers.IO) { Vault.save(context, id, secret) }
+                if (keyed.isFailure) {
+                    notice = "配置存了，但密钥没存进去：${keyed.exceptionOrNull()?.message}"
+                    return@withLock false
+                }
+                if (keyDraft.trim() == secret) {
+                    keyDraft = ""
+                    keyVisible = false
+                }
                 keyOnDisk = true
                 keyHint = withContext(Dispatchers.IO) { ProviderRepository.keyHint(context, id) }
             }
-            pendingInferred = emptyMap()
             if (announce) notice = "已保存"
+            true
+        } finally {
+            if (announce) saving = false
+        }
+    }
+
+    fun persist(announce: Boolean = true, includeKey: Boolean = true) {
+        scope.launch { persistNow(announce, includeKey) }
+    }
+
+    /** 密钥输入框那一份（S2）：与配置同一条规矩——串行写、离开前 flush。 */
+    suspend fun flushKey(): Boolean = keyLock.withLock {
+        val secret = keyDraft.trim()
+        if (secret.isEmpty()) return@withLock true
+        withContext(Dispatchers.IO) { Vault.save(context, id, secret) }.fold(
+            onSuccess = {
+                keyOnDisk = true
+                keyHint = withContext(Dispatchers.IO) { ProviderRepository.keyHint(context, id) }
+                true
+            },
+            onFailure = {
+                notice = "密钥没存进去：${it.message}"
+                false
+            },
+        )
+    }
+
+    /** 端点自己的单 Key（S2）：同上。 */
+    suspend fun flushEndpointKeys(): Boolean = endpointKeyLock.withLock {
+        val pending = endpointKeyDrafts.filterValues { it.isNotBlank() }
+        if (pending.isEmpty()) return@withLock true
+        var ok = true
+        for ((endpointKind, secret) in pending) {
+            val epScope = KeyScopes.endpoint(id, endpointKind)
+            withContext(Dispatchers.IO) { Vault.saveScope(context, epScope, secret.trim()) }.fold(
+                onSuccess = {
+                    if (endpointKeyDrafts[endpointKind] == secret) {
+                        endpointKeyDrafts = endpointKeyDrafts - endpointKind
+                    }
+                    val hint = withContext(Dispatchers.IO) {
+                        Vault.loadScope(context, epScope)?.let(::maskSecret)
+                    }
+                    endpointKeyHints = endpointKeyHints + (endpointKind to hint.orEmpty())
+                },
+                onFailure = {
+                    notice = "${ProviderKinds.label(endpointKind)} 的密钥没存进去：${it.message}"
+                    ok = false
+                },
+            )
+        }
+        ok
+    }
+
+    /** 返回 / 系统返回都走这一条（S2）：先把没落下的配置与密钥写完，写成功才退。 */
+    fun requestLeave() {
+        if (leaving) return
+        if (!formLoaded || (providerId == null && !autoSaved)) {
+            onBack()
+            return
+        }
+        val dirty = currentEntry() != savedEntry
+        val hasKey = keyDraft.trim().isNotEmpty()
+        val hasEndpointKeys = endpointKeyDrafts.values.any { it.isNotBlank() }
+        if (!dirty && !hasKey && !hasEndpointKeys) {
+            onBack()
+            return
+        }
+        leaving = true
+        scope.launch {
+            val configOk = if (dirty) persistNow(announce = true, includeKey = false) else true
+            val keyOk = if (configOk) flushKey() else false
+            val endpointsOk = if (keyOk) flushEndpointKeys() else false
+            leaving = false
+            if (configOk && keyOk && endpointsOk) onBack()
         }
     }
 
     // 改一格就落一格（用户 2026-11-10）：这一页只给"新建"留一颗「保存」。
     // 300 ms 跟输入框自动保存同一套；模型编辑页开着的时候不动手，免得两份改动互相盖。
+    // 与盘上那份相同就不写（S2：只打开不编辑 = 写入 0 次）。
     LaunchedEffect(
         name,
         kind,
@@ -743,32 +847,18 @@ internal fun ProviderEditScreen(
         formLoaded,
     ) {
         if (!autoSaved || !formLoaded || modelDraft != null) return@LaunchedEffect
+        if (currentEntry() == savedEntry) return@LaunchedEffect
         delay(300)
-        persist(announce = false, includeKey = false)
+        persistNow(announce = false, includeKey = false)
     }
 
-    // 端点自己的单 Key（D644）：停手 800 ms 就写进那个端点的 vault 作用域。
+    // 端点自己的单 Key（D644 / S2）：停手 800 ms 就写进那个端点的 vault 作用域。
     // 与供应商级那条同一个做法：不走 persist（那边不清输入框）。
     LaunchedEffect(endpointKeyDrafts, autoSaved, formLoaded) {
         if (!autoSaved || !formLoaded) return@LaunchedEffect
-        val pending = endpointKeyDrafts.filterValues { it.isNotBlank() }
-        if (pending.isEmpty()) return@LaunchedEffect
+        if (endpointKeyDrafts.values.none { it.isNotBlank() }) return@LaunchedEffect
         delay(800)
-        for ((endpointKind, secret) in pending) {
-            val epScope = KeyScopes.endpoint(id, endpointKind)
-            withContext(Dispatchers.IO) { Vault.saveScope(context, epScope, secret.trim()) }.fold(
-                onSuccess = {
-                    endpointKeyDrafts = endpointKeyDrafts - endpointKind
-                    val hint = withContext(Dispatchers.IO) {
-                        Vault.loadScope(context, epScope)?.let(::maskSecret)
-                    }
-                    endpointKeyHints = endpointKeyHints + (endpointKind to hint.orEmpty())
-                },
-                onFailure = {
-                    notice = "${ProviderKinds.label(endpointKind)} 的密钥没存进去：${it.message}"
-                },
-            )
-        }
+        flushEndpointKeys()
     }
 
     // 多 Key 管理页关掉之后（或端点变了）：把每个端点池里的把数重新读一遍。
@@ -791,16 +881,9 @@ internal fun ProviderEditScreen(
     // 停手 800 ms 就写进 vault，写没写进去看下面那行 Hint。
     LaunchedEffect(keyDraft, autoSaved, formLoaded) {
         if (!autoSaved || !formLoaded) return@LaunchedEffect
-        val secret = keyDraft.trim()
-        if (secret.isEmpty()) return@LaunchedEffect
+        if (keyDraft.trim().isEmpty()) return@LaunchedEffect
         delay(800)
-        withContext(Dispatchers.IO) { Vault.save(context, id, secret) }.fold(
-            onSuccess = {
-                keyOnDisk = true
-                keyHint = withContext(Dispatchers.IO) { ProviderRepository.keyHint(context, id) }
-            },
-            onFailure = { notice = "密钥没存进去：${it.message}" },
-        )
+        flushKey()
     }
 
     /**
@@ -923,11 +1006,17 @@ internal fun ProviderEditScreen(
         multiKey = multiKey,
     )
 
+    // 系统返回（S2）：浮层自己还没接管的时候，走与顶栏同一个 requestLeave()。
+    BackHandler(
+        enabled = modelDraft == null && poolScope == null && remoteIds == null &&
+            !resourceOpen && !confirmDelete,
+    ) { requestLeave() }
+
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(modifier = Modifier.fillMaxSize()) {
             ScreenTopBar(
                 title = if (providerId == null) "新建供应商" else name.ifBlank { "供应商" },
-                onBack = onBack,
+                onBack = { requestLeave() },
             ) {
                 if (providerId != null && tab == 1 && models.isNotEmpty() && !modelSelecting) {
                     IconActionButton(

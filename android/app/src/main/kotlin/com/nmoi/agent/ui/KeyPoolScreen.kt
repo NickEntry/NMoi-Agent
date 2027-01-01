@@ -1,6 +1,7 @@
 package com.nmoi.agent.ui
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +57,9 @@ internal fun KeyPoolScreen(
     var strategyOpen by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<KeyPool.Key?>(null) }
+
+    // 系统返回：这一层压在供应商页上面，先把这一层收掉（别让外层跟着退）。
+    BackHandler(enabled = true) { onBack() }
 
     LaunchedEffect(scope) {
         pool = withContext(Dispatchers.IO) { KeyPool.load(context, scope) }
