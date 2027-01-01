@@ -2154,7 +2154,7 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
             (None, None)
         };
 
-        let mut call = || {
+        let call = || {
             run_session_turn_with_attachments(
                 &client,
                 &request,
@@ -2704,7 +2704,7 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
         } else {
             (None, None)
         };
-        let mut call = || {
+        let call = || {
             regenerate_turn(
                 &client,
                 &request,
