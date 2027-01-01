@@ -14234,3 +14234,41 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   APK debug **32,165,938 / dd095b4019dc814bcc9ddb3ca39a6c154adb33736ca9a14f3511136b9af2e341**；
   release **19,390,892 / 8cdea514260398a148b21771499ad962d1ddfd1ec0f6e98ec1f0293c3308af7e**；
   七样/四件齐全、`cmp` 一致、JNI **125**、签名不变。
+
+## D649 review 剩余项第一档：草稿离开前落盘 + 页缓存版本键 + 日志完成屏障（2027-01-01）
+
+- **S2 自动保存草稿（离开前落盘）**：
+  - 每个屏一份「盘上那一份」基线：`AssistantEditScreen` 比 `compose(base) != entry`；
+    `ProviderEditScreen` 比 `currentEntry() != savedEntry`；`AppSettingsScreen` 每个字段比 getter
+    （百分比按 1e-4 容差）；世界书条目 / 册设置 / 角色提示词 / 全局系统提示词面板比 `currentKey() != savedKey`。
+    只打开不编辑 = **写入 0 次**（进入时的防抖 effect 先比基线再决定等不等）。
+  - 写串行：`AssistantEditScreen.saveLock`；`ProviderEditScreen` 的 `writeLock` / `keyLock` / `endpointKeyLock`；
+    `LorebookScreen.writeLock` 沿用。快照在锁里现拼（`commit()` / `persistNow()` / `flush()`）。
+  - 返回 / 系统返回 / 关面板都走同一个 `requestLeave()`（面板里叫 `leave()`）：先把当前快照 flush 掉，
+    **写成功才退**；校验失败留在原地并显示原因（`ProviderEditScreen` 用 announce=true 的 persistNow）。
+  - `ProviderEditScreen.persistNow(announce, includeKey)`：写成功只在表单仍等于快照时回填
+    `models / activeModel`（旧任务不盖新字）；`pendingInferred` 只摘掉这次写进去的那几条；
+    密钥与端点单 Key 各自 `flushKey()` / `flushEndpointKeys()`；`KeyPoolScreen` 补了自己的 `BackHandler`。
+  - `AppSettingsScreen` 把 14 条防抖写收成 `applyXxx()` + `flushFields()`：进入时不写，离开时一次 flush。
+  - 新建供应商（还没按过「保存」）返回仍按放弃处理（这一条没有自动保存契约）。
+- **S8 页缓存版本键**：
+  - `ChatRepository.dataVersion(sessionId)`（`ConcurrentHashMap<String, Long>`）+
+    `bumpVersion(sessionId)`（版本 +1 并 `PageCache.forget()`）。
+  - `PageCache.key(session, version, what)`；`loadPage` / `loadAfter` / `prefetchAround` 都带 `version`；
+    `ChatScreen` 的 `reload()` **先** `bumpVersion` 再 `reloadKey += 1`（28 处 `reloadKey += 1` 全换成 `reload()`）；
+    删掉 `LaunchedEffect(reloadKey) { forgetPages() }`（以前那条与读页赛跑，命中旧页后不再重读）。
+  - 读、预取、发布的版本键是 `"<dataVersion>:<externalReload>"`；`produceState` 读完再核一次版本，过时的丢。
+- **S11 日志写入完成屏障**：
+  - `LogFile` 的队列改成 `Item` 密封类：`Pending` / `Barrier` / `Clear` / `Snapshot` / `SizeOf`；
+    后台线程按到达顺序处理；控制消息走 `queue.put`（队列满等位，**不静默丢**）。
+  - `flush / size / tail / snapshotBytes / clear` 都等确认；清空之后旧记录不会复活，导出不会少尾段。
+  - `NLog.readAllBytes` + 导出按 64 KiB 分块写 SAF（快照在内存里，不在锁里等慢的那一头）；
+    `NLog.droppedCount()` 进调试页的日志摘要：「队列溢出 N 条」。
+- **没做**：S1（整轮编辑窗口 / 会话信息计数）、S3 词表、S4 剩处、S7 输入框两份草稿、
+  S5 / S6 / S9 / S10；真机回归。
+- 真机清单：`verification-sheet.md` 225–227。
+- CI：`android-check` **53085347271** 绿（Kotlin 编译 + 单测）、`ci` **53085347265** 绿（push，默认 1.0）；
+  另跑 `ci` **53086594224** 绿（`workflow_dispatch`，`version_name=1.1`，未发布）出当前包。
+  APK debug **32,202,866 / e05039a295bca585ed97b1d2403e62980174c0dd256e84a1365237245e572f26**；
+  release **19,408,524 / b5719fd72b646f4ed43d8741ef57dc06d10ea0cc78ed14622e144c31799435df**；
+  七样齐全、`cmp` 一致、JNI **125**、签名不变、`versionName 1.1 / versionCode 1`。

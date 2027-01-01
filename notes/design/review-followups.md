@@ -20,9 +20,9 @@
 | S11 备份预检保持忙碌 | D647 | `BackupScreen` importLauncher |
 | 重试编排 / 流式重试 / 报错块 / 子 AGENT 状态 | D648 | 见 `decisions.md` D648 |
 
-## 1. 下一轮先做这三件（改动小、用户天天碰得到）
+## 1. 第一档三件（改动小、用户天天碰得到）——**已落（D649）**
 
-### 1.1 S2 自动保存草稿（丢最后一字）
+### 1.1 S2 自动保存草稿（丢最后一字）——已完成（D649）
 - **为什么**：`AssistantEditScreen` 的 `delay(300)` 在返回时被取消；`ProviderScreens` 的 300/800ms 防抖
   另外起协程，旧任务成功会回填 `models/activeModel` 并清掉待处理字段；`AppSettingsScreen` 一进来就用当前值
   调 setter（等于写一次）。
@@ -32,7 +32,7 @@
   返回/系统返回/关弹层走同一个 `requestLeave()`（先 flush 到当前快照，成功才退）；未改过的不写（写入次数 0）。
 - **做完的判据**：输入最后一字后 0/50/250ms 返回都不丢；A 慢 B 快不覆盖；保存中再编辑不丢；只打开不编辑写入 0 次。
 
-### 1.2 S8 缓存失效顺序（旧页盖新页）
+### 1.2 S8 缓存失效顺序（旧页盖新页）——已完成（D649）
 - **为什么**：`ChatScreen` 的 `produceState` 读页与另一个 `LaunchedEffect(reloadKey)` 清缓存是两条路，
   读先返回旧页、随后清空而不再读；`PageCache` 有 5 页 LRU，但撤不回已命中的旧值。
 - **动哪儿**：`ChatScreen.kt:1050–1089`、`ChatRepository.kt:38–75,125–158,278–305`。
@@ -40,7 +40,7 @@
   同时用于读、预取、发布；过时响应直接丢；`externalReload` 也进版本键。
 - **判据**：预热缓存 → 编辑/删除 → 立刻返回，第一次可见的就是新版本；旧读最后完成也不覆盖。
 
-### 1.3 S11 日志写入完成屏障
+### 1.3 S11 日志写入完成屏障——已完成（D649）
 - **为什么**：`LogFile` 后台线程 `take` + `drainTo` 再写，`flush` 只轮询队列；清空后旧记录会复活，导出少尾段。
 - **动哪儿**：`LogFile.kt:44–56,63–72,89–100,115–145`、`LogChannelScreen.kt`、`NLog.kt:101–102`。
 - **做法**：同一队列里加 `Barrier(ack) / Clear(channel,ack) / Snapshot(channel,ack)`，控制消息不静默丢；
