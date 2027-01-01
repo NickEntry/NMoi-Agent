@@ -14228,6 +14228,8 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   `SubAgentHost::status` + FFI job 表多 `reason`；`ToolGroups` 补名字。
 - **没做**：重试时刻表在真机上的计时精度、报错块在编辑页里的显示（编辑整轮时看不到它）。
 - 真机清单：`verification-sheet.md` 219–224。
+- **发版**：`versionName` 1.0 → **1.1**（`versionCode` 没动，仍是 1）。`workflow_dispatch` 勾了
+  `publish_release`，run **53067580540** 绿并发了 GitHub Release **v1.1**（debug + release 两个包）。
 - CI：`verify` 53063851265 绿、`ci` 53063851375 绿（4m07s）、`android-check` 53060863476 绿。
   APK debug **32,165,938 / dd095b4019dc814bcc9ddb3ca39a6c154adb33736ca9a14f3511136b9af2e341**；
   release **19,390,892 / 8cdea514260398a148b21771499ad962d1ddfd1ec0f6e98ec1f0293c3308af7e**；

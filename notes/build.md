@@ -72,18 +72,18 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      32,165,938
-sha256    dd095b4019dc814bcc9ddb3ca39a6c15（前 32）
-commit    fix(clippy): 测试里的布尔比较（D648）
-CI run   53063851375（ci）；verify 53063851265 绿；android-check 53060863476 绿
+字节      32,165,146
+sha256    774bbef98c44b2c1a233cf2f299141e0（前 32）
+commit    154f72f（docs: D648；发版 workflow_dispatch，versionName 1.1）
+CI run   53067580540（ci，workflow_dispatch，已发 Release v1.1）
 发布包    /workspace/NMoi-Agent-release.apk（R8 开 + 资源缩小，D635/D638；非 debuggable、同签名）
-          19,390,892 / 8cdea514260398a148b21771499ad962 / 同一 run 的 nmoi-release-apk
-version   versionName = "1.0" / versionCode = 1（构建时可填 -PversionName / -PversionCode）
+          19,390,732 / e7950ab2d09f1cb7eb604c7e7f857d10 / 同一 run 的 nmoi-release-apk
+version   versionName = "1.1" / versionCode = 1（构建时可填 -PversionName / -PversionCode）
 schema    v28（D632：turn_requests 表）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
           assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
-          `cmp` 与下载件一致（32,165,938 / dd095b40；release 19,390,892 / 8cdea514）
+          `cmp` 与下载件一致（32,165,146 / 774bbef9；release 19,390,732 / e7950ab2）
 快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525）
 词表      assets/tokenizers/builtin-1017.json 在包里
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里；
@@ -98,6 +98,7 @@ ABI       `lib/` 只有 `arm64-v8a`（`abiFilters` 过滤，D637）
           FOREGROUND_SERVICE(+DATA_SYNC) / RECEIVE_BOOT_COMPLETED /
           MANAGE_EXTERNAL_STORAGE(+两个旧版 SD 卡权限带 maxSdkVersion)。
 
+上一份（D648）  32,165,938 / dd095b4019dc814bcc9ddb3ca39a6c15 / run 53063851375
 上一份（D647）  32,099,478 / 8a9f6b1ec3e3f48eb329e76606077f77 / run 52996047989
 上一份（D646）  32,077,862 / c5cbb2df1ebb1f98f0b730e3efca7125 / run 52779371302
 上一份（D645）  32,066,962 / 6bb5a474c1ae20d3cac6f9dc73a1bd70 / run 52762530541
