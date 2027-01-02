@@ -1698,6 +1698,67 @@ internal fun ChatScreen(
     }
 
     /**
+     * 重试 / 续话的结果落回界面（D651）：进程级的 [RegenRunner] 跑，页面只订阅。
+     *
+     * 旋转 / 离开页面期间结束的那一次由 `LaunchedEffect(sessionId)` 补领（`takeRecent`）。
+     */
+    val applyRegenEvent: (RegenRunner.Event) -> Unit = { event ->
+        when (event) {
+            is RegenRunner.Event.Started -> {
+                busy = true
+                notice = null
+                runningSession = event.sessionId
+                regenTarget = event.target
+                regenInPlace = event.inPlace
+                settling = false
+                if (liveState.value == null) {
+                    liveState.value = LiveReply(
+                        round = 0,
+                        running = true,
+                        text = event.before,
+                        prefix = event.before,
+                        regen = true,
+                        append = event.append,
+                    )
+                }
+            }
+
+            is RegenRunner.Event.Done -> {
+                runningSession = null
+                busy = false
+                regenTarget = null
+                regenInPlace = false
+                settling = false
+                liveState.value = null
+                if (event.failure != null) {
+                    if (event.target != null) {
+                        // 三选一（D228）：这一版要不要留、上一版要不要留，由用户定。
+                        regenFailure = RegenFailure(
+                            messageId = event.target,
+                            text = event.partial,
+                            reasoning = event.partialReasoning,
+                            reason = event.failure,
+                            sessionId = event.sessionId,
+                        )
+                    } else {
+                        notice = (if (event.append) "续话失败：" else "重试失败：") + event.failure
+                    }
+                } else {
+                    notice = (if (event.append) "续话：" else "重试：") + event.describe
+                    // 停止（D273 / D588）：一律问「留哪一版」。
+                    if (event.cancelled && event.anchor != null) {
+                        stopPrompt = StoppedTurn(
+                            messageId = event.anchor,
+                            length = event.assistantLength,
+                        )
+                    }
+                }
+                reload()
+            }
+        }
+    }
+
+    /**
      * 重试（0.15h / D185）：**前缀重发**——发出去的是"这一条（含）之前的历史"，不新增用户消息。
      *
      * `upTo` = 最后一条发出去的消息，`target` = 结果落成哪条助手消息的新版本。
@@ -1707,10 +1768,33 @@ internal fun ChatScreen(
      * **关于"段"**：`upTo` 取的是列表里的上一条。分界线在界面上还画不出来、也插不了，
      * 所以真会话里目前只有一段；等线能插了，core 会用 `NotInWindow` 把跨段的请求顶回来
      * （不泄漏别的段），界面上再补"这条是这段的第一条"那种前置判断。
+     *
+     * 真正跑的那条协程在 [RegenRunner]（D651）：旋转销毁页面不再把它掐掉。
      */
     val runRegen: (String, String, String?, Boolean, String?) -> Unit =
         { sid, upTo, target, append, regenScope ->
-        scope.launch {
+        // 续话（0.15av）：落库那份是「原正文 + 续文」，流里只有续文那一截。
+        // 这里把原正文预置成起点——native 那边的缓冲也垫了同一段，两边的字数才对得上。
+        val before = if (append && target != null) {
+            allMessages.firstOrNull { it.id == target }?.content.orEmpty()
+        } else {
+            ""
+        }
+        val started = RegenRunner.start(
+            context = context,
+            databasePath = databasePath,
+            sessionId = sid,
+            upTo = upTo,
+            target = target,
+            append = append,
+            regenScope = regenScope,
+            before = before,
+            stream = assistant.stream,
+        )
+        if (!started) {
+            notice = "上一轮还没结束（要打断就先点停止）"
+        } else {
+            // 立刻上屏（不等事件）：这一拍的状态与 Started 事件同形。
             busy = true
             notice = null
             runningSession = sid
@@ -1719,13 +1803,6 @@ internal fun ChatScreen(
             // 那个位置就是它要去的地方，提前摆一个气泡在那里不算撒谎。
             regenTarget = target
             regenInPlace = regenScope == AppSettings.REGEN_OLD_IN_PLACE
-            // 续话（0.15av）：落库那份是「原正文 + 续文」，流里只有续文那一截。
-            // 这里把原正文预置成起点——native 那边的缓冲也垫了同一段，两边的字数才对得上。
-            val before = if (append && target != null) {
-                allMessages.firstOrNull { it.id == target }?.content.orEmpty()
-            } else {
-                ""
-            }
             liveState.value = LiveReply(
                 round = 0,
                 running = true,
@@ -1735,89 +1812,6 @@ internal fun ChatScreen(
                 append = append,
             )
             settling = false
-            // 和发送同一条记录：切走再切回来时"还在跑"要能显示（0.15c）。
-            GeneratingTracker.mark(sid, true)
-            try {
-                // 「允许生成新版本」（D185）。读的是应用设置，不是页面里的缓存。
-                val allowNewVersion = AppSettings.allowNewVersion(context)
-                val result = TurnRepository.regen(
-                    context = context,
-                    databasePath = databasePath,
-                    sessionId = sid,
-                    upTo = upTo,
-                    target = target,
-                    // **永远先留着两版**（D273）：停止时要问"留哪一版"，问之前上一版不能已经没了。
-                    // 关着"允许生成新版本"的话，成功之后由下面把上一版删掉（覆盖语义不变）。
-                    allowNewVersion = true,
-                    append = append,
-                    regenScope = regenScope,
-                    stream = assistant.stream,
-                )
-                result.fold(
-                    onSuccess = { outcome ->
-                        notice = (if (append) "续话：" else "重试：") + outcome.describe()
-                        // 停止（D273 / D588）：**一律问**"留哪一版"——用户按了停止，两版都在库里，
-                        // 留哪一版必须由他自己选（以前只在"允许生成新版本"关着时弹，开着时
-                        // 直接停在半截那一版，用户会觉得"我刚看到的正文怎么变回去了"）。
-                        val anchor = outcome.anchor ?: target
-                        if (outcome.cancelled && anchor != null) {
-                            stopPrompt = StoppedTurn(
-                                messageId = anchor,
-                                length = outcome.assistant?.length ?: 0,
-                            )
-                        }
-                        // 成功 + 设置是"覆盖"：把上一版删掉（D273 把覆盖从 core 挪到这儿，
-                        // 因为停止时要先留着它）。版号现读，不猜。
-                        if (!outcome.cancelled && !allowNewVersion && anchor != null) {
-                            val info = ChatRepository.versions(databasePath, anchor).getOrNull()
-                            val previous = ((info?.active ?: 1) - 1).toLong()
-                            if (previous >= 1L) {
-                                ChatRepository.deleteVersion(databasePath, anchor, previous)
-                                reload()
-                            }
-                        }
-                    },
-                    onFailure = { error ->
-                        // 残文要在清掉 `live` 之前取：三选一里「保留这一版」存的就是这一份。
-                        val partial = liveState.value?.text.orEmpty()
-                        val partialReasoning = liveState.value?.reasoning.orEmpty()
-                        val reason = error.message ?: "原因不明"
-                        if (target != null) {
-                            // 三选一（D228）：这一版要不要留、上一版要不要留，由用户定。
-                            // 一个字都没收到时也弹——「保留这一版」灰着写原因，
-                            // 比一行会自己消失的提示更能说清"你的消息还在"。
-                            regenFailure = RegenFailure(
-                                messageId = target,
-                                text = partial,
-                                reasoning = partialReasoning,
-                                reason = reason,
-                                sessionId = sid,
-                            )
-                        } else {
-                            notice = (if (append) "续话失败：" else "重试失败：") + reason
-                        }
-                    },
-                )
-            } catch (cancelled: CancellationException) {
-                // 页面走了：状态跟着一起销毁，不用收尾（也不该在这里写 state）。
-                throw cancelled
-            } catch (failure: Throwable) {
-                // **这条 catch 是补出来的**（2026-11-04）：以前只要 `regen` 抛出来（不是回
-                // `Result.failure`），协程就死在这一行，下面的 `busy = false` 永远不执行——
-                // 界面上"正在生成"一直转，而原生那边早就没有请求了。
-                notice = (if (append) "续话失败：" else "重试失败：") +
-                    (failure.message ?: failure.javaClass.simpleName)
-            } finally {
-                // 收尾只写一次，放在 finally 里：抛不抛都得把界面收干净。
-                runningSession = null
-                GeneratingTracker.mark(sid, false)
-                busy = false
-                liveState.value = null
-                regenTarget = null
-                regenInPlace = false
-                settling = false
-                reload()
-            }
         }
     }
 
@@ -2011,6 +2005,9 @@ internal fun ChatScreen(
     // 查不到就当他还在跑——宁可多显示一次"正在生成"，也别把真在跑的那一轮当成结束了。
     LaunchedEffect(sessionId) {
         val sid = sessionId ?: return@LaunchedEffect
+        // 页面不在的时候结束的重试/续话：补领一次结果（D651）。
+        // 放在 `isRunning` 判断之前——失败/成功之后 tracker 已经清掉了。
+        RegenRunner.takeRecent(sid)?.let { event -> applyRegenEvent(event) }
         if (!GeneratingTracker.isRunning(sid)) return@LaunchedEffect
         // 刚点发送那一小段：native 还没登记，`turnBusy` 一定是 false。
         // 一拍就判"没在跑"会把刚发出去的那一轮连 `pending` 一起清掉——屏幕上就是
@@ -2049,7 +2046,25 @@ internal fun ChatScreen(
         } else if (alive) {
             runningSession = sid
             // 切走再切回来：这一轮还在跑，把流式气泡重新立起来，轮询才会开始。
-            if (liveState.value == null) liveState.value = LiveReply(round = 0, running = true)
+            // 重试/续话（D651）：目标与"就地/整轮"从进程级那一份拿回来，否则旋转之后
+            // 正文会画到页面底部而不是目标消息上。
+            val active = RegenRunner.activeFor(sid)
+            if (active != null) {
+                regenTarget = active.target
+                regenInPlace = active.inPlace
+                if (liveState.value == null) {
+                    liveState.value = LiveReply(
+                        round = 0,
+                        running = true,
+                        text = active.before,
+                        prefix = active.before,
+                        regen = true,
+                        append = active.append,
+                    )
+                }
+            } else if (liveState.value == null) {
+                liveState.value = LiveReply(round = 0, running = true)
+            }
             // 用户那条消息已经落库了（`turn_run` 先存再发），让库里那份顶掉乐观气泡。
             pending = null
             reload()
@@ -2081,6 +2096,10 @@ internal fun ChatScreen(
                 pendingFiles = emptyList()
                 notice = null
                 scope.launch {
+                    // 旋转销毁页面会取消这一段（预处理：建会话 / 视觉听觉转录 / 排队）。
+                    // 还没交出去就取消的话，把字和附件放回草稿——不能因为转了个屏就吞掉（D651）。
+                    var handedOff = false
+                    try {
                     val sid = sessionId ?: onCreateSession()
                     if (sid == null) {
                         // 连会话都建不出来：把字放回输入框，别吞掉用户刚打的。
@@ -2161,6 +2180,8 @@ internal fun ChatScreen(
                     }
                     // 文件是芯片（D337）：正文一个字不加；落盘与"给路径还是内联"由 core 决定。
                     val outgoing = bodyToSend
+                    // 从这里往下要么进队列、要么进 TurnRunner：都算交出去了。
+                    handedOff = true
                     if (TurnRunner.isRunning(sid)) {
                         if (imagesToSend.isNotEmpty() || files.isNotEmpty()) {
                             // 队列里只存文字：带附件的这一轮排进去，附件就悄悄丢了。
@@ -2203,6 +2224,12 @@ internal fun ChatScreen(
                             fileCount = files.size,
                         )
                     }
+                    } catch (cancelled: CancellationException) {
+                        if (!handedOff) {
+                            drafts.restoreOnFailure(sessionId, text, images, files)
+                        }
+                        throw cancelled
+                    }
                 }
             }
         }
@@ -2241,6 +2268,17 @@ internal fun ChatScreen(
             if (next.restoreFiles.isNotEmpty() && pendingFiles.isEmpty()) {
                 pendingFiles = next.restoreFiles
             }
+        }
+    }
+
+    // 重试/续话的进程级事件（D651）：只认当前会话；事件到了就把 `recent` 摘掉，
+    // 免得下次进页面又补领一遍。
+    LaunchedEffect(sessionId) {
+        val watching = sessionId ?: return@LaunchedEffect
+        RegenRunner.events.collect { event ->
+            if (event.sessionId != watching) return@collect
+            RegenRunner.takeRecent(event.sessionId)
+            applyRegenEvent(event)
         }
     }
 

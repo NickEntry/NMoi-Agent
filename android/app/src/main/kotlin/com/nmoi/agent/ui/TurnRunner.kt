@@ -115,9 +115,12 @@ internal object TurnRunner {
         synchronized(jobs) {
             if (jobs.containsKey(sessionId)) return false
             val token = Any()
+            // 这一轮活得比 Activity 长：拿着 Activity 的 context 跑完一整轮，
+            // 旋转之后就是一处泄漏（D651）。
+            val appContext = context.applicationContext
             val job = scope.launch {
                 run(
-                    context, databasePath, sessionId, text, images, files, watchToken,
+                    appContext, databasePath, sessionId, text, images, files, watchToken,
                     programmatic, token,
                 )
             }
