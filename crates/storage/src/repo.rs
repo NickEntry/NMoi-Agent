@@ -2269,6 +2269,186 @@ impl Storage {
         Ok(Some((best.clone(), covered.max(0) as usize)))
     }
 
+    /// 某条消息所在的**整轮**（S1 剩处 / D650）：按「最后一条用户消息」切。
+    ///
+    /// 返回的 `units` 已按 seq 升序，`messages` 里带全部 parts / 版本 / 附件元数据。
+    /// 目标消息不在这个会话里 → `Ok(None)`。
+    ///
+    /// 为什么要有：`MessageEditScreen` 以前只读尾部 400 单元，更早的消息报「读不到」。
+    /// 这里按 seq 直接定位，不翻页、不整条读。
+    pub fn load_turn_around(
+        &self,
+        session: SessionId,
+        message: &MessageId,
+    ) -> Result<Option<UnitPage>, StorageError> {
+        let session_text = session.to_string();
+        let (target_seq, target_role): (i64, String) = match self.conn.query_row(
+            "SELECT seq, role FROM messages WHERE id = ?1 AND conv_id = ?2",
+            params![message.to_string(), session_text],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ) {
+            Ok(found) => found,
+            Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        // 目标是用户消息：只取它自己（与 Kotlin 的 `turnAround` 同口径）。
+        // 否则：从它之前最后一条用户消息起，到下一条用户消息之前（不含）的全部单元。
+        let (start_seq, end_seq): (i64, i64) = if target_role == "user" {
+            (target_seq, target_seq)
+        } else {
+            let last_user: i64 = self.conn.query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM messages
+                  WHERE conv_id = ?1 AND role = 'user' AND seq <= ?2",
+                params![session_text, target_seq],
+                |row| row.get(0),
+            )?;
+            let next_user: Option<i64> = self.conn.query_row(
+                "SELECT MIN(seq) FROM messages WHERE conv_id = ?1 AND role = 'user' AND seq > ?2",
+                params![session_text, last_user.max(0)],
+                |row| row.get(0),
+            )?;
+            (last_user, next_user.map(|seq| seq - 1).unwrap_or(i64::MAX))
+        };
+        let units_cte = "WITH units AS (
+                SELECT unit_id, MIN(seq) AS first_seq, MAX(seq) AS last_seq
+                  FROM messages WHERE conv_id = ?1 GROUP BY unit_id
+             )";
+        // 这一轮涉及的单元：首条 seq 落在 [start_seq, end_seq] 里；
+        // 目标用户消息那一条（end_seq == start_seq）只取它自己那个单元。
+        let page = format!(
+            "{units_cte},
+             page AS (
+                 SELECT unit_id FROM units
+                  WHERE first_seq >= ?2 AND first_seq <= ?3
+                  ORDER BY first_seq ASC
+             )"
+        );
+        let mut stmt = self.conn.prepare(&format!(
+            "{page}
+             SELECT m.id, m.unit_id, m.unit_kind, m.unit_closed, m.seq, m.role, m.source,
+                    m.form, m.tokens, m.created_at, m.logical_clock, m.archived_ref,
+                    m.protected, m.pinned, m.locked, m.revision, m.tool_call_id, m.incomplete,
+                    m.changes_json, m.usage_prompt, m.usage_completion, m.usage_cached, m.usage_end,
+                    m.usage_reasoning
+               FROM messages m JOIN page p ON p.unit_id = m.unit_id
+              WHERE m.conv_id = ?1 ORDER BY m.seq ASC"
+        ))?;
+        let rows = stmt.query_map(params![session_text, start_seq, end_seq], |row| {
+            let message = row_to_message(row)?;
+            let kind: String = row.get(2)?;
+            Ok((message, kind))
+        })?;
+        let mut messages: Vec<Message> = Vec::new();
+        let mut kinds: std::collections::HashMap<String, UnitKind> =
+            std::collections::HashMap::new();
+        for row in rows {
+            let (message, kind) = row?;
+            kinds
+                .entry(message.unit_id.to_string())
+                .or_insert(UnitKind::parse(&kind).map_err(StorageError::Unit)?);
+            messages.push(message);
+        }
+        drop(stmt);
+        let mut parts_stmt = self.conn.prepare(&format!(
+            "{page}
+             SELECT p.message_id, p.part_id, p.kind, p.body
+               FROM message_parts p
+               JOIN messages m ON m.id = p.message_id
+               JOIN page g ON g.unit_id = m.unit_id
+              WHERE m.conv_id = ?1 ORDER BY p.message_id, p.ord"
+        ))?;
+        let part_rows = parts_stmt.query_map(params![session_text, start_seq, end_seq], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut parts: std::collections::HashMap<String, Vec<nmoi_core::message::Part>> =
+            std::collections::HashMap::new();
+        for row in part_rows {
+            let (message, part_id, kind, body) = row?;
+            let part = nmoi_core::message::Part::from_body(part_id, &kind, &body)
+                .map_err(StorageError::Inconsistent)?;
+            parts.entry(message).or_default().push(part);
+        }
+        drop(parts_stmt);
+        for message in &mut messages {
+            if let Some(list) = parts.get(&message.id.to_string()) {
+                message.set_parts(list.clone());
+            }
+        }
+        let mut units: Vec<AtomicUnit> = Vec::new();
+        for message in messages {
+            match units.last_mut() {
+                Some(unit) if unit.id == message.unit_id => unit.messages.push(message),
+                _ => {
+                    let kind = kinds
+                        .get(&message.unit_id.to_string())
+                        .copied()
+                        .ok_or_else(|| {
+                            StorageError::Inconsistent(format!("单元 {} 没有类型", message.unit_id))
+                        })?;
+                    let unit = AtomicUnit {
+                        id: message.unit_id.clone(),
+                        kind,
+                        created_at: message.created_at,
+                        logical_clock: message.logical_clock,
+                        messages: vec![message],
+                    };
+                    units.push(unit);
+                }
+            }
+        }
+        for unit in &units {
+            unit.validate()?;
+        }
+        let total_units: i64 = self.conn.query_row(
+            "SELECT COUNT(DISTINCT unit_id) FROM messages WHERE conv_id = ?1",
+            [&session_text],
+            |row| row.get(0),
+        )?;
+        let first = units.first().map(|unit| unit.messages[0].id.seq() as i64);
+        Ok(Some(UnitPage {
+            units,
+            has_more: false,
+            next_before: first,
+            has_newer: false,
+            next_after: None,
+            total_units: total_units.max(0) as usize,
+            start_index: 0,
+        }))
+    }
+
+    /// 一条会话按角色数（S1 剩处）：`SELECT role, COUNT(*) GROUP BY role`。
+    ///
+    /// 返回 `(unit 数, 各角色消息数)`；`tool` 行只在老库里存在（折行之后工具结果长在调用块上），
+    /// 界面把它单列，不并进助手。
+    pub fn role_counts(
+        &self,
+        session: SessionId,
+    ) -> Result<(usize, Vec<(String, usize)>), StorageError> {
+        let session_text = session.to_string();
+        let units: i64 = self.conn.query_row(
+            "SELECT COUNT(DISTINCT unit_id) FROM messages WHERE conv_id = ?1",
+            [&session_text],
+            |row| row.get(0),
+        )?;
+        let mut stmt = self.conn.prepare(
+            "SELECT role, COUNT(*) FROM messages WHERE conv_id = ?1 GROUP BY role ORDER BY role",
+        )?;
+        let rows = stmt.query_map([&session_text], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut counts = Vec::new();
+        for row in rows {
+            let (role, count) = row?;
+            counts.push((role, count.max(0) as usize));
+        }
+        Ok((units.max(0) as usize, counts))
+    }
+
     pub fn message_count(&self, session: SessionId) -> Result<usize, StorageError> {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM messages WHERE conv_id = ?1",
@@ -4222,6 +4402,123 @@ mod branch_tests {
             }
         }
         assert_eq!(storage.load_units(session).expect("读原会话").len(), 3);
+    }
+
+    /// S1（D650）：整轮编辑窗口——第 401 个倒序单元也能按 seq 直接取到，
+    /// 跨边界的工具轮完整，目标是用户消息时只取它自己。
+    #[test]
+    fn turn_around_finds_old_turns_and_keeps_tool_pairs_whole() {
+        use nmoi_core::message::OutgoingToolCall;
+        let mut storage = Storage::open_in_memory().expect("内存库");
+        let session = storage
+            .create_conversation("整轮", "dev", "default")
+            .expect("建会话");
+        // 401 个单元：偶数用户、奇数助手（工具轮）
+        for seq in 1..=401u64 {
+            if seq % 2 == 1 {
+                let message = Message::text(
+                    MessageId::new(session, seq),
+                    Role::User,
+                    SourceTag::History,
+                    format!("问 {seq}"),
+                    3,
+                    1_700_000_000_000 + seq as i64,
+                    LogicalClock::new(seq),
+                );
+                storage
+                    .append_unit(session, &AtomicUnit::turn(message).unwrap())
+                    .expect("写用户");
+            } else {
+                let head = Message::tool_call_message(
+                    MessageId::new(session, seq),
+                    vec![OutgoingToolCall::new("c1", "read_file", "{}")],
+                    5,
+                    1_700_000_000_000 + seq as i64,
+                    LogicalClock::new(seq),
+                );
+                let mut unit = AtomicUnit::tool_pair(head).unwrap();
+                unit.set_output("c1", "内容", nmoi_core::message::ToolStatus::Ok)
+                    .unwrap();
+                storage.append_unit(session, &unit).expect("写工具轮");
+            }
+        }
+        // 第 1 条（最老的用户消息）：只取它自己。
+        let first = MessageId::new(session, 1);
+        let page = storage
+            .load_turn_around(session, &first)
+            .expect("读整轮")
+            .expect("找得到");
+        assert_eq!(page.units.len(), 1);
+        assert_eq!(page.units[0].messages.len(), 1);
+        assert_eq!(page.units[0].messages[0].content(), "问 1");
+
+        // 第 2 条（工具轮）：从它之前最后一条用户消息（1）起，到下一条用户消息（3）之前。
+        let tool = MessageId::new(session, 2);
+        let page = storage
+            .load_turn_around(session, &tool)
+            .expect("读整轮")
+            .expect("找得到");
+        let seqs: Vec<u64> = page
+            .units
+            .iter()
+            .flat_map(|unit| unit.messages.iter().map(|m| m.id.seq()))
+            .collect();
+        assert_eq!(seqs, vec![1, 2]);
+        // 工具轮是闭合的，结果还在。
+        assert!(page.units[1].is_closed());
+        assert_eq!(page.units[1].messages[0].tool_output(0), Some("内容"));
+
+        // 第 401 条：401 个单元里最老的那一条之前——它自己。
+        let last = MessageId::new(session, 401);
+        let page = storage
+            .load_turn_around(session, &last)
+            .expect("读整轮")
+            .expect("找得到");
+        assert_eq!(page.units.len(), 1);
+        assert_eq!(page.units[0].messages[0].id.seq(), 401);
+
+        // 不在这个会话里的 id：None，不报错。
+        let other = MessageId::new(session, 9999);
+        assert!(storage
+            .load_turn_around(session, &other)
+            .expect("读")
+            .is_none());
+    }
+
+    /// S1（D650）：会话信息计数按角色 GROUP BY，不看最后 10,000 单元。
+    #[test]
+    fn role_counts_cover_the_whole_session() {
+        let mut storage = Storage::open_in_memory().expect("内存库");
+        let session = storage
+            .create_conversation("计数", "dev", "default")
+            .expect("建会话");
+        for seq in 1..=5u64 {
+            let role = if seq % 2 == 1 {
+                Role::User
+            } else {
+                Role::Assistant
+            };
+            let message = Message::text(
+                MessageId::new(session, seq),
+                role,
+                SourceTag::History,
+                format!("第 {seq} 条"),
+                3,
+                1_700_000_000_000 + seq as i64,
+                LogicalClock::new(seq),
+            );
+            storage
+                .append_unit(session, &AtomicUnit::turn(message).unwrap())
+                .expect("写单元");
+        }
+        let (units, counts) = storage.role_counts(session).expect("计数");
+        assert_eq!(units, 5);
+        let map: std::collections::HashMap<&str, usize> = counts
+            .iter()
+            .map(|(role, count)| (role.as_str(), *count))
+            .collect();
+        assert_eq!(map.get("user"), Some(&3));
+        assert_eq!(map.get("assistant"), Some(&2));
     }
 
     /// 给标题就用给的：用户从菜单里改过名，不该被默认后缀盖掉。

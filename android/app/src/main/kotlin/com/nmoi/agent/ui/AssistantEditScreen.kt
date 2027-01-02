@@ -129,8 +129,9 @@ internal fun AssistantEditScreen(
             AssistantRepository.choices(databasePath).getOrElse { emptyList() }
         }
     }
+    // 先出名字（S4 剩处 / D650），容量异步补：这一页只用 id 与名字，不数文件。
     val workspaces by produceState(initialValue = emptyList<Workspace>(), assistantId) {
-        value = withContext(Dispatchers.IO) { WorkspaceRepository.list(context) }
+        value = withContext(Dispatchers.IO) { WorkspaceRepository.listRefs(context) }
     }
     val availableBooks by produceState(initialValue = emptyList<BookRow>(), assistantId) {
         value = withContext(Dispatchers.IO) {

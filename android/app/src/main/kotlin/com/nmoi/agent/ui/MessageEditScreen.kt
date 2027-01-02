@@ -107,21 +107,23 @@ internal fun MessageEditScreen(
     }
 
     LaunchedEffect(messageId) {
-        val snapshot = withContext(Dispatchers.IO) {
-            ChatRepository.load(databasePath, sessionId, limit = 400)
-        }
-        val loadedTurn = turnAround(snapshot.page?.units.orEmpty(), messageId)
-        if (loadedTurn == null) {
+        // 整轮窗口（S1 剩处 / D650）：按 seq 直接取这一轮，不再只读尾部 400 单元。
+        val around = ChatRepository.loadTurnAround(databasePath, sessionId, messageId)
+        val result = around.getOrNull()
+        val page = result?.page
+        val loadedTurn = page?.let { turnAround(it.units, messageId) }
+        if (result == null || !result.found || page == null || loadedTurn == null) {
             loaded = true
             blocked = true
-            notice = "读不到这条消息（${snapshot.note ?: "可能已经被删了"}）"
+            notice = around.exceptionOrNull()?.message?.let { "读不到这条消息：$it" }
+                ?: "读不到这条消息（可能已经被删了）"
             noticeIsError = true
             return@LaunchedEffect
         }
         original = loadedTurn
         // 这一轮带的附件：按消息 id 归组。只取这一轮的那几条（不是整个会话）。
         val wanted = loadedTurn.messageIds.toSet()
-        attachments = snapshot.page?.units.orEmpty()
+        attachments = page.units
             .flatMap { it.messages }
             .filter { it.id in wanted && it.files.isNotEmpty() }
             .associate { it.id to it.files }

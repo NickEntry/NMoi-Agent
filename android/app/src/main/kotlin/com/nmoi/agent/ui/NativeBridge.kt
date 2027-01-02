@@ -394,6 +394,12 @@ internal object NativeBridge {
     /** 往下翻一页（D365）：`after <= 0` = 从头读一页（位置键的"真正最上方"）。 */
     external fun loadUnitsAfterJson(handle: Long, session: String, after: Long, limit: Long): String
 
+    /** 整轮编辑窗口（D650）：某条消息所在的整轮（按最后一条用户消息切）。 */
+    external fun loadTurnAroundJson(handle: Long, session: String, message: String): String
+
+    /** 按角色计数（D650）：单元总数 + 各角色消息数。 */
+    external fun roleCountsJson(handle: Long, session: String): String
+
     /** 迷你地图（D365）：整条会话一条一行，只有前面 24 个字。 */
     external fun unitPreviewsJson(handle: Long, session: String): String
 

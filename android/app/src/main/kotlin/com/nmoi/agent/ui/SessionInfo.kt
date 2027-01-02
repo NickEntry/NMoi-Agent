@@ -42,26 +42,26 @@ internal data class SessionStats(
     val messages: Int,
     val user: Int,
     val assistant: Int,
+    /** 老库里的 `role=tool` 行（折行之后工具结果长在调用块上，这里通常是 0）。 */
+    val tool: Int = 0,
+    val system: Int = 0,
 ) {
     companion object {
-        /** 读不出来（会话被删了、库打不开）返回 `null`，界面写"读不出来"，不给 0 冒充。 */
+        /**
+         * 读不出来（会话被删了、库打不开）返回 `null`，界面写"读不出来"，不给 0 冒充。
+         *
+         * 改成存储层 `SELECT role, COUNT(*) GROUP BY role` + 单元总数（S1 剩处 / D650）：
+         * 以前只遍历最后 10,000 单元，超出的会话数字就少一截；工具行也被并进了助手。
+         */
         suspend fun of(databasePath: String, sessionId: String): SessionStats? {
-            val snapshot = ChatRepository.load(databasePath, sessionId, limit = 10_000)
-            val page = snapshot.page ?: return null
-            var messages = 0
-            var user = 0
-            var assistant = 0
-            page.units.forEach { unit ->
-                unit.messages.forEach { message ->
-                    messages += 1
-                    if (message.isUser) user += 1 else assistant += 1
-                }
-            }
+            val counts = ChatRepository.roleCounts(databasePath, sessionId).getOrNull() ?: return null
             return SessionStats(
-                units = page.total,
-                messages = messages,
-                user = user,
-                assistant = assistant,
+                units = counts.units,
+                messages = counts.messages,
+                user = counts.user,
+                assistant = counts.assistant,
+                tool = counts.tool,
+                system = counts.system,
             )
         }
     }
@@ -114,6 +114,13 @@ internal fun SessionInfoSheet(
             }
             InfoRow("当前版本助手消息数", stats?.assistant?.toString() ?: "…") {
                 stats?.let { copy("助手消息数", it.assistant.toString()) }
+            }
+            // 工具 / 系统行（D650）：老库里的 `role=tool` 与系统消息单列，不并进助手。
+            InfoRow("当前版本工具消息数", stats?.tool?.toString() ?: "…") {
+                stats?.let { copy("工具消息数", it.tool.toString()) }
+            }
+            InfoRow("当前版本系统消息数", stats?.system?.toString() ?: "…") {
+                stats?.let { copy("系统消息数", it.system.toString()) }
             }
             if (loaded && stats == null) {
                 Text(

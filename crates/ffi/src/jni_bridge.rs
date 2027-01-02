@@ -875,6 +875,64 @@ pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_loadUnitsAfterJson<'l
     to_jstring(&mut env, text)
 }
 
+/// `Native.loadTurnAroundJson(handle, session, message)`：整轮编辑窗口（D650）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_loadTurnAroundJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    session: JString<'local>,
+    message: JString<'local>,
+) -> jstring {
+    let session = read_string(&mut env, &session);
+    let message = read_string(&mut env, &message);
+    let text = guarded(move || match (session, message) {
+        (Some(session), Some(message)) => {
+            let (Ok(c_session), Ok(c_message)) = (CString::new(session), CString::new(message))
+            else {
+                return take_json(crate::json::err_json(
+                    "bad_argument",
+                    "参数 `session` / `message` 含 NUL 字节",
+                ));
+            };
+            take_json(crate::storage::nmoi_storage_load_turn_around_json(
+                handle as u64,
+                c_session.as_ptr(),
+                c_message.as_ptr(),
+            ))
+        }
+        _ => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
+/// `Native.roleCountsJson(handle, session)`：按角色计数（D650）。
+#[no_mangle]
+pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_roleCountsJson<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    session: JString<'local>,
+) -> jstring {
+    let session = read_string(&mut env, &session);
+    let text = guarded(move || match session {
+        Some(session) => {
+            let Ok(c_session) = CString::new(session) else {
+                return take_json(crate::json::err_json(
+                    "bad_argument",
+                    "参数 `session` 含 NUL 字节",
+                ));
+            };
+            take_json(crate::storage::nmoi_storage_role_counts_json(
+                handle as u64,
+                c_session.as_ptr(),
+            ))
+        }
+        None => bad_string(),
+    });
+    to_jstring(&mut env, text)
+}
+
 /// `Native.unitPreviewsJson(handle, session)`：迷你地图那一份（D365）。
 #[no_mangle]
 pub extern "system" fn Java_com_nmoi_agent_ui_NativeBridge_unitPreviewsJson<'local>(

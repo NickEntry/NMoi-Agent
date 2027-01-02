@@ -252,7 +252,8 @@ internal fun McpEditScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val existing = remember(serverId) { serverId?.let { McpRepository.find(context, it) } }
-    val workspaces = remember { WorkspaceRepository.list(context) }
+    // 只出名字（S4 剩处 / D650）：这一页只用 id 与名字，不数文件。
+    val workspaces = remember { WorkspaceRepository.listRefs(context) }
     val containerReady = remember { EnvirConfig.ready(context) != null }
 
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }

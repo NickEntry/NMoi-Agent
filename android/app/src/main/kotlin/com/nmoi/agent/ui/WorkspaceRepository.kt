@@ -106,9 +106,18 @@ internal object WorkspaceRepository {
         )
     }
 
-    /** 全部工作区：默认那个排最前，其余按名字。 */
-    fun list(context: Context): List<Workspace> {
-        val rows = mutableListOf(measure(context, DEFAULT_ID))
+    /**
+     * 全部工作区：默认那个排最前，其余按名字。**会数每个目录**（`measure`）——
+     * 只在真正的 IO 线程上用（`WorkspaceScreen` 的 `reload`、`StorageTree` 的工作区一级）。
+     *
+     * 组合里、面板里只要名字时用 [listRefs]（S4 剩处 / D650）：先出名字、容量异步补。
+     */
+    fun list(context: Context): List<Workspace> =
+        listRefs(context).map { ref -> measure(context, ref.id) }
+
+    /** 全部工作区的**引用**：只有 id / 名字 / 目录，**不数文件**（S4 剩处 / D650）。 */
+    fun listRefs(context: Context): List<Workspace> {
+        val rows = mutableListOf(ref(context, DEFAULT_ID))
         val children = workspacesRoot(context).listFiles().orEmpty()
         for (child in children) {
             if (!child.isDirectory) continue
@@ -117,10 +126,14 @@ internal object WorkspaceRepository {
                 NLog.w("Tools", "跳过形状不对的工作区目录：$id")
                 continue
             }
-            rows += measure(context, id)
+            rows += ref(context, id)
         }
         return rows.sortedWith(compareBy<Workspace> { !it.isDefault }.thenBy { it.name })
     }
+
+    /** 只数一个工作区（异步补容量用）：`suspended` 在 IO 上跑。 */
+    suspend fun measureAsync(context: Context, id: String): Workspace =
+        withContext(Dispatchers.IO) { measure(context, id) }
 
     suspend fun create(context: Context, rawName: String): Result<Workspace> =
         withContext(Dispatchers.IO) {

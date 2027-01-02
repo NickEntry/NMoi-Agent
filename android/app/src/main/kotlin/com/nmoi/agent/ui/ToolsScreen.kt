@@ -67,7 +67,8 @@ internal fun ToolsScreen(
     var sing by remember { mutableStateOf(ToolingRepository.sing(context)) }
     val root = remember { ToolingRepository.workspaceRoot(context).absolutePath }
     // 工作区有几个、默认那个在哪儿：这一行要能回答"文件工具的根到底在哪"，不能为了知道点进去。
-    val workspaces = remember { WorkspaceRepository.list(context) }
+    // 只出名字与数量，不数文件（S4 剩处 / D650）：`list` 会走一遍目录树，五万文件时卡组合。
+    val workspaces = remember { WorkspaceRepository.listRefs(context) }
     // 从安装页回来时这个 composable 会重新组合，所以每次读到的都是当下的状态。
     val envir = remember { EnvirRepository.installed(context) }
     // 容器里的命令（D172）：开关是"用户允不允许"，能不能跑由 `envir` 说话。

@@ -84,10 +84,17 @@ internal fun TokenizerProfilesScreen(onBack: () -> Unit) {
         PageReady.notifyReadyAfterFrame()
     }
 
-    fun persist(next: List<TokenizerProfile>) {
-        TokenizerProfileStore.save(context, next).fold(
-            onSuccess = { profiles = next },
-            onFailure = { notice = "没存下来：${it.message}" },
+    /** 写索引；成功才换界面上的那一份（S3 剩处 / D650）。返回是否成功。 */
+    fun persist(next: List<TokenizerProfile>): Boolean {
+        return TokenizerProfileStore.save(context, next).fold(
+            onSuccess = {
+                profiles = next
+                true
+            },
+            onFailure = {
+                notice = "没存下来：${it.message}"
+                false
+            },
         )
     }
 
@@ -177,12 +184,14 @@ internal fun TokenizerProfilesScreen(onBack: () -> Unit) {
                 creating = false
                 editing = null
             },
-            onSave = { draft, bytes ->
+            onSave = { draft, stream, name ->
                 scope.launch {
                     busy = true
                     val id = draft.id
-                    val imported = if (bytes != null) {
-                        withContext(Dispatchers.IO) { TokenizerProfileStore.import(context, id, bytes) }
+                    val imported = if (stream != null) {
+                        withContext(Dispatchers.IO) {
+                            stream.use { TokenizerProfileStore.importStream(context, id, it, name) }
+                        }
                     } else {
                         Result.success(draft.bytes)
                     }
@@ -193,10 +202,14 @@ internal fun TokenizerProfilesScreen(onBack: () -> Unit) {
                             val next = if (editing == null) profiles + saved else {
                                 profiles.map { if (it.id == saved.id) saved else it }
                             }
-                            persist(next)
-                            notice = if (editing == null) "已加一条「${saved.name}」" else "已更新「${saved.name}」"
-                            creating = false
-                            editing = null
+                            // 先验后换索引（S3）：索引写失败时**不关编辑器、不报成功**，旧的那份还在。
+                            if (persist(next)) {
+                                notice = if (editing == null) "已加一条「${saved.name}」" else "已更新「${saved.name}」"
+                                creating = false
+                                editing = null
+                            } else {
+                                notice = "词表导进来了，但索引没写成：${notice ?: "存储写不了"}；旧的那份还在"
+                            }
                         },
                         onFailure = { notice = "词表没导进来：${it.message}" },
                     )
@@ -332,36 +345,67 @@ private fun stamp(millis: Long): String {
 private fun ProfileEditor(
     existing: TokenizerProfile?,
     onDismiss: () -> Unit,
-    onSave: (TokenizerProfile, ByteArray?) -> Unit,
+    /** `stream` 非 null = 这次选了新词表（保存时流式导入）；null = 沿用旧的。 */
+    onSave: (TokenizerProfile, java.io.InputStream?, String) -> Unit,
 ) {
     val context = LocalContext.current
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
     var type by remember { mutableStateOf(existing?.matchType ?: TokenizerMatch.Keyword) }
     var rule by remember { mutableStateOf(existing?.matchValue.orEmpty()) }
-    /** 这一次选的词表（还没落盘）：名字与字节数。 */
-    var pickedBytes by remember { mutableStateOf<ByteArray?>(null) }
+    /**
+     * 这一次选的词表（S3 剩处 / D650）：只持有一个打开的流 + 文件名，**不把整份读进 Compose 状态**。
+     * 真正落盘在保存时由 `importStream` 分块复制；超上限在那里当场停。
+     */
+    var pickedStream by remember { mutableStateOf<java.io.InputStream?>(null) }
     var pickedName by remember { mutableStateOf<String?>(null) }
+    var pickedSize by remember { mutableStateOf<Long?>(null) }
+    var picking by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+
+    // 面板关掉时把没交出去的流关掉（谁持有谁清）。
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { runCatching { pickedStream?.close() } }
+    }
 
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
+        picking = true
+        error = null
         runCatching {
-            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: error("打不开这个文件")
+            // 只开流 + 问大小（ContentResolver 的 OpenableColumns）；不读字节。
+            val resolver = context.contentResolver
+            val size = resolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val index = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                        if (index >= 0 && !cursor.isNull(index)) cursor.getLong(index) else null
+                    } else {
+                        null
+                    }
+                }
+            val stream = resolver.openInputStream(uri) ?: error("打不开这个文件")
+            stream to size
         }.fold(
-            onSuccess = { bytes ->
-                pickedBytes = bytes
+            onSuccess = { (stream, size) ->
+                runCatching { pickedStream?.close() }
+                pickedStream = stream
+                pickedSize = size
                 pickedName = uri.lastPathSegment?.substringAfterLast('/') ?: "tokenizer.json"
-                error = null
+                error = if (size != null && size > TokenizerProfiles.MAX_BYTES) {
+                    "这份文件 ${size / (1024 * 1024)} MB，超过 ${TokenizerProfiles.MAX_BYTES / (1024 * 1024)} MB 上限"
+                } else {
+                    null
+                }
             },
             onFailure = { error = "读不出来：${it.message}" },
         )
+        picking = false
     }
 
     val ruleProblem = TokenizerProfiles.missingRule(name, rule, type)
     val vocabProblem = TokenizerProfiles.missingVocabulary(
-        bytes = pickedBytes?.size?.toLong() ?: existing?.bytes ?: 0L,
-        importedAt = if (pickedBytes != null) 1L else existing?.importedAt ?: 0L,
+        bytes = pickedSize ?: pickedStream?.let { 1L } ?: existing?.bytes ?: 0L,
+        importedAt = if (pickedStream != null) 1L else existing?.importedAt ?: 0L,
     )
 
     SheetFrame(title = if (existing == null) "新建词表条目" else "编辑词表条目", onDismiss = onDismiss) {
@@ -413,7 +457,7 @@ private fun ProfileEditor(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 14.dp),
             )
-            val have = pickedBytes?.size?.toLong() ?: existing?.bytes ?: 0L
+            val have = pickedSize ?: pickedStream?.let { 1L } ?: existing?.bytes ?: 0L
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -431,7 +475,12 @@ private fun ProfileEditor(
                     )
                     Text(
                         text = when {
-                            pickedName != null -> "$pickedName · ${formatBytes(have)}（还没保存）"
+                            picking -> "正在选文件…"
+                            pickedName != null -> if (pickedSize != null) {
+                                "$pickedName · ${formatBytes(pickedSize!!)}（还没保存）"
+                            } else {
+                                "$pickedName（大小未知 · 还没保存）"
+                            }
                             have > 0 -> "${formatBytes(have)} · 加载于 ${stamp(existing?.importedAt ?: 0L)}"
                             else -> "还没选文件"
                         },
@@ -481,11 +530,13 @@ private fun ProfileEditor(
                             matchType = type,
                             matchValue = rule.trim(),
                             bytes = have,
-                            importedAt = if (pickedBytes != null) System.currentTimeMillis()
+                            importedAt = if (pickedStream != null) System.currentTimeMillis()
                             else existing?.importedAt ?: 0L,
                             source = pickedName?.let { "file:$it" } ?: existing?.source.orEmpty(),
                         )
-                        onSave(draft, pickedBytes)
+                        val stream = pickedStream
+                        pickedStream = null
+                        onSave(draft, stream, pickedName ?: "tokenizer.json")
                     }
                 }
             }

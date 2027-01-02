@@ -81,6 +81,17 @@ internal object TokenizerProfiles {
         else -> null
     }
 
+    /**
+     * 流式读的时候每读一块就问一次（S3 剩处 / D650）：已读字节数超没超上限。
+     * 返回 `null` = 还没超；超了给那句给用户看的话（带上已读了多少）。
+     */
+    fun tooLarge(totalBytes: Long): String? =
+        if (totalBytes > MAX_BYTES) {
+            "这份文件超过 ${MAX_BYTES / (1024 * 1024)} MB 上限（已读到 $totalBytes 字节）"
+        } else {
+            null
+        }
+
     /** 词表那一半的门槛：大小、时间都得有。返回缺什么，`null` = 已经有了。 */
     fun missingVocabulary(bytes: Long, importedAt: Long): String? = when {
         bytes <= 0L || importedAt <= 0L -> "还没有导入 tokenizer.json"

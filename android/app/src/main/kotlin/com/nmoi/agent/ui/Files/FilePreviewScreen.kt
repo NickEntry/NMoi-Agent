@@ -171,7 +171,9 @@ internal fun FilePreviewScreen(
                         )
                     page == null -> UnreadablePage(reason = reason ?: "读不出来")
                     kind == FileKind.Html && tab == FileTab.Render ->
-                        HtmlPage(file = File(root, row.path))
+                        // 用已经读到的那一份文本（S4 剩处 / D650）：以前 HtmlPage 自己
+                        // 再 `file.readText()` 一遍，同一个文件读两遍。
+                        HtmlPage(file = File(root, row.path), html = page.content)
                     kind == FileKind.Markdown && tab == FileTab.Render ->
                         MarkdownPage(text = page)
                     else -> SourceView(
@@ -271,9 +273,21 @@ private fun TabStrip(
  */
 @Composable
 private fun ImagePage(file: File) {
+    // 采样解码（S4 剩处 / D650）：8000×6000 的图整份 decode 会把堆撑爆。
+    // 先只读边界（`inJustDecodeBounds`，不解码像素），按目标边长算 `inSampleSize` 再解。
     val bitmap = remember(file.absolutePath, file.lastModified()) {
         runCatching {
-            android.graphics.BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+            val bounds = android.graphics.BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            // 屏上最多 2048 长边（与发图压缩同一档，够看清细节又不爆内存）。
+            val sample = sampleSizeFor(longest, 2048)
+            val options = android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = sample
+            }
+            android.graphics.BitmapFactory.decodeFile(file.absolutePath, options)?.asImageBitmap()
         }.getOrNull()
     }
     Box(
@@ -318,7 +332,7 @@ private fun ImagePage(file: File) {
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun HtmlPage(file: File) {
+private fun HtmlPage(file: File, html: String) {
     var failed by remember(file.absolutePath) { mutableStateOf(false) }
     if (failed) {
         UnreadablePage(reason = "这个网页打不开（${file.name}）")
@@ -367,14 +381,9 @@ private fun HtmlPage(file: File) {
                         return !local
                     }
                 }
-                val html = runCatching { file.readText() }.getOrNull()
-                if (html == null) {
-                    failed = true
-                } else {
-                    val base = file.parentFile?.toURI()?.toString() ?: "file:///"
-                    NLog.i("Files", "渲染网页 ${file.name}（base=$base，已断网）")
-                    loadDataWithBaseURL(base, html, "text/html", "utf-8", null)
-                }
+                val base = file.parentFile?.toURI()?.toString() ?: "file:///"
+                NLog.i("Files", "渲染网页 ${file.name}（base=$base，已断网）")
+                loadDataWithBaseURL(base, html, "text/html", "utf-8", null)
             }
         },
     )
@@ -486,4 +495,16 @@ internal fun FileActionsSheet(
         onHint = {},
         onDismiss = onDismiss,
     )
+}
+
+
+/**
+ * 采样倍率（S4 剩处 / D650）：长边 [longest] 缩到不超过 [target] 的最小 2 的幂。
+ * 1 = 不采样；2 = 每 2×2 取 1；4 = 每 4×4 取 1……（`BitmapFactory` 只认 2 的幂才最快）。
+ */
+internal fun sampleSizeFor(longest: Int, target: Int): Int {
+    if (longest <= 0 || target <= 0 || longest <= target) return 1
+    var sample = 1
+    while (longest / sample > target) sample *= 2
+    return sample
 }

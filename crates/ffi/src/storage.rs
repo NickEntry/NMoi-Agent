@@ -1739,6 +1739,103 @@ pub extern "C" fn nmoi_storage_load_units_after_json(
     })
 }
 
+/// 整轮编辑窗口（S1 剩处 / D650）：某条消息所在的整轮（按最后一条用户消息切）。
+///
+/// 入参：`handle`、`session`、`message`（消息 id）。
+/// 出参：与 `load_units_page_json` 同一个信封（`items` / `units_total` / `truncated` …），
+/// 外加 `found`（目标在不在这个会话里）与 `anchor`（目标所在单元 id）。
+/// 目标不在 → `found:false`（不是错误）；库读不了才走 `error`。
+#[no_mangle]
+pub extern "C" fn nmoi_storage_load_turn_around_json(
+    handle: u64,
+    session: *const c_char,
+    message: *const c_char,
+) -> *mut c_char {
+    run_json(|| {
+        let session_text = read_str(session, "session")?;
+        let session_id = parse_session(session_text)?;
+        let message_text = read_str(message, "message")?;
+        let message_id = parse_message(message_text)?;
+        with_storage(handle, |storage| {
+            let page = storage
+                .load_turn_around(session_id, &message_id)
+                .map_err(storage_error)?;
+            let Some(page) = page else {
+                return Ok(json!({
+                    "session": session_text,
+                    "found": false,
+                    "units_total": 0,
+                    "returned": 0,
+                    "truncated": false,
+                    "items": [],
+                }));
+            };
+            let anchor = page
+                .units
+                .iter()
+                .find(|unit| unit.messages.iter().any(|m| m.id == message_id))
+                .map(|unit| unit.id.to_string());
+            let mut body = units_envelope(
+                storage,
+                session_id,
+                &page.units,
+                page.start_index,
+                page.total_units,
+                0,
+                None,
+                None,
+                page.has_more,
+                page.next_before,
+                page.has_newer,
+                page.next_after,
+                Vec::new(),
+            )?;
+            if let Some(object) = body.as_object_mut() {
+                object.insert("found".into(), Value::Bool(true));
+                object.insert("anchor".into(), json!(anchor));
+                object.insert("turn_units".into(), json!(page.units.len()));
+            }
+            Ok(body)
+        })
+    })
+}
+
+/// 一条会话按角色计数（S1 剩处 / D650）：`SELECT role, COUNT(*) GROUP BY role` + 单元总数。
+///
+/// 入参：`handle`、`session`。出参：`{session, units, messages, roles:{user, assistant, tool, system}}`。
+/// 界面不用再遍历最后 10,000 单元去数。
+#[no_mangle]
+pub extern "C" fn nmoi_storage_role_counts_json(
+    handle: u64,
+    session: *const c_char,
+) -> *mut c_char {
+    run_json(|| {
+        let session_text = read_str(session, "session")?;
+        let session_id = parse_session(session_text)?;
+        with_storage(handle, |storage| {
+            let (units, counts) = storage.role_counts(session_id).map_err(storage_error)?;
+            let mut roles = serde_json::Map::new();
+            let mut messages = 0usize;
+            for (role, count) in counts {
+                messages += count;
+                roles.insert(role, json!(count));
+            }
+            let get = |name: &str| roles.get(name).and_then(Value::as_u64).unwrap_or(0) as usize;
+            Ok(json!({
+                "session": session_text,
+                "units": units,
+                "messages": messages,
+                "roles": {
+                    "user": get("user"),
+                    "assistant": get("assistant"),
+                    "tool": get("tool"),
+                    "system": get("system"),
+                },
+            }))
+        })
+    })
+}
+
 /// 迷你地图（D365）：整条会话一条单元一行，只有前面 24 个字，**不带正文**。
 ///
 /// 读的是写入时算好的 `messages.preview` 列：几千条也只有几十 KB，

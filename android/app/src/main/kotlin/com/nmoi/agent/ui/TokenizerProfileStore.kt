@@ -98,11 +98,13 @@ internal object TokenizerProfileStore {
         }
         val root = JSONObject().put("version", VERSION).put("profiles", list)
         // 先写临时再改名：写到一半被杀，留下的是一个能读的旧索引，不是半截 JSON。
+        // 改名失败时**不再先删旧索引**（S3 剩处 / D650）：删了再改名失败 = 索引没了，
+        // 旧的那一份词表就再也认不出来。改名失败就把临时文件清掉、把错误报上去。
         val temp = File(dir(context), "$INDEX.tmp")
         temp.writeText(root.toString(2))
         if (!temp.renameTo(indexPath(context))) {
-            indexPath(context).delete()
-            temp.renameTo(indexPath(context))
+            temp.delete()
+            error("索引换名失败：${indexPath(context).absolutePath}")
         }
     }
 
@@ -151,6 +153,66 @@ internal object TokenizerProfileStore {
                 written
             }
         }
+
+    /**
+     * 流式导入（S3 剩处 / D650）：**边读边数**，超过 [TokenizerProfiles.MAX_BYTES] 立刻停。
+     *
+     * 以前是 `readBytes()` 整份进内存再判大小——32 MiB 的文件已经读进堆里了才说"超了"。
+     * 这里分块复制到一个独占的 `.part` 文件，实际读了多少字节就数多少（未知长度的流也管用）；
+     * 超了立刻删掉那个 `.part` 并报错，不碰旧的那一份。
+     *
+     * 校验（JSON 形状 + 真切一次）在读完之后的**临时文件**上做；通过才原子改名成
+     * `files/tokenizers/<id>.json`。失败时旧词表还在（替换旧条目的场景）。
+     */
+    suspend fun importStream(
+        context: Context,
+        id: String,
+        input: java.io.InputStream,
+        displayName: String = "tokenizer.json",
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = dir(context)
+            val part = File(dir, "$id.json.part")
+            val target = file(context, id)
+            var total = 0L
+            try {
+                input.use { source ->
+                    java.io.FileOutputStream(part).use { sink ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = source.read(buffer)
+                            if (read < 0) break
+                            if (read == 0) continue
+                            total += read
+                            TokenizerProfiles.tooLarge(total)?.let { error(it) }
+                            sink.write(buffer, 0, read)
+                        }
+                        sink.flush()
+                    }
+                }
+                if (total == 0L) error("这份文件是空的")
+                val text = runCatching { part.readText(Charsets.UTF_8).removePrefix("\uFEFF") }
+                    .getOrElse { error("读不出来：${it.message}") }
+                val root = runCatching { JSONObject(text) }
+                    .getOrElse { error("这不是一个 JSON 对象：${it.message}") }
+                if (!root.has("model")) error("缺少 model 段：这不是 HuggingFace 的 tokenizer.json")
+                if (!root.has("added_tokens")) error("缺少 added_tokens 段：这不是 HuggingFace 的 tokenizer.json")
+                // 先核大小再换名：写到一半断了会是 0 或半截。
+                val written = part.length()
+                if (written != total) {
+                    error("写进去的大小不对（期望 $total，实际 $written）")
+                }
+                if (!part.renameTo(target)) {
+                    target.delete()
+                    if (!part.renameTo(target)) error("换名失败：词表没存下来")
+                }
+                total
+            } finally {
+                // 谁持有谁清：失败路径上 `.part` 不留。
+                if (part.exists()) part.delete()
+            }
+        }
+    }
 
     /** 删一条：**先删文件，再写索引**（见类注释里那两个方向）。 */
     suspend fun delete(context: Context, id: String): Result<Unit> = withContext(Dispatchers.IO) {

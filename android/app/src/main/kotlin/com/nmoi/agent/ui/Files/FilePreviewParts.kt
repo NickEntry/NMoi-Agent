@@ -71,17 +71,19 @@ internal fun SourceView(
     val gutter = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
     val body = MaterialTheme.colorScheme.onSurface
 
-    // 每一行的着色段算一次就够：滚动时每进一屏都重算，长文件会拖住列表。
+    // 只给**看得见的那几行**上色（S4 剩处 / D650）：以前一进屏就把 2000 行整批
+    // `SourceLexer.spans` 一遍，长文件进页面就顿一下；这里按行号记住结果，滚到才算。
     val styled = remember(lines, language, width, commentColor, stringColor, numberColor) {
-        lines.mapIndexed { index, line ->
-            val number = (text.startLine + index).toString().padStart(width)
-            number to colored(line, language, commentColor, stringColor, numberColor)
-        }
+        HashMap<Int, AnnotatedString>()
+    }
+    fun lineContent(index: Int): AnnotatedString = styled.getOrPut(index) {
+        colored(lines[index], language, commentColor, stringColor, numberColor)
     }
 
     LazyColumn(modifier = modifier.fillMaxSize()) {
-        items(styled.size) { index ->
-            val (number, content) = styled[index]
+        items(lines.size) { index ->
+            val number = (text.startLine + index).toString().padStart(width)
+            val content = lineContent(index)
             Row(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = number,

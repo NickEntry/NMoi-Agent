@@ -1924,7 +1924,8 @@ internal fun ToolSheet(
         catalog = withContext(Dispatchers.IO) {
             parseToolCatalog(NmoiFfi.toolNames().getOrNull())
         }
-        workspaces = withContext(Dispatchers.IO) { WorkspaceRepository.list(context) }
+        // 只要名字与 id（S4 剩处 / D650）：这一层不显示容量，不数文件。
+        workspaces = withContext(Dispatchers.IO) { WorkspaceRepository.listRefs(context) }
     }
     LaunchedEffect(sessionId) {
         val sid = sessionId ?: return@LaunchedEffect

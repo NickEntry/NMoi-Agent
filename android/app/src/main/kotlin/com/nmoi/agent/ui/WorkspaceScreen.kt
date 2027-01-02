@@ -68,12 +68,18 @@ internal fun WorkspaceScreen(
 
     fun reload() {
         scope.launch {
+            // 先出名字（S4 剩处 / D650）：目录树数文件放到后面，五万文件的目录不挡首屏。
             val (list, all) = withContext(Dispatchers.IO) {
-                WorkspaceRepository.list(context) to
+                WorkspaceRepository.listRefs(context) to
                     AssistantRepository.list(databasePath).getOrNull()?.rows.orEmpty()
             }
             rows = list
             assistants = all
+            // 容量异步补：一个一个来，补到了就换掉那一行（同一份 id）。
+            for (ref in list) {
+                val measured = WorkspaceRepository.measureAsync(context, ref.id)
+                rows = rows.map { if (it.id == measured.id) measured else it }
+            }
         }
     }
 

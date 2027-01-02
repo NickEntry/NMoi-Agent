@@ -169,6 +169,16 @@ internal object NmoiFfi {
             NativeBridge.loadUnitsAfterJson(handle, session, after, limit)
         }
 
+    /** 整轮编辑窗口（D650）：某条消息所在的整轮。 */
+    suspend fun loadTurnAround(handle: Long, session: String, message: String): Result<JSONObject> =
+        call("load_turn_around") {
+            NativeBridge.loadTurnAroundJson(handle, session, message)
+        }
+
+    /** 按角色计数（D650）：单元总数 + 各角色消息数。 */
+    suspend fun roleCounts(handle: Long, session: String): Result<JSONObject> =
+        call("role_counts") { NativeBridge.roleCountsJson(handle, session) }
+
     /** 迷你地图（D365）：一条消息一行，只带正文开头那 24 个字。 */
     suspend fun unitPreviews(handle: Long, session: String): Result<JSONObject> =
         call("unit_previews") { NativeBridge.unitPreviewsJson(handle, session) }
@@ -783,13 +793,16 @@ internal object NmoiFfi {
 internal suspend fun <T> withStorageHandle(
     databasePath: String,
     block: suspend (Long) -> Result<T>,
-): Result<T> {
+): Result<T> = withContext(Dispatchers.IO) {
+    // 统一在 IO 上（S4 剩处 / D650）：以前每个调用方各自 `withContext(IO)`，漏一个
+    // 就是主线程开库（quick_check + 迁移）——一次几百毫秒的卡顿。`block` 内部可以再切，
+    // 嵌套的 `withContext(IO)` 不换线程，代价为零。
     if (!NativeBridge.loaded) {
-        return Result.failure(NmoiFfiException("not_loaded", "原生层没加载"))
+        return@withContext Result.failure(NmoiFfiException("not_loaded", "原生层没加载"))
     }
     StorageGate.ensure(databasePath)
     if (StorageGate.phase == StorageGate.Phase.Blocked) {
-        return Result.failure(
+        return@withContext Result.failure(
             NmoiFfiException(
                 "blocked",
                 "库没通过校验（${StorageGate.issues.size} 处）：先选「修复」或「继续」",
@@ -798,22 +811,22 @@ internal suspend fun <T> withStorageHandle(
     }
     val opened = runCatching { StorageGate.open(databasePath) }
         .getOrElse {
-            return Result.failure(
+            return@withContext Result.failure(
                 NmoiFfiException("native_call", "打开库时报错：${it.message}"),
             )
         }
     if (!opened.ok()) {
-        return Result.failure(
+        return@withContext Result.failure(
             NmoiFfiException(opened.errorKind(), "打开库失败：${opened.errorText()}"),
         )
     }
     if (opened.optString("state", "") != "ready") {
-        return Result.failure(
+        return@withContext Result.failure(
             NmoiFfiException("blocked", "库没通过校验（state=${opened.optString("state")}）"),
         )
     }
     val handle = opened.optLong("handle", 0L)
-    return try {
+    try {
         block(handle)
     } finally {
         runCatching { NativeBridge.closeStorageJson(handle) }

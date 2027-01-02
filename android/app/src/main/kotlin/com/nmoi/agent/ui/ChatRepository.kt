@@ -241,6 +241,88 @@ internal object ChatRepository {
         }
     }
 
+    /**
+     * 某条消息所在的整轮（S1 剩处 / D650）：按最后一条用户消息切，不翻页、不读整条。
+     *
+     * `found=false` 表示「这条消息不在这个会话里（可能被删了）」；库读不了走 `Result.failure`。
+     * `anchor` 是目标所在单元 id（界面用来区分「已删除」与「范围错误」）。
+     */
+    suspend fun loadTurnAround(
+        databasePath: String,
+        sessionId: String,
+        messageId: String,
+    ): Result<TurnAround> = withContext(Dispatchers.IO) {
+        try {
+            if (!NativeBridge.loaded) {
+                return@withContext Result.failure(
+                    NmoiFfiException(
+                        "not_loaded",
+                        "原生层没加载（${NativeBridge.failureMessage ?: "未知原因"}）",
+                    ),
+                )
+            }
+            val handle = openOrExplain(databasePath)
+                ?: return@withContext Result.failure(NmoiFfiException("storage", lastOpenIssue))
+            try {
+                val envelope = JSONObject(
+                    NativeBridge.loadTurnAroundJson(handle, sessionId, messageId),
+                )
+                if (!envelope.ok()) {
+                    Result.failure(
+                        NmoiFfiException(envelope.errorKind(), "读整轮失败：${envelope.errorText()}"),
+                    )
+                } else if (!envelope.optBoolean("found", false)) {
+                    Result.success(TurnAround(page = null, anchor = null, found = false))
+                } else {
+                    Result.success(
+                        TurnAround(
+                            page = parseUnits(envelope),
+                            anchor = envelope.optString("anchor", "").ifEmpty { null },
+                            found = true,
+                        ),
+                    )
+                }
+            } finally {
+                runCatching { NativeBridge.closeStorageJson(handle) }
+            }
+        } catch (failure: Throwable) {
+            Result.failure(
+                NmoiFfiException(
+                    "native_call",
+                    "读整轮时出错：${failure.javaClass.simpleName}: ${failure.message}",
+                ),
+            )
+        }
+    }
+
+    /** 会话信息计数（S1 剩处 / D650）：单元总数 + 各角色消息数，全表 GROUP BY。 */
+    data class RoleCounts(
+        val units: Int,
+        val messages: Int,
+        val user: Int,
+        val assistant: Int,
+        val tool: Int,
+        val system: Int,
+    )
+
+    suspend fun roleCounts(databasePath: String, sessionId: String): Result<RoleCounts> =
+        withHandle(databasePath) { handle ->
+            NmoiFfi.roleCounts(handle, sessionId).map { envelope ->
+                val roles = envelope.optJSONObject("roles") ?: JSONObject()
+                RoleCounts(
+                    units = envelope.optInt("units", 0),
+                    messages = envelope.optInt("messages", 0),
+                    user = roles.optInt("user", 0),
+                    assistant = roles.optInt("assistant", 0),
+                    tool = roles.optInt("tool", 0),
+                    system = roles.optInt("system", 0),
+                )
+            }
+        }
+
+    /** 整轮读回来的东西：`found=false` 表示那条消息不在这个会话里。 */
+    data class TurnAround(val page: ChatPage?, val anchor: String?, val found: Boolean)
+
     /** 库里动过（新消息 / 改版本）：版本 +1，五页缓存整份丢掉（铁律①）。 */
     fun forgetPages(sessionId: String? = null) {
         if (sessionId != null) {

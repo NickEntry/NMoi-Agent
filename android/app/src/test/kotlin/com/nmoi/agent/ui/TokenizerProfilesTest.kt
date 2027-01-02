@@ -149,6 +149,14 @@ class TokenizerProfilesTest {
     }
 
     @Test
+    fun `流式导入的上限判据：刚好 32MiB 放行、多一字节就拒`() {
+        // S3 剩处（D650）：actual 读到的字节数超没超上限。
+        assertEquals(null, TokenizerProfiles.tooLarge(TokenizerProfiles.MAX_BYTES))
+        val over = TokenizerProfiles.tooLarge(TokenizerProfiles.MAX_BYTES + 1)
+        assertTrue(over != null && over.contains("32 MB"), "超了要报上限：$over")
+    }
+
+    @Test
     fun `顺序真的会改变匹配结果`() {
         val wide = profile("t1", "Qwen", TokenizerMatch.Keyword, "qwen")
         val narrow = profile("t2", "Qwen2.5", TokenizerMatch.Keyword, "qwen2.5")

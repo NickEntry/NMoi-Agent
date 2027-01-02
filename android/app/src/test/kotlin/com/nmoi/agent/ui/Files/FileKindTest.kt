@@ -105,3 +105,28 @@ class FileKindTest {
         assertNull(SourceLexer.languageOf(""))
     }
 }
+
+
+/**
+ * 图片采样倍率（S4 剩处 / D650）：8000×6000 的图整份 decode 会爆堆，
+ * 按长边算 2 的幂倍率，长边不超过目标值。
+ */
+class ImageSampleTest {
+
+    @Test
+    fun `长边不超过目标就不采样`() {
+        assertEquals(1, sampleSizeFor(2048, 2048))
+        assertEquals(1, sampleSizeFor(800, 2048))
+        assertEquals(1, sampleSizeFor(0, 2048))
+    }
+
+    @Test
+    fun `大图按二的幂往下采`() {
+        // 8000 → 4000 (2) → 2000 (4)，2000 ≤ 2048，停。
+        assertEquals(4, sampleSizeFor(8000, 2048))
+        assertEquals(2, sampleSizeFor(3000, 2048))
+        assertEquals(8, sampleSizeFor(16000, 2048))
+        // 采样后长边一定不超过目标。
+        assertTrue(8000 / sampleSizeFor(8000, 2048) <= 2048)
+    }
+}
