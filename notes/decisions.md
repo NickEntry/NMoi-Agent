@@ -14272,3 +14272,65 @@ APK **23,398,578 / f7b17e986a162f5a226662014a29e0d457f8f12f2488b2144a1319e458949
   APK debug **32,202,866 / e05039a295bca585ed97b1d2403e62980174c0dd256e84a1365237245e572f26**；
   release **19,408,524 / b5719fd72b646f4ed43d8741ef57dc06d10ea0cc78ed14622e144c31799435df**；
   七样齐全、`cmp` 一致、JNI **125**、签名不变、`versionName 1.1 / versionCode 1`。
+
+## D650 review 剩余项第二档：整轮编辑窗口 + 会话计数 + 词表流式导入 + 工作区/图片/IO（2027-01-02）
+
+- **S1 剩处（整轮窗口 / 会话计数）**：
+  - `crates/storage/src/repo.rs`：`load_turn_around(session, message)`（按「最后一条用户消息」切，
+    目标用户消息只取自己；`end_seq = next_user - 1`，下一条用户消息单元不算进来）、
+    `role_counts(session)`（`SELECT role, COUNT(*) GROUP BY role` + 单元总数，不看最后 10,000 单元）。
+  - FFI：`nmoi_storage_load_turn_around_json` / `nmoi_storage_role_counts_json`；JNI：`loadTurnAroundJson` /
+    `roleCountsJson`（**JNI 125 → 127**）。
+  - Kotlin：`ChatRepository.loadTurnAround` / `roleCounts`（`TurnAround` / `RoleCounts`）、
+    `MessageEditScreen` 改用 `loadTurnAround`（不再只读尾部 400 单元）、`SessionInfo` 用 `roleCounts`
+    （工具 / 系统行单列）、`NmoiFfi.withStorageHandle` 统一 `withContext(Dispatchers.IO)`。
+  - 测试：`repo.rs` 的 `turn_around_finds_old_turns_and_keeps_tool_pairs_whole`（401 单元）、
+    `role_counts_cover_the_whole_session`；`crates/ffi/tests/turn_around_abi.rs`（C ABI 信封；
+    `anchor` 是单元 id `u:<session>:<seq>`）。
+- **S3 剩处（词表流式导入）**：
+  - `TokenizerProfileStore.importStream`：分块复制到 `.part`（64 KiB 一块），每块问 `tooLarge(total)`，
+    超 32 MiB 立刻停并删 `.part`；校验 JSON 形状（`model` / `added_tokens`）后原子换名；
+    `save` 换名失败不再先删旧索引。
+  - `TokenizerProfiles.tooLarge`；`TokenizerProfilesScreen` 只持流 + 大小（不再整份进 Compose 状态），
+    保存时 `importStream`，索引写失败不关编辑器、不报成功。
+  - 测试：`TokenizerProfilesTest` 的 `tooLarge` 边界（32 MiB 放行、多一字节拒）。
+- **S4 剩处（工作区 / 图片 / 句柄）**：
+  - `WorkspaceRepository.listRefs`（只出引用不数文件）+ `measureAsync`；`list` 改成 `listRefs().map { measure }`；
+    `WorkspaceScreen` 先出名字、逐行异步补容量；`ToolsScreen` / `McpScreen` / `ChatPanels` / `AssistantEditScreen`
+    改 `listRefs`。
+  - `FilePreviewScreen`：`ImagePage` 采样解码（`sampleSizeFor(longest, 2048)`，2 的幂）；
+    `HtmlPage` 直接用已读到的文本（不再 `readText` 第二遍）；`FilePreviewParts.SourceView` 按可见行着色。
+  - `FileKindTest.ImageSampleTest`。
+- **CI / 包**：`verify` 53277706577 首轮红（`turn_around_abi` 的 `anchor` 期望写成消息 id）→ 修后
+  **53287442216 绿**；`android-check` 首轮红（JUnit `assertTrue` 参数顺序 + RouteCodec 见 D651）→
+  **53287994456 绿**；`ci` **53287994526** 绿（push，默认 1.0）；`ci` **53289472013** 绿
+  （`workflow_dispatch`，`version_name=1.1`，未发布）出当前包。
+  APK debug **32,239,158 / 45f9e5ad4a2d867eb742c691c7da068d8e02dcf4b4c4d21c1ca5317b83c77898**；
+  release **19,427,172 / b734a12f0aea1eebeb1e73cdf1bf88cf4c55442d2f868c7e4d5bb49ceb79e5a0**；
+  七样齐全、`cmp` 一致、JNI **127**、签名不变、`versionName 1.1 / versionCode 1`。
+- 真机清单：`verification-sheet.md` 228–230。
+
+## D651 自动旋转 bug：路由栈跨旋转 + 重试/续话进程级化（2027-01-02）
+
+- **现象**：自动旋转后直接变成空白新会话；然后老会话（重试 / 续话在跑）自动停止。
+- **根因**：
+  1. `MainActivity.backStack` 是 `remember`（不是 saveable / ViewModel）；不声明 `configChanges`（D109），
+     旋转重建 Activity 就回到 `Route.Chat(NEW_CHAT_TITLE, null)`。
+  2. `ChatScreen.runRegen` 用 `rememberCoroutineScope()`（页面级）跑 `TurnRepository.regen`；旋转取消协程 →
+     `finally` 把 `GeneratingTracker` 标 false、`busy` 归零，而原生 `turn_regen` 还在跑/已落库。
+- **修法**：
+  - `Route` 从 `MainActivity.kt` 挪到 `Route.kt`（`internal`）；新增 `RouteCodec`（JSON 编解码全部 39 个变体，
+    缺字段 / 类型不对 / 未知枚举 / 未知 `t` → 整份 `null` 退回根路由）；
+    `backStack` 改 `rememberSaveable(stateSaver = RouteCodec.saver(NEW_CHAT_TITLE))`。
+  - 新增 `RegenRunner`（进程级 scope）：`start`（`applicationContext`；同会话已在跑 / `TurnRunner` 在跑 → false）、
+    事件 `Started` / `Done`（成功字段 + 失败残文；残文由进程级轮询 `turn_busy_since` 攒，页面不在也有）、
+    `activeFor`（旋转后恢复 `regenTarget` / `regenInPlace` / `liveState`）、`takeRecent`（补领）；
+    「覆盖」模式下删上一版也在 runner 里做。
+  - `ChatScreen`：`applyRegenEvent` 统一把事件落回 UI；`LaunchedEffect(sessionId)` 先补领 `takeRecent`；
+    对账 `alive` 分支从 `activeFor` 恢复重试状态；`sendTurn` 预处理在 `CancellationException` 时把
+    文字与附件放回草稿（`handedOff` 之后不还）。
+  - `TurnRunner.start` 用 `context.applicationContext` 跑整轮。
+  - 测试：`RouteCodecTest`（全部变体往返、未知类型 / 缺字段 / 非 JSON / 空栈、null 与空串分得开）。
+- 真机清单：`verification-sheet.md` 231–232。
+- CI：`verify` 53287442216 绿（Rust）；`android-check` 53287994456 绿（Kotlin 编译 + 单测）；
+  `ci` 53287994526 绿（push）；`ci` 53289472013 绿（`version_name=1.1`，当前包）。

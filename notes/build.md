@@ -72,24 +72,24 @@ bash scripts/target_usage.sh --force     # 不管多大都清
 
 ```text
 路径      /workspace/NMoi-Agent-debug.apk
-字节      32,202,866
-sha256    e05039a295bca585ed97b1d2403e6298（前 32）
-commit    e4cbb3e（fix(ui): 离开前落草稿 + 页缓存版本键 + 日志完成屏障（D649））
-CI run   53086594224（ci，workflow_dispatch，version_name=1.1，未发布）
+字节      32,239,158
+sha256    45f9e5ad4a2d867eb742c691c7da068d（前 32）
+commit    10ab56e（fix(route): RouteCodec.decodeOne 改块体（表达式体里不能 return））
+CI run   53289472013（ci，workflow_dispatch，version_name=1.1，未发布）
 发布包    /workspace/NMoi-Agent-release.apk（R8 开 + 资源缩小，D635/D638；非 debuggable、同签名）
-          19,408,524 / b5719fd72b646f4ed43d8741ef57dc06 / 同一 run 的 nmoi-release-apk
+          19,427,172 / b734a12f0aea1eebeb1e73cdf1bf88cf / 同一 run 的 nmoi-release-apk
 version   versionName = "1.1" / versionCode = 1（构建时可填 -PversionName / -PversionCode）
 schema    v28（D632：turn_requests 表）
 七样      classes.dex / assets/notices/LICENSE / assets/notices/LICENSES/Apache-2.0.txt /
           assets/notices/LICENSES/MIT-deepseek-tokenizer.txt / lib/arm64-v8a/libnmoi_ffi.so /
           assets/tokenizers/builtin-1017.json / assets/model-data/models.snapshot.json 都在；
-          `cmp` 与下载件一致（32,202,866 / e05039a2；release 19,408,524 / b5719fd7）
+          `cmp` 与下载件一致（32,239,158 / 45f9e5ad；release 19,427,172 / b734a12f）
 快照      assets/model-data/models.snapshot.json：**构建期现抓**（D525）
 词表      assets/tokenizers/builtin-1017.json 在包里
 许可      assets/notices/LICENSES/MIT-deepseek-tokenizer.txt 在包里；
           assets/notices/LICENSES/MIT-onnxruntime.txt 在包里
-JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **125**，用
-          `scripts/check_jni_symbols.sh <so>` 对过，125 个声明全在、0 个 MISSING
+JNI       .so 里 `Java_com_nmoi_agent_ui_NativeBridge_*` 数到 **127**，用
+          `scripts/check_jni_symbols.sh <so>` 对过，127 个声明全在、0 个 MISSING
 ABI       `lib/` 只有 `arm64-v8a`（`abiFilters` 过滤，D637）
 资源      release 开了 `isShrinkResources`（D638）：`res/pj.xml`（应用图标）在包里
 签名      1a29737e0241cba15f2e89d17731d22d176ecc32ef4250b77eafd249f80daaa4（未变）
@@ -98,6 +98,7 @@ ABI       `lib/` 只有 `arm64-v8a`（`abiFilters` 过滤，D637）
           FOREGROUND_SERVICE(+DATA_SYNC) / RECEIVE_BOOT_COMPLETED /
           MANAGE_EXTERNAL_STORAGE(+两个旧版 SD 卡权限带 maxSdkVersion)。
 
+上一份（D649）  32,202,866 / e05039a295bca585ed97b1d2403e6298 / run 53086594224（1.1）
 上一份（D648）  32,165,146 / 774bbef98c44b2c1a233cf2f299141e0 / run 53067580540（1.1 发布）
 上一份（D648 push） 32,165,938 / dd095b4019dc814bcc9ddb3ca39a6c15 / run 53063851375
 上一份（D647）  32,099,478 / 8a9f6b1ec3e3f48eb329e76606077f77 / run 52996047989
