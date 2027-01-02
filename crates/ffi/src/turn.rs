@@ -359,6 +359,10 @@ struct TurnInput {
     image_mode: nmoi_core::agent::ImageMode,
     /// 图片清单满了之后还能临时多留几张（D272）：`0` = 关。
     image_temp_limit: u32,
+    /// 多媒体上下文总占用上限（MB，0 = 不限制，D652）。
+    media_total_mb: u32,
+    /// 阻塞当前会话访问无关会话的文件（D652）：默认开。
+    block_unrelated_sessions: bool,
     /// 允不允许把远程图片链接直接发出去（D552，模型编辑页那一格）。默认关。
     remote_images: bool,
     /// 工具描述发不发给模型（D577）。只有三态里的"启用"是 `true`。
@@ -785,6 +789,8 @@ fn parse_config(text: &str) -> FfiResult<TurnInput> {
             &optional_str(&root, "image_mode")?.unwrap_or_default(),
         ),
         image_temp_limit: optional_u64(&root, "image_temp_limit")?.unwrap_or(0) as u32,
+        media_total_mb: optional_u64(&root, "media_total_mb")?.unwrap_or(0) as u32,
+        block_unrelated_sessions: optional_bool(&root, "block_unrelated_sessions")?.unwrap_or(true),
         remote_images: optional_bool(&root, "remote_images")?.unwrap_or(false),
         tool_notes: optional_bool(&root, "tool_notes")?.unwrap_or(false),
         replay_encrypted: optional_bool(&root, "replay_encrypted")?.unwrap_or(true),
@@ -1530,8 +1536,11 @@ fn policy_for(input: &TurnInput) -> AssistantPolicy {
     // 容器要有 rootfs 才能开（D172）：没有坐标就只是"界面看着能开"。
     let container = input.envir.is_some();
     let mut policy = match input.workspace {
-        // 没有工作区就没有可跑的目录：连带原生命令也开不了（`check` 会回 no_workspace）。
-        None => AssistantPolicy::locked_down().enable_cross_session(input.cross_session),
+        // 没有工作区就没有可跑的目录：读/写类工具 `check` 会回 no_workspace；
+        // 原生命令是本地工具（D652），开关照旧由 `native_shell` 说。
+        None => AssistantPolicy::locked_down()
+            .enable_native_shell(input.native_shell)
+            .enable_cross_session(input.cross_session),
         Some(_) if input.read_only => AssistantPolicy::locked_down()
             .with_binding(WorkspaceBinding::read_only("ffi-workspace"))
             .enable_native_shell(input.native_shell)
@@ -2102,6 +2111,8 @@ pub extern "C" fn nmoi_turn_run_json(config: *const c_char) -> *mut c_char {
                 image_mode: input.image_mode,
                 image_temp_limit: input.image_temp_limit,
                 remote_images: input.remote_images,
+                media_total_mb: input.media_total_mb,
+                block_unrelated_sessions: input.block_unrelated_sessions,
                 ..TurnConfig::default()
             },
             // 这条路只跑新的一轮，不涉及"重试落成哪一版"；重试走 `regenerate_turn`。
@@ -2380,6 +2391,7 @@ pub extern "C" fn nmoi_turn_busy_since_json(session: *const c_char, done_from: i
                 json!({
                     "call_id": call.call_id,
                     "name": call.name,
+                    "note": call.note,
                     "arguments": call.arguments,
                     "output": call.output,
                     "ok": call.ok,
@@ -2394,6 +2406,7 @@ pub extern "C" fn nmoi_turn_busy_since_json(session: *const c_char, done_from: i
                     json!({
                         "call_id": call.call_id,
                         "name": call.name,
+                        "note": call.note,
                         "arguments": call.arguments,
                         "elapsed_ms": call.elapsed_ms,
                         // 实时输出（D264）：弹窗里一边跑一边看，不用等结果回来。
@@ -2638,6 +2651,8 @@ pub extern "C" fn nmoi_turn_regen_json(config: *const c_char) -> *mut c_char {
                 image_mode: input.image_mode,
                 image_temp_limit: input.image_temp_limit,
                 remote_images: input.remote_images,
+                media_total_mb: input.media_total_mb,
+                block_unrelated_sessions: input.block_unrelated_sessions,
                 ..TurnConfig::default()
             },
             budget: input.budget.as_ref(),
@@ -4135,8 +4150,13 @@ mod tests {
         let idle = read_json(nmoi_turn_busy_json(session.as_ptr()));
         assert_eq!(idle["calls"], json!([]), "{idle}");
 
-        let handle =
-            nmoi_core::kills::begin(name, "call_1", "System-Shell", r#"{"command":"sleep 600"}"#);
+        let handle = nmoi_core::kills::begin(
+            name,
+            "call_1",
+            "System-Shell",
+            r#"{"command":"sleep 600"}"#,
+            "",
+        );
         let running = read_json(nmoi_turn_busy_json(session.as_ptr()));
         let calls = running["calls"].as_array().expect("calls 是数组");
         assert_eq!(calls.len(), 1, "{running}");

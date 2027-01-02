@@ -29,6 +29,8 @@ internal object AppSettings {
     private const val KEY_RETRY = "turn.retry"
     private const val KEY_RETRY_SPEC = "turn.retry.spec"
     private const val KEY_IMAGE_TEMP = "context.image_temp_limit"
+    private const val KEY_MEDIA_TOTAL_MB = "context.media_total_mb"
+    private const val KEY_BLOCK_UNRELATED = "sessions.block_unrelated"
     private const val KEY_SUGGEST = "context.suggest"
     private const val KEY_ABSOLUTE = "context.absolute"
     private const val KEY_RESERVE = "context.reserve_output"
@@ -105,6 +107,37 @@ internal object AppSettings {
      */
     const val DEFAULT_VIDEO_LIMIT = 4
     const val DEFAULT_AUDIO_LIMIT = 4
+
+    /**
+     * 多媒体上下文总占用上限（MB，D652）。**默认 0 = 不限制**。
+     *
+     * 超限时这一轮照常全量发，下一次发消息前才把最旧的移出上下文（消息与文件都还在）。
+     */
+    const val DEFAULT_MEDIA_TOTAL_MB = 0
+    const val MAX_MEDIA_TOTAL_MB = 100_000
+
+    fun mediaTotalMb(context: Context): Int =
+        prefs(context).getInt(KEY_MEDIA_TOTAL_MB, DEFAULT_MEDIA_TOTAL_MB)
+            .coerceIn(0, MAX_MEDIA_TOTAL_MB)
+
+    fun setMediaTotalMb(context: Context, value: Int) {
+        prefs(context).edit()
+            .putInt(KEY_MEDIA_TOTAL_MB, value.coerceIn(0, MAX_MEDIA_TOTAL_MB))
+            .apply()
+    }
+
+    /**
+     * 阻塞当前会话访问无关会话的文件（D652）。**默认开**。
+     *
+     * 开着时跨会话工具只能碰「本会话 + 本助手子 AGENT 的会话」；关掉之后任意会话都放行。
+     */
+    fun blockUnrelatedSessions(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_BLOCK_UNRELATED, true)
+
+    fun setBlockUnrelatedSessions(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_BLOCK_UNRELATED, value).apply()
+        NLog.i("Settings", "阻塞无关会话文件：${if (value) "开" else "关"}")
+    }
 
     /** 这一轮最多带几张图。**保证在 1..100 之间**：0 张等于把图全关了，超出最弱端点就 400。 */
     fun imageLimit(context: Context): Int {

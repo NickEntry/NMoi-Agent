@@ -20,10 +20,14 @@ pub const TOOL_DISPATCH: &str = "sub_agent";
 pub const TOOL_LIST: &str = "sub_agent_list";
 pub const TOOL_READ: &str = "sub_agent_read";
 pub const TOOL_STATUS: &str = "sub_agent_status";
+pub const TOOL_MEDIA: &str = "sub_agent_media";
 
-/// 这三个工具的名字（`agent` 按名单过滤声明表时用）。
+/// 这几个工具的名字（`agent` 按名单过滤声明表时用）。
 pub fn is_subagent_tool(name: &str) -> bool {
-    matches!(name, TOOL_DISPATCH | TOOL_LIST | TOOL_READ | TOOL_STATUS)
+    matches!(
+        name,
+        TOOL_DISPATCH | TOOL_LIST | TOOL_READ | TOOL_STATUS | TOOL_MEDIA
+    )
 }
 
 /// 一次派遣里注入的一条（D645）。
@@ -164,6 +168,9 @@ pub trait SubAgentHost: Send + Sync {
 
     /// 一个后台任务现在什么样（D648）：`running` / `done` / `failed` / `cancelled`。
     fn status(&self, job_id: &str) -> Result<JobStatus, String>;
+
+    /// 这个子会话的图片目录（`sessions/<id>/images`，D652）：主会话把媒体复制进去用。
+    fn media_dir(&self, conversation_id: &str) -> Result<std::path::PathBuf, String>;
 }
 
 /// 后台任务的状态回执（D648）。
@@ -660,6 +667,197 @@ impl Tool for SubAgentReadTool {
     }
 }
 
+/// 管理一个子会话的多媒体上下文（D652）。
+///
+/// 主会话可以从**自己当前的多媒体上下文**里挑几份复制进子会话（`action=add`），
+/// 也可以列 / 移出 / 清空子会话的清单。文件复制到子会话的 `images/` 目录，
+/// 清单登记在 core 的进程级表里（按子会话 id 分桶）——子会话下一轮就会带上它们。
+pub struct SubAgentMediaTool;
+
+impl Tool for SubAgentMediaTool {
+    fn lane(&self) -> Lane {
+        Lane::Workspace
+    }
+
+    fn name(&self) -> &str {
+        TOOL_MEDIA
+    }
+
+    fn description(&self) -> &str {
+        concat!(
+            "管理一个子会话的**多媒体上下文**（那一轮要带给子会话模型的图 / 音频 / 视频 / 文档）。\n",
+            "action：list（默认，列子会话当前的多媒体上下文）/ add（从**当前会话的多媒体上下文**里\n",
+            "挑几份复制进子会话）/ remove（移出）/ clear（清空）。\n",
+            "add 与 remove 要带 ids：add 的 ids 是当前会话多媒体上下文里的 id，remove 的 ids 是子会话里的 id。\n",
+            "复制过去之后子会话下一轮请求就会带上它们；移出只是不进上下文，文件还在。\n",
+            "conversation_id 是子会话 id（派遣回执里的 conversation_id）。"
+        )
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "conversation_id": { "type": "string", "description": "子会话 id" },
+                "action": {
+                    "type": "string",
+                    "description": "list（默认）/ add / remove / clear"
+                },
+                "ids": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "add / remove 要处理的媒体 id 列表"
+                }
+            },
+            "required": ["conversation_id"],
+            "additionalProperties": false
+        })
+    }
+
+    fn capability(&self) -> Capability {
+        Capability::SubAgent
+    }
+
+    fn invoke(&self, args: &Value, ctx: &ToolContext<'_>) -> ToolOutcome {
+        if let Err(reason) = ctx.policy.check(self.capability()) {
+            return ToolOutcome::denied(self.capability(), reason);
+        }
+        let host = match host_of(ctx) {
+            Ok(host) => host,
+            Err(outcome) => return outcome,
+        };
+        let conversation_id = match required_str(args, "conversation_id") {
+            Ok(value) if !value.trim().is_empty() => value.trim().to_string(),
+            Ok(_) => return ToolOutcome::failed("conversation_id 不能是空的"),
+            Err(outcome) => return outcome,
+        };
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("list")
+            .trim()
+            .to_ascii_lowercase();
+        let ids: Vec<String> = args
+            .get("ids")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_str)
+                    .map(|text| text.trim().to_string())
+                    .filter(|text| !text.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        match action.as_str() {
+            "" | "list" => {
+                let listed = crate::images::list(&conversation_id);
+                ToolOutcome::ok(
+                    json!({
+                        "conversation_id": conversation_id,
+                        "media": listed
+                            .iter()
+                            .enumerate()
+                            .map(|(index, image)| json!({
+                                "order": index + 1,
+                                "id": image.id,
+                                "kind": crate::media_wire::kind_label(image.kind),
+                                "file": image.file,
+                                "mime": image.mime,
+                                "bytes": image.bytes,
+                            }))
+                            .collect::<Vec<_>>(),
+                    })
+                    .to_string(),
+                )
+            }
+            "add" => {
+                if ids.is_empty() {
+                    return ToolOutcome::failed(
+                        "add 要给 ids：先用 list 看当前会话的多媒体上下文，挑出要复制进子会话的那几份。",
+                    );
+                }
+                let Some(main_session) = ctx.call_session else {
+                    return ToolOutcome::failed(
+                        "没有当前会话上下文：没法从当前会话的多媒体上下文里取。",
+                    );
+                };
+                let main_list = crate::images::list(main_session);
+                let dir = match host.media_dir(&conversation_id) {
+                    Ok(dir) => dir,
+                    Err(message) => return ToolOutcome::failed(message),
+                };
+                let Some(main_dir) = ctx.chat_images else {
+                    return ToolOutcome::failed("当前会话没有图片目录：没法复制文件。");
+                };
+                let room = crate::images::room_of(ctx.image_temp_limit);
+                let mut added: Vec<String> = Vec::new();
+                let mut missing: Vec<String> = Vec::new();
+                let mut dropped: Vec<String> = Vec::new();
+                for id in &ids {
+                    let Some(image) = main_list.iter().find(|item| &item.id == id) else {
+                        missing.push(id.clone());
+                        continue;
+                    };
+                    if image.url.is_some() {
+                        missing.push(format!("{id}（链接形态，没有本地文件可复制）"));
+                        continue;
+                    }
+                    if let Err(error) =
+                        std::fs::copy(main_dir.join(&image.file), dir.join(&image.file))
+                    {
+                        missing.push(format!("{id}（复制失败：{error}）"));
+                        continue;
+                    }
+                    let (_, gone) =
+                        crate::images::add(&conversation_id, image.clone(), ctx.media_limits, room);
+                    added.push(id.clone());
+                    for item in gone {
+                        dropped.push(item.id);
+                    }
+                }
+                ToolOutcome::ok(
+                    json!({
+                        "conversation_id": conversation_id,
+                        "added": added,
+                        "missing": missing,
+                        "dropped": dropped,
+                        "count": crate::images::list(&conversation_id).len(),
+                    })
+                    .to_string(),
+                )
+            }
+            "remove" => {
+                if ids.is_empty() {
+                    return ToolOutcome::failed("remove 要给 ids（子会话清单里的 id）。");
+                }
+                let mut removed = Vec::new();
+                for id in &ids {
+                    if crate::images::remove(&conversation_id, id) {
+                        removed.push(id.clone());
+                    }
+                }
+                ToolOutcome::ok(
+                    json!({
+                        "conversation_id": conversation_id,
+                        "removed": removed,
+                        "count": crate::images::list(&conversation_id).len(),
+                    })
+                    .to_string(),
+                )
+            }
+            "clear" => {
+                let count = crate::images::clear(&conversation_id);
+                ToolOutcome::ok(
+                    json!({ "conversation_id": conversation_id, "cleared": count }).to_string(),
+                )
+            }
+            other => ToolOutcome::failed(format!(
+                "`action` 只认 `list` / `add` / `remove` / `clear`，收到的是 `{other}`。"
+            )),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -732,6 +930,10 @@ mod tests {
                 head: "开头".into(),
                 tail: "结尾".into(),
             }])
+        }
+
+        fn media_dir(&self, conversation_id: &str) -> Result<std::path::PathBuf, String> {
+            Err(format!("测试里没有子会话目录：{conversation_id}"))
         }
 
         fn read(

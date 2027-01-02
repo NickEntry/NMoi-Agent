@@ -95,6 +95,10 @@ internal fun AppSettingsScreen(
     var imageMode by remember { mutableStateOf(AppSettings.imageMode(context)) }
     // 临时多留几张（D272）。
     var imageTempText by remember { mutableStateOf(AppSettings.imageTempLimit(context).toString()) }
+    // 多媒体上下文总占用上限（MB，0 = 不限制，D652）。
+    var mediaTotalText by remember { mutableStateOf(AppSettings.mediaTotalMb(context).toString()) }
+    // 阻塞当前会话访问无关会话的文件（D652）：默认开。
+    var blockUnrelated by remember { mutableStateOf(AppSettings.blockUnrelatedSessions(context)) }
     // 压缩的两条线与输出预留（D274）：界面上是百分数，存的是 0–1。
     var suggestText by remember { mutableStateOf(percentText(AppSettings.suggestLine(context))) }
     var absoluteText by remember { mutableStateOf(percentText(AppSettings.absoluteLine(context))) }
@@ -162,6 +166,11 @@ internal fun AppSettingsScreen(
         val value = imageTempText.trim().toIntOrNull()
             ?.takeIf { it in 0..AppSettings.MAX_IMAGE_LIMIT } ?: return
         if (value != AppSettings.imageTempLimit(context)) AppSettings.setImageTempLimit(context, value)
+    }
+    fun applyMediaTotal() {
+        val value = mediaTotalText.trim().toIntOrNull()
+            ?.takeIf { it in 0..AppSettings.MAX_MEDIA_TOTAL_MB } ?: return
+        if (value != AppSettings.mediaTotalMb(context)) AppSettings.setMediaTotalMb(context, value)
     }
     fun applySuggest() {
         val value = parsePercent(suggestText)?.takeIf { it in 30.0..95.0 } ?: return
@@ -237,6 +246,7 @@ internal fun AppSettingsScreen(
         applyVideoLimit()
         applyAudioLimit()
         applyImageTemp()
+        applyMediaTotal()
         applySuggest()
         applyAbsolute()
         applyReserve()
@@ -252,6 +262,7 @@ internal fun AppSettingsScreen(
     LaunchedEffect(videoLimitText) { delay(100); applyVideoLimit() }
     LaunchedEffect(audioLimitText) { delay(100); applyAudioLimit() }
     LaunchedEffect(imageTempText) { delay(100); applyImageTemp() }
+    LaunchedEffect(mediaTotalText) { delay(100); applyMediaTotal() }
     LaunchedEffect(suggestText) { delay(100); applySuggest() }
     LaunchedEffect(absoluteText) { delay(100); applyAbsolute() }
     LaunchedEffect(reserveText) { delay(100); applyReserve() }
@@ -647,6 +658,33 @@ internal fun AppSettingsScreen(
                                 notice = "临时额度恢复成 ${AppSettings.DEFAULT_IMAGE_TEMP} 个"
                             }
                         }
+                        // —— 总占用上限（D652）——
+                        Text(
+                            text = "多媒体上下文总占用上限（MB）",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(top = 14.dp),
+                        )
+                        Text(
+                            text = "0 = 不限制。超限时这一轮照常全量发，下一次发消息前才把最旧的移出上下文" +
+                                "（消息里的图与文件还在，只是不再进上下文）。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                        SettingField(
+                            value = mediaTotalText,
+                            onChange = { mediaTotalText = it },
+                            placeholder = AppSettings.DEFAULT_MEDIA_TOTAL_MB.toString(),
+                            modifier = Modifier.padding(top = 10.dp),
+                        )
+                        Row(modifier = Modifier.padding(top = 8.dp)) {
+                            SettingChip("恢复默认", selected = false) {
+                                AppSettings.setMediaTotalMb(context, AppSettings.DEFAULT_MEDIA_TOTAL_MB)
+                                mediaTotalText = AppSettings.DEFAULT_MEDIA_TOTAL_MB.toString()
+                                notice = "多媒体总占用恢复成不限制"
+                            }
+                        }
                     }
                 }
                 }
@@ -730,6 +768,34 @@ internal fun AppSettingsScreen(
                                 onCheckedChange = { on ->
                                     appendSendTime = on
                                     AppSettings.setAppendSendTime(context, on)
+                                },
+                            )
+                        }
+
+                        // 阻塞无关会话文件（D652）：跨会话工具只碰本会话与子 AGENT 的会话。
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "阻塞当前会话访问无关会话的文件",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "开着时跨会话工具只能访问本会话与本助手子 AGENT 的会话；" +
+                                        "关掉之后任意会话 id 都放行。",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            Switch(
+                                checked = blockUnrelated,
+                                onCheckedChange = { on ->
+                                    blockUnrelated = on
+                                    AppSettings.setBlockUnrelatedSessions(context, on)
                                 },
                             )
                         }

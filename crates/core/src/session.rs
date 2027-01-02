@@ -51,6 +51,12 @@ pub struct SessionIndex {
     root: std::path::PathBuf,
     /// id → 名字（没有标题就是空串）。
     sessions: Vec<(String, String)>,
+    /// id → 归属的助手 id（子 AGENT 会话就是子助手的 id）。
+    assistants: Vec<(String, String)>,
+    /// 这一轮允许跨会话访问的那些会话 id（D652：本会话 + 本助手的子 AGENT 会话）。
+    related: Vec<String>,
+    /// 阻塞无关会话（D652）：默认关（构造出来时不过滤），由 `set_block_unrelated` 打开。
+    block_unrelated: bool,
 }
 
 impl SessionIndex {
@@ -58,7 +64,46 @@ impl SessionIndex {
         Self {
             root: root.into(),
             sessions,
+            assistants: Vec::new(),
+            related: Vec::new(),
+            block_unrelated: false,
         }
+    }
+
+    /// 带助手归属的一份（存储层用：`SELECT id, title, assistant FROM conversations`）。
+    pub fn with_assistants(
+        root: impl Into<std::path::PathBuf>,
+        sessions: Vec<(String, String, String)>,
+    ) -> Self {
+        let mut index = Self::new(root, Vec::with_capacity(sessions.len()));
+        for (id, title, assistant) in sessions {
+            index.assistants.push((id.clone(), assistant));
+            index.sessions.push((id, title));
+        }
+        index
+    }
+
+    /// 设这一轮的跨会话范围（D652）：本会话 + 归属在 `sub_ids` 里的会话。
+    pub fn set_scope(&mut self, current: &str, sub_ids: &[String]) {
+        let mut related = vec![current.to_string()];
+        for (id, assistant) in &self.assistants {
+            if id == current {
+                continue;
+            }
+            if sub_ids.iter().any(|sub| sub == assistant) {
+                related.push(id.clone());
+            }
+        }
+        self.related = related;
+    }
+
+    pub fn set_block_unrelated(&mut self, block: bool) {
+        self.block_unrelated = block;
+    }
+
+    /// 这一轮能不能碰这个会话的文件（D652）。
+    pub fn allows(&self, id: &str) -> bool {
+        !self.block_unrelated || self.related.iter().any(|known| known == id)
     }
 
     pub fn exists(&self, id: &str) -> bool {
@@ -73,9 +118,9 @@ impl SessionIndex {
             .map(|(_, title)| title.as_str())
     }
 
-    /// 那条会话的 `tmp` 或 `chat` 目录。`area` 只认这两个词。
+    /// 那条会话的 `tmp` / `chat` / `images` 目录。
     pub fn area_dir(&self, id: &str, area: &str) -> Option<std::path::PathBuf> {
-        if !self.exists(id) || !matches!(area, "tmp" | "chat") {
+        if !self.exists(id) || !matches!(area, "tmp" | "chat" | "images") {
             return None;
         }
         Some(self.root.join(id).join(area))
@@ -694,13 +739,104 @@ fn with_task_anchor(summary: Option<Message>, compacted: bool, user_text: &str) 
 ///
 /// 覆盖而不是追加：同一份 base 会被多轮复用（重试、队列），追加会让上一轮的图
 /// 跟着下一轮再发一遍——那既费钱又会让模型看到"你没发过的图"。
+/// 多媒体上下文总占用上限（D652）。
+///
+/// 规则（用户 2026-01-02 定）：
+/// - `limit_mb == 0` = 不限制；
+/// - 这一轮加起来超限时**先照常全量发**（记一个「上一轮超限」标记）；
+/// - 下一次发消息时按这一次要发的媒体（新的在前）把最旧的移出上下文，直到总字节回到上限内；
+///   这一轮新带的媒体不动（它们单独就超限时也照发，等下一轮再说）；
+/// - 移出的只是「不进上下文」：消息里的图与文件都还在，聊天页照样看得见。
+fn enforce_media_budget<S: HistoryStore>(
+    store: &S,
+    session: SessionId,
+    history: &[Message],
+    limit_mb: u32,
+) -> Result<(), SessionError> {
+    let session_text = session.to_string();
+    if limit_mb == 0 {
+        crate::images::mark_over(&session_text, false);
+        return Ok(());
+    }
+    let limit = u64::from(limit_mb).saturating_mul(1024 * 1024);
+    let last_user = history
+        .iter()
+        .rev()
+        .find(|message| message.role == Role::User)
+        .map(|message| message.id.clone());
+    struct Entry {
+        key: String,
+        bytes: u64,
+        from_list: bool,
+        is_new: bool,
+    }
+    let mut entries: Vec<Entry> = Vec::new();
+    for image in crate::images::list(&session_text) {
+        entries.push(Entry {
+            key: image.id.clone(),
+            bytes: image.bytes,
+            from_list: true,
+            is_new: false,
+        });
+    }
+    for message in history.iter().rev() {
+        if message.role != Role::User {
+            continue;
+        }
+        let parts = store.attachments(&message.id).map_err(SessionError::Load)?;
+        for (index, part) in parts.iter().enumerate() {
+            let key = format!("{}#{index}", message.id);
+            if crate::images::is_excluded(&session_text, &key) {
+                continue;
+            }
+            entries.push(Entry {
+                key,
+                bytes: part.data.len() as u64 * 3 / 4,
+                from_list: false,
+                is_new: Some(&message.id) == last_user.as_ref(),
+            });
+        }
+    }
+    let mut total: u64 = entries.iter().map(|entry| entry.bytes).sum();
+    if total <= limit {
+        crate::images::mark_over(&session_text, false);
+        return Ok(());
+    }
+    if !crate::images::is_over(&session_text) {
+        // 第一次超限：这一轮照常全量发，下一轮再移旧的。
+        crate::images::mark_over(&session_text, true);
+        return Ok(());
+    }
+    // 新的在前，倒着走就是最旧的先移。
+    for entry in entries.iter().rev() {
+        if total <= limit {
+            break;
+        }
+        if entry.is_new {
+            continue;
+        }
+        if entry.from_list {
+            if crate::images::remove(&session_text, &entry.key) {
+                total = total.saturating_sub(entry.bytes);
+            }
+        } else {
+            crate::images::exclude_attachment(&session_text, &entry.key);
+            total = total.saturating_sub(entry.bytes);
+        }
+    }
+    crate::images::mark_over(&session_text, total > limit);
+    Ok(())
+}
+
 fn attach_images<S: HistoryStore>(
     request: &mut ChatRequest,
     store: &S,
     history: &[Message],
     skip_user_images: bool,
+    session: SessionId,
 ) -> Result<(), SessionError> {
     request.images.clear();
+    let session_text = session.to_string();
     for message in history {
         // 图片模式（D270）：用户发的图一张都不内联，只给路径。
         // 助手消息本来就不能带图（`build_body` 会拒），所以这里跳过用户消息就够了。
@@ -708,8 +844,17 @@ fn attach_images<S: HistoryStore>(
             continue;
         }
         let parts = store.attachments(&message.id).map_err(SessionError::Load)?;
-        if !parts.is_empty() {
-            request.images.push((message.id.clone(), parts));
+        // 被总占用上限移出上下文的那些（D652）：不进请求，但消息与文件都还在。
+        let kept: Vec<crate::message::ImagePart> = parts
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                !crate::images::is_excluded(&session_text, &format!("{}#{index}", message.id))
+            })
+            .map(|(_, part)| part)
+            .collect();
+        if !kept.is_empty() {
+            request.images.push((message.id.clone(), kept));
         }
     }
     // 上下文图片（D248）**不在这里挂**：`View-Media` 可能就在这一轮的某一轮里把图加进清单，
@@ -1686,6 +1831,9 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
     // 索引摘要（D322）：降级完、发出去之前补上——包括上一轮欠着的那些。
     summarize_degraded(store, client, config.summary, session, &mut history);
 
+    // 多媒体总占用上限（D652）：超限时这一轮照常全发，下一次发消息前再移旧的。
+    enforce_media_budget(store, session, &history, config.turn.media_total_mb)?;
+
     // 图片模式（D270）：只给路径，不内联。判据在 `path_mode_on` 里——模型得真的调得动
     // `View-Media`，否则图会变成"看得见文件名、永远读不到"。
     let path_mode = path_mode_on(store, &history, policy, config.turn.image_mode)?;
@@ -1700,7 +1848,7 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
     // 工具声明也用同一份名单。冻结在**发出去的那一份**上生效，base 由调用方持有。
     let mut frozen_base = base.clone();
     // 图片（D208）：按消息 id 从**库里那一份**取，不经过界面缓存。
-    attach_images(&mut frozen_base, store, &history, path_mode)?;
+    attach_images(&mut frozen_base, store, &history, path_mode, session)?;
     // 内存实现不存附件（`save_attachments` 默认空实现），这一轮仍要把刚发的图带上。
     if !path_mode && !images.is_empty() && !frozen_base.images.iter().any(|(id, _)| id == &user.id)
     {
@@ -1743,6 +1891,13 @@ pub fn run_session_turn_with_attachments<T: Transport, S: HistoryStore>(
     // 跨会话只读（D295）：只有开关打开时才现查一次索引，关着的时候不碰库。
     let session_index = store
         .session_index()
+        .map(|mut index| {
+            // 跨会话范围（D652）：本会话 + 本助手配置的子 AGENT 会话；开关关掉才放行任意会话。
+            let sub_ids: Vec<String> = config.sub_agent.map(|host| host.ids()).unwrap_or_default();
+            index.set_scope(&session.to_string(), &sub_ids);
+            index.set_block_unrelated(config.turn.block_unrelated_sessions);
+            index
+        })
         .filter(|_| policy.allows(crate::policy::Capability::CrossSessionRead));
     ctx = ctx
         .with_images(images_dir.as_deref(), config.turn.media_limits)
@@ -2059,6 +2214,9 @@ pub fn regenerate_turn<T: Transport, S: HistoryStore>(
     // 索引摘要（D322）：重试这条路也要补，否则"重试一次"就把欠着的索引永远欠着。
     summarize_degraded(store, client, config.summary, session, &mut history);
 
+    // 多媒体总占用上限（D652）：重试这条路也走同一套。
+    enforce_media_budget(store, session, &history, config.turn.media_total_mb)?;
+
     // 图片模式（D270）在重试里同样生效——不然"重试一次"就把用户想省的 token 全补回来了。
     let path_mode = path_mode_on(store, &history, policy, config.turn.image_mode)?;
     if path_mode {
@@ -2067,7 +2225,7 @@ pub fn regenerate_turn<T: Transport, S: HistoryStore>(
             with_image_paths(last, &files, config.turn.media_limits.image);
         }
     }
-    attach_images(&mut frozen_base, store, &history, path_mode)?;
+    attach_images(&mut frozen_base, store, &history, path_mode, session)?;
     // 文件附件（D337）：重试也照同一套，不然"重试一次"模型就找不到刚才那个文件了。
     let retry_files = last_user_files(store, &history)?;
     if !retry_files.is_empty() {
@@ -2099,6 +2257,13 @@ pub fn regenerate_turn<T: Transport, S: HistoryStore>(
     // 跨会话只读（D295）：只有开关打开时才现查一次索引，关着的时候不碰库。
     let session_index = store
         .session_index()
+        .map(|mut index| {
+            // 跨会话范围（D652）：本会话 + 本助手配置的子 AGENT 会话；开关关掉才放行任意会话。
+            let sub_ids: Vec<String> = config.sub_agent.map(|host| host.ids()).unwrap_or_default();
+            index.set_scope(&session.to_string(), &sub_ids);
+            index.set_block_unrelated(config.turn.block_unrelated_sessions);
+            index
+        })
         .filter(|_| policy.allows(crate::policy::Capability::CrossSessionRead));
     ctx = ctx
         .with_images(images_dir.as_deref(), config.turn.media_limits)

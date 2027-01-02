@@ -1347,6 +1347,7 @@ internal fun resolveToolSheet(
                 arguments = call.arguments,
                 output = "",
                 status = "running",
+                note = call.note,
             ),
             running = true,
             elapsedMs = call.elapsedMs,
@@ -1362,6 +1363,7 @@ internal fun resolveToolSheet(
                 arguments = call.arguments,
                 output = call.output,
                 status = if (call.ok) "ok" else "error",
+                note = call.note,
             ),
             running = false,
         )
@@ -1782,6 +1784,7 @@ internal fun runningCallsOf(info: JSONObject): List<RunningCall> {
                 RunningCall(
                     callId = id,
                     name = row.text("name").ifBlank { "工具" },
+                    note = row.text("note"),
                     elapsedMs = row.optInt("elapsed_ms", 0),
                     arguments = row.text("arguments"),
                     stdout = row.text("stdout"),
@@ -1806,6 +1809,7 @@ internal fun doneCallsOf(info: JSONObject): List<DoneCall> {
                 DoneCall(
                     callId = row.text("call_id"),
                     name = name,
+                    note = row.text("note"),
                     arguments = row.text("arguments"),
                     output = row.text("output"),
                     ok = row.optBoolean("ok", true),
@@ -2412,6 +2416,12 @@ internal fun WorkspaceToolsSheet(
         mutableStateOf(ToolingRepository.workspaceToolsOff(context, workspace.id).toSet())
     }
     val globalOff = remember { ToolingRepository.toolsOff(context).toSet() }
+    // 全局总开关（D652）：容器命令要「设置 → 工具与工作区」那个开关也开着才算可用。
+    val globalSwitchOff = remember {
+        buildSet {
+            if (!ToolingRepository.envirShell(context)) add("WorkSpace-EnvirShell")
+        }
+    }
     SheetFrame(title = workspace.name, onDismiss = onDismiss) {
         Column(
             modifier = Modifier
@@ -2433,7 +2443,7 @@ internal fun WorkspaceToolsSheet(
                     modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
                 )
                 group.names.forEach { name ->
-                    val blocked = globalOff.contains(name)
+                    val blocked = globalOff.contains(name) || globalSwitchOff.contains(name)
                     Row(
                         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2553,6 +2563,10 @@ internal fun ContextImagesSheet(
         else -> imageLimit
     }
     val shown = if (filter == "all") images else images.filter { it.kind == filter }
+    // 顺序标记（D652）：清单顺序就是请求里的顺序（新的在前）。
+    val orderOf = remember(images) { images.withIndex().associate { (index, row) -> row.id to index + 1 } }
+    val totalBytes = remember(images) { images.sumOf { it.bytes } }
+    val totalLimitMb = AppSettings.mediaTotalMb(context)
     SheetFrame(title = "多媒体上下文", onDismiss = onDismiss) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(
@@ -2575,7 +2589,9 @@ internal fun ContextImagesSheet(
                     }
                     Text(
                         text = if (filter == "all") {
-                            "这一轮共 ${images.size} 份 · 图片 $imageLimit / 视频 $videoLimit / 音频 $audioLimit · " +
+                            "这一轮共 ${images.size} 份 · 合计 ${imageBytesLabel(totalBytes)}" +
+                                (if (totalLimitMb > 0) "（上限 $totalLimitMb MB）" else "") +
+                                " · 图片 $imageLimit / 视频 $videoLimit / 音频 $audioLimit · " +
                                 "新的在前，满了先丢同类最旧的"
                         } else {
                             val kind = filter
@@ -2642,7 +2658,8 @@ internal fun ContextImagesSheet(
                             }
                             Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
                                 Text(
-                                    text = "${image.kindLabel} · ${imageBytesLabel(image.bytes)} · " +
+                                    text = "#${orderOf[image.id] ?: 0} · ${image.kindLabel} · " +
+                                    imageBytesLabel(image.bytes) + " · " +
                                     image.mime.ifBlank { "格式不明" },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface,

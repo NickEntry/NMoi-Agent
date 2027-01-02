@@ -1272,17 +1272,21 @@ impl Storage {
     ///
     /// 只查两列，不碰消息表——这份索引只在那项开关打开时用一次，几十条会话足够轻。
     pub fn session_index(&self) -> Result<nmoi_core::session::SessionIndex, StorageError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, COALESCE(title, '') FROM conversations")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, COALESCE(title, ''), COALESCE(assistant, '') FROM conversations",
+        )?;
         let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })?;
         let mut sessions = Vec::new();
         for row in rows {
             sessions.push(row?);
         }
-        Ok(nmoi_core::session::SessionIndex::new(
+        Ok(nmoi_core::session::SessionIndex::with_assistants(
             self.data_root().join("sessions"),
             sessions,
         ))

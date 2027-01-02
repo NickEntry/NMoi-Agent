@@ -32,6 +32,8 @@ internal data class FinishedRound(
 internal data class RunningCall(
     val callId: String,
     val name: String,
+    /** 这一块在做什么的一句话描述（D577）。空串 = 没写过。 */
+    val note: String = "",
     val elapsedMs: Int,
     /** 参数原文（native 截到 2 000 字）。弹窗里要能看见"它到底在跑什么"。 */
     val arguments: String = "",
@@ -57,6 +59,8 @@ internal data class RunningCall(
 internal data class DoneCall(
     val callId: String,
     val name: String,
+    /** 这一块在做什么的一句话描述（D577）。空串 = 没写过。 */
+    val note: String = "",
     val arguments: String,
     val output: String,
     val ok: Boolean,

@@ -2483,6 +2483,7 @@ internal fun ChatScreen(
                                     arguments = call.arguments,
                                     output = "",
                                     status = "running",
+                                    note = call.note,
                                 ),
                                 running = true,
                                 elapsedMs = call.elapsedMs,
@@ -2498,6 +2499,7 @@ internal fun ChatScreen(
                                     arguments = done.arguments,
                                     output = done.output,
                                     status = if (done.ok) "ok" else "error",
+                                    note = done.note,
                                 ),
                             )
                         },

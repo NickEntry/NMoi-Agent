@@ -22,6 +22,8 @@ use std::time::Instant;
 pub struct RunningCall {
     pub call_id: String,
     pub name: String,
+    /// 这一块在做什么的一句话描述（D577）。空串 = 没写过。
+    pub note: String,
     /// 这次调用的参数原文（截断过）。弹窗里要能看见"它到底在跑什么"——
     /// 一行名字加一个秒数，用户没法判断该不该关掉它。
     pub arguments: String,
@@ -108,6 +110,7 @@ fn append(text: &mut String, cut: &mut bool, chunk: &str) {
 struct Entry {
     flag: Arc<AtomicBool>,
     name: String,
+    note: String,
     arguments: String,
     started: Instant,
     live: Arc<Mutex<Live>>,
@@ -211,7 +214,7 @@ impl Drop for CallHandle {
 const ARGUMENTS_CAP: usize = 2_000;
 
 /// 登记一条调用开始跑。返回的凭据活到结果回来为止。
-pub fn begin(session: &str, call_id: &str, name: &str, arguments: &str) -> CallHandle {
+pub fn begin(session: &str, call_id: &str, name: &str, arguments: &str, note: &str) -> CallHandle {
     let flag = Arc::new(AtomicBool::new(false));
     let live = Arc::new(Mutex::new(Live::default()));
     let stdin = Arc::new(Mutex::new(None));
@@ -221,6 +224,7 @@ pub fn begin(session: &str, call_id: &str, name: &str, arguments: &str) -> CallH
         Entry {
             flag: Arc::clone(&flag),
             name: name.to_string(),
+            note: note.to_string(),
             arguments: arguments.chars().take(ARGUMENTS_CAP).collect(),
             started: Instant::now(),
             live: Arc::clone(&live),
@@ -343,6 +347,8 @@ pub fn summarize(outcome_text: &str) -> String {
 pub struct DoneCall {
     pub call_id: String,
     pub name: String,
+    /// 这一块在做什么的一句话描述（D577）。空串 = 没写过。
+    pub note: String,
     /// 参数原文（截断过）。跑完的这一行也要能点开看"它到底做了什么"。
     pub arguments: String,
     /// 结果原文（截断过）。整轮收尾前，这里是唯一能看的地方。
@@ -367,6 +373,7 @@ pub fn push_done(
     call_id: &str,
     name: &str,
     arguments: &str,
+    note: &str,
     output: &str,
     ok: bool,
 ) {
@@ -383,6 +390,7 @@ pub fn push_done(
         .push(DoneCall {
             call_id: call_id.to_string(),
             name: name.to_string(),
+            note: note.to_string(),
             arguments: arguments.chars().take(ARGUMENTS_CAP).collect(),
             output: text,
             ok,
@@ -424,6 +432,7 @@ pub fn running(session: &str) -> Vec<RunningCall> {
             let row = RunningCall {
                 call_id: call_id.clone(),
                 name: entry.name.clone(),
+                note: entry.note.clone(),
                 arguments: entry.arguments.clone(),
                 elapsed_ms: entry.started.elapsed().as_millis() as u64,
                 stdout: live.out.clone(),
@@ -444,7 +453,7 @@ mod tests {
     /// 实时输出只留尾部：长任务里用户要看的是"现在在吐什么"，不是十分钟前的第一行。
     #[test]
     fn the_live_buffer_keeps_the_tail_and_says_it_was_cut() {
-        let handle = begin("s", "c", "System-Shell", "{}");
+        let handle = begin("s", "c", "System-Shell", "{}", "");
         let live = handle.live();
         live.push(Stream::Out, "111\n");
         assert_eq!(live.snapshot(Stream::Out), ("111\n".to_string(), false));
@@ -464,7 +473,7 @@ mod tests {
     /// 一条调用登记之后，`running()` 里要带着它的实时输出。
     #[test]
     fn running_calls_carry_their_live_output() {
-        let handle = begin("s2", "c2", "System-Shell", "{}");
+        let handle = begin("s2", "c2", "System-Shell", "{}", "");
         handle.live().push(Stream::Out, "hello");
         handle.live().push(Stream::Err, "坏了");
         let rows = running("s2");
@@ -482,7 +491,7 @@ mod tests {
     #[test]
     fn a_registered_call_shows_up_and_disappears_when_it_returns() {
         let session = "s-register";
-        let handle = begin(session, "call_1", "read_file", "{\"path\":\"a.txt\"}");
+        let handle = begin(session, "call_1", "read_file", "{\"path\":\"a.txt\"}", "");
         let rows = running(session);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].call_id, "call_1");
@@ -496,7 +505,7 @@ mod tests {
     #[test]
     fn cancelling_sets_the_flag_and_an_unknown_id_is_not_an_error() {
         let session = "s-cancel";
-        let handle = begin(session, "call_1", "System-Shell", "");
+        let handle = begin(session, "call_1", "System-Shell", "", "");
         assert!(cancel(session, "call_1"));
         assert!(handle.cancelled());
         // 再点一次：还在跑，照样 true（幂等）。界面上那颗按钮不会因为点过就变成错误。
@@ -508,8 +517,8 @@ mod tests {
 
     #[test]
     fn two_sessions_do_not_see_each_other() {
-        let a = begin("s-a", "call_1", "read_file", "");
-        let b = begin("s-b", "call_1", "read_file", "");
+        let a = begin("s-a", "call_1", "read_file", "", "");
+        let b = begin("s-b", "call_1", "read_file", "", "");
         assert_eq!(running("s-a").len(), 1);
         assert!(cancel("s-a", "call_1"));
         assert!(a.cancelled());
@@ -523,8 +532,8 @@ mod tests {
     #[test]
     fn re_registering_the_same_id_does_not_let_the_old_guard_remove_the_new_one() {
         let session = "s-reuse";
-        let old = begin(session, "call_1", "read_file", "{\"path\":\"a.txt\"}");
-        let fresh = begin(session, "call_1", "read_file", "{\"path\":\"a.txt\"}");
+        let old = begin(session, "call_1", "read_file", "{\"path\":\"a.txt\"}", "");
+        let fresh = begin(session, "call_1", "read_file", "{\"path\":\"a.txt\"}", "");
         drop(old);
         assert_eq!(running(session).len(), 1, "新的那条还在跑");
         assert!(cancel(session, "call_1"));
@@ -536,9 +545,9 @@ mod tests {
     /// 整轮停止：这个会话里在跑的调用全置上，别的会话一条都不动。
     #[test]
     fn cancel_all_stops_every_call_of_one_session_only() {
-        let a1 = begin("s-all", "call_1", "System-Shell", "");
-        let a2 = begin("s-all", "call_2", "WorkSpace-EnvirShell", "");
-        let other = begin("s-other", "call_1", "System-Shell", "");
+        let a1 = begin("s-all", "call_1", "System-Shell", "", "");
+        let a2 = begin("s-all", "call_2", "WorkSpace-EnvirShell", "", "");
+        let other = begin("s-other", "call_1", "System-Shell", "", "");
         assert_eq!(cancel_all("s-all"), 2);
         assert!(a1.cancelled());
         assert!(a2.cancelled());

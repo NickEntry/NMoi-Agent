@@ -248,7 +248,69 @@ pub fn remove(session: &str, id: &str) -> bool {
 /// 清空这个会话的清单。返回清掉几张。
 pub fn clear(session: &str) -> usize {
     let mut table = table().lock().unwrap_or_else(|poison| poison.into_inner());
+    budget_table()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .remove(session);
     table.remove(session).map(|list| list.len()).unwrap_or(0)
+}
+
+/// 会话级的多媒体总占用状态（D652）。
+///
+/// - `over`：上一次发消息时总占用超了上限——**这一轮照常全量发**，下一次发消息时才移旧的；
+/// - `excluded`：被移出上下文的历史消息附件（键是 `<消息 id>#<序号>`）。
+///
+/// 与清单同一份生命周期（进程内）：重启之后重新算一次。
+#[derive(Default)]
+struct MediaBudget {
+    over: bool,
+    excluded: std::collections::HashSet<String>,
+}
+
+fn budget_table() -> &'static Mutex<HashMap<String, MediaBudget>> {
+    static TABLE: OnceLock<Mutex<HashMap<String, MediaBudget>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 记/清「上一轮超限」这一位（D652）。
+pub fn mark_over(session: &str, over: bool) {
+    let mut table = budget_table()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let entry = table.entry(session.to_string()).or_default();
+    entry.over = over;
+    if !over && entry.excluded.is_empty() {
+        table.remove(session);
+    }
+}
+
+pub fn is_over(session: &str) -> bool {
+    let table = budget_table()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    table.get(session).map(|entry| entry.over).unwrap_or(false)
+}
+
+/// 把一条历史消息附件移出上下文（D652）：只是不再发出去，消息与文件都还在。
+pub fn exclude_attachment(session: &str, key: &str) {
+    let mut table = budget_table()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    table
+        .entry(session.to_string())
+        .or_default()
+        .excluded
+        .insert(key.to_string());
+}
+
+pub fn is_excluded(session: &str, key: &str) -> bool {
+    let table = budget_table()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    table
+        .get(session)
+        .map(|entry| entry.excluded.contains(key))
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -526,5 +588,20 @@ mod tests {
             1
         );
         clear(session);
+    }
+
+    #[test]
+    fn budget_exclusion_is_per_session_and_cleared_with_the_list() {
+        let session = "s-media-budget";
+        clear(session);
+        assert!(!is_over(session));
+        mark_over(session, true);
+        assert!(is_over(session));
+        exclude_attachment(session, "m1#0");
+        assert!(is_excluded(session, "m1#0"));
+        assert!(!is_excluded(session, "m1#1"));
+        clear(session);
+        assert!(!is_over(session));
+        assert!(!is_excluded(session, "m1#0"));
     }
 }

@@ -42,7 +42,7 @@ use crate::transport::Transport;
 ///
 /// 默认值就是"什么都不设"：不限轮数、不动 `max_tokens`、不设绝对线、不走流式。
 /// 所以用 `derive(Default)`——手写一份全零的 `impl` 只会被 clippy 指出来（D245）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TurnConfig {
     /// 最多几轮工具往返。**0 = 不限制**（D245）。
     ///
@@ -82,6 +82,34 @@ pub struct TurnConfig {
     /// 命中就按"事中止损"截掉重复段（[`crate::degenerate::strip_repeat`]）。
     /// 默认就是 [`crate::degenerate::DegenerateConfig`]。
     pub degenerate: crate::degenerate::DegenerateConfig,
+    /// 多媒体上下文总占用上限（MB，0 = 不限制，D652）。
+    ///
+    /// 超限时这一轮照常全量发，下一次发消息前才把最旧的从上下文移出去
+    /// （消息与文件不动，只是不再进请求）。
+    pub media_total_mb: u32,
+    /// 阻塞当前会话访问无关会话的文件（D652）：默认**开**。
+    ///
+    /// 开着时 `Session-Files` / `Session-Files-Access` 只能碰「本会话 + 本助手子 AGENT 的会话」；
+    /// 关掉之后任意会话 id 都放行（用户自己从侧边栏复制给模型）。
+    pub block_unrelated_sessions: bool,
+}
+
+impl Default for TurnConfig {
+    fn default() -> Self {
+        Self {
+            max_rounds: 0,
+            max_tokens: None,
+            truncate_at: None,
+            stream: false,
+            media_limits: crate::images::MediaLimits::default(),
+            image_mode: ImageMode::default(),
+            image_temp_limit: 0,
+            remote_images: false,
+            degenerate: crate::degenerate::DegenerateConfig::default(),
+            media_total_mb: 0,
+            block_unrelated_sessions: true,
+        }
+    }
 }
 
 /// 用户发的图怎么进请求（D270）。
@@ -379,6 +407,8 @@ pub fn run_turn<T: Transport>(
         // 上下文图片（D248 / D269）：`View-Media` 可能就在**上一轮**里把图加进了清单，
         // 所以每轮发请求之前并一次——不然要等下一次对话才带得上（用户 2026-11-06 报的）。
         attach_context_images(&mut request, ctx, &mut context_images);
+        // 顺序标记（D652）：把这一轮要发的媒体按出现顺序写进最后一条用户消息（只改发出去的那一份）。
+        annotate_media_order(&mut request);
         // 冻结过就按冻结的名单，否则按 policy 现算（D76）。
         request.tools = if wrap_up || text_tools {
             // 收尾那一轮不给工具：给了它就会继续调，永远收不了尾。
@@ -816,7 +846,7 @@ pub fn run_turn<T: Transport>(
 
         // 一次消息里的 N 个调用算一个**批次**（D254）：按车道并行跑，
         // 结果按调用顺序回填。已经跑完的那些是真发生过的事，取消时也照常记录。
-        let batch = execute_batch(registry, ctx, &outgoing, cancel);
+        let batch = execute_batch(registry, ctx, &outgoing, cancel, &notes);
         for (call, record) in outgoing.iter().zip(batch.records) {
             let Some(record) = record else {
                 // 这一条没执行（批次里前面有人把整轮停下了）。仍然落一块 `killed`：
@@ -901,19 +931,18 @@ fn attach_context_images(
         // 链接形态（D552）：字节在别人的服务器上，我们只有地址。
         // 直接把它包成一个"只给 url"的部件——**不读盘、不下载**。
         if let Some(url) = &image.url {
-            cache.push((
-                image.id.clone(),
-                crate::message::ImagePart::link(image.mime.clone(), url.clone()),
-            ));
+            let mut part = crate::message::ImagePart::link(image.mime.clone(), url.clone());
+            part.name = image.file.clone();
+            cache.push((image.id.clone(), part));
             continue;
         }
         let Ok(bytes) = std::fs::read(dir.join(&image.file)) else {
             continue;
         };
-        cache.push((
-            image.id.clone(),
-            crate::message::ImagePart::new(image.mime.clone(), crate::base64::encode(&bytes)),
-        ));
+        let mut part =
+            crate::message::ImagePart::new(image.mime.clone(), crate::base64::encode(&bytes));
+        part.name = image.file.clone();
+        cache.push((image.id.clone(), part));
     }
     let parts: Vec<crate::message::ImagePart> = listed
         .iter()
@@ -930,6 +959,61 @@ fn attach_context_images(
     match request.images.iter_mut().find(|(id, _)| id == &target) {
         Some((_, existing)) => existing.extend(parts),
         None => request.images.push((target, parts)),
+    }
+}
+
+/// 给这一轮的媒体标上顺序（D652）。
+///
+/// 模型一次收到好几张图时，没有编号就只能靠"第几张"去猜——猜错的表现是
+/// "它把第二张说成第一张"。所以按**请求里真正出现的顺序**（消息先后 → 消息内先后，
+/// 上下文清单接在最后一条用户消息后面）在最后一条用户消息里写一份编号清单。
+///
+/// 只改发出去的那一份：库里的正文一个字不动（与文件提示同一个规矩）。
+fn annotate_media_order(request: &mut ChatRequest) {
+    if request.images.is_empty() {
+        return;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for message in &request.messages {
+        let Some((_, parts)) = request.images.iter().find(|(id, _)| id == &message.id) else {
+            continue;
+        };
+        for part in parts {
+            let index = lines.len() + 1;
+            let kind = crate::media_wire::kind_label(part.kind);
+            let name = if part.name.trim().is_empty() {
+                part.mime.as_str()
+            } else {
+                part.name.as_str()
+            };
+            let bytes = part.data.len() as u64 * 3 / 4;
+            lines.push(format!("{index}. {kind} · {name}（{}）", media_size(bytes)));
+        }
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let note = format!(
+        "\n\n【这一轮的多媒体上下文 · 共 {} 份，按出现顺序】\n{}",
+        lines.len(),
+        lines.join("\n")
+    );
+    if let Some(last) = request
+        .messages
+        .iter_mut()
+        .rev()
+        .find(|m| m.role == Role::User)
+    {
+        let text = format!("{}{}", last.content(), note);
+        last.set_text(text);
+    }
+}
+
+fn media_size(bytes: u64) -> String {
+    match bytes {
+        0..=1023 => format!("{bytes} B"),
+        _ if bytes < 1024 * 1024 => format!("{} KB", bytes / 1024),
+        _ => format!("{:.1} MB", bytes as f64 / 1024.0 / 1024.0),
     }
 }
 
@@ -953,6 +1037,7 @@ fn execute_batch(
     ctx: &ToolContext<'_>,
     calls: &[OutgoingToolCall],
     cancel: &dyn Cancellation,
+    notes: &[(String, String)],
 ) -> BatchOutcome {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -993,8 +1078,13 @@ fn execute_batch(
                     let call = &calls[index];
                     // 手动关闭（0.15ak）：先登记，界面才看得见"哪一条在跑"，也才有东西可关。
                     // 凭据活到结果回来为止——`Drop` 就是"它不在跑了"这件事本身。
+                    let note = notes
+                        .iter()
+                        .find(|(id, _)| id == &call.id)
+                        .map(|(_, text)| text.as_str())
+                        .unwrap_or("");
                     let handle = ctx.call_session.map(|session| {
-                        crate::kills::begin(session, &call.id, &call.name, &call.arguments)
+                        crate::kills::begin(session, &call.id, &call.name, &call.arguments, note)
                     });
                     let call_ctx = ToolContext {
                         call: handle.as_ref(),
@@ -1020,6 +1110,7 @@ fn execute_batch(
                             &call.id,
                             &call.name,
                             &call.arguments,
+                            note,
                             &text,
                             outcome.is_ok(),
                         );
@@ -1345,7 +1436,7 @@ mod tests {
         let ctx = ToolContext::new(&policy, None);
         let calls = probe_calls(3);
 
-        let batch = execute_batch(&registry, &ctx, &calls, &NeverCancel);
+        let batch = execute_batch(&registry, &ctx, &calls, &NeverCancel, &[]);
 
         assert!(!batch.cancelled);
         assert_eq!(
@@ -1366,7 +1457,7 @@ mod tests {
         let ctx = ToolContext::new(&policy, None);
         let calls = probe_calls(3);
 
-        let batch = execute_batch(&registry, &ctx, &calls, &NeverCancel);
+        let batch = execute_batch(&registry, &ctx, &calls, &NeverCancel, &[]);
 
         assert_eq!(
             peak.load(std::sync::atomic::Ordering::SeqCst),
@@ -1390,7 +1481,7 @@ mod tests {
             })
             .collect();
 
-        let batch = execute_batch(&registry, &ctx, &calls, &NeverCancel);
+        let batch = execute_batch(&registry, &ctx, &calls, &NeverCancel, &[]);
 
         let ids: Vec<String> = batch
             .records
@@ -1418,7 +1509,7 @@ mod tests {
         let ctx = ToolContext::new(&policy, None);
         let calls = probe_calls(3);
 
-        let batch = execute_batch(&registry, &ctx, &calls, &Always);
+        let batch = execute_batch(&registry, &ctx, &calls, &Always, &[]);
 
         assert!(batch.cancelled, "整轮已经取消了");
         assert!(

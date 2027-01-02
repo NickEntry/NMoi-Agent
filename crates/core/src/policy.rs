@@ -91,7 +91,6 @@ impl Capability {
                 | Capability::WorkspaceWrite
                 | Capability::WorkspaceSearch
                 | Capability::ContainerExec
-                | Capability::NativeShell
         )
     }
 }

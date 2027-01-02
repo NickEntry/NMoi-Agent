@@ -138,9 +138,14 @@ impl Tool for SystemShellTool {
 
     fn invoke(&self, args: &Value, ctx: &ToolContext<'_>) -> ToolOutcome {
         // 门控在最前面：没开这一项，连工作区都不解析（tools.rs 的三条硬规矩之一）。
-        let workspace = match ctx.gate(self.capability()) {
-            Ok(workspace) => workspace,
-            Err(outcome) => return outcome,
+        // 原生命令是「本地工具」（D652）：不再要求能力位绑定工作区，但跑命令还是需要一个起点目录。
+        if let Err(reason) = ctx.policy.check(self.capability()) {
+            return ToolOutcome::denied(self.capability(), reason);
+        }
+        let Some(workspace) = ctx.workspace else {
+            return ToolOutcome::failed(
+                "还没有工作区：先在聊天页「工具」面板里绑一个工作区——命令需要一个起点目录。",
+            );
         };
         let command = match required_str(args, "command") {
             Ok(command) => command,
@@ -1054,7 +1059,7 @@ mod tests {
     #[test]
     fn live_output_arrives_while_the_command_is_still_running() {
         let dir = tempfile::tempdir().unwrap();
-        let handle = crate::kills::begin("sess-live", "call-live", "System-Shell", "{}");
+        let handle = crate::kills::begin("sess-live", "call-live", "System-Shell", "{}", "");
         let live = handle.live();
         let path = dir.path().to_path_buf();
         let worker = std::thread::spawn(move || {
@@ -1118,7 +1123,7 @@ mod tests {
         let policy = policy();
         // 真实调用一定带 `call` 句柄（`agent.rs` 在跑工具前 `kills::begin`），
         // 没有它就挂不回"哪一次调用"——这里照真实形状造一个。
-        let handle = crate::kills::begin("s-shell", "call-1", "system_shell", "{}");
+        let handle = crate::kills::begin("s-shell", "call-1", "system_shell", "{}", "");
         let ctx = ToolContext::new(&policy, Some(&workspace))
             .with_call_session("s-shell")
             .with_call(Some(&handle));
@@ -1140,7 +1145,7 @@ mod tests {
         std::fs::write(dir.path().join("marker.txt"), "x").unwrap();
         let workspace = Workspace::open(dir.path()).unwrap();
         let policy = policy();
-        let handle = crate::kills::begin("s-shell", "call-2", "system_shell", "{}");
+        let handle = crate::kills::begin("s-shell", "call-2", "system_shell", "{}", "");
         let ctx = ToolContext::new(&policy, Some(&workspace))
             .with_call_session("s-shell")
             .with_call(Some(&handle));
@@ -1776,7 +1781,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let workspace = Workspace::open(dir.path()).unwrap();
         let policy = policy();
-        let handle = crate::kills::begin("s-shell-cancel", "call_1", "System-Shell", "");
+        let handle = crate::kills::begin("s-shell-cancel", "call_1", "System-Shell", "", "");
         let ctx = ToolContext::new(&policy, Some(&workspace)).with_call_session("s-shell-cancel");
         let ctx = ToolContext {
             call: Some(&handle),

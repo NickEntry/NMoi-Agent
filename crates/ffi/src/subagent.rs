@@ -586,6 +586,24 @@ impl SubAgentHost for SubAgentHostImpl {
         Ok(rows)
     }
 
+    fn media_dir(&self, conversation_id: &str) -> Result<PathBuf, String> {
+        let session: SessionId = conversation_id
+            .trim()
+            .parse()
+            .map_err(|_| format!("会话 id「{conversation_id}」不合法"))?;
+        let storage = Storage::attach(&self.db_path).map_err(|error| error.to_string())?;
+        if !storage
+            .conversation_exists(session)
+            .map_err(|error| error.to_string())?
+        {
+            return Err(format!("子会话 {conversation_id} 不存在"));
+        }
+        let dir = storage.attachment_dir(session);
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| format!("建不了子会话的图片目录：{error}"))?;
+        Ok(dir)
+    }
+
     fn read(
         &self,
         assistant_id: &str,

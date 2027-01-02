@@ -16,8 +16,13 @@ private val GROUPS: List<Pair<String, List<String>>> = listOf(
     ),
     "写" to listOf("write_file", "edit_file", "edit_unit"),
     "语音" to listOf("Voice-Caps", "Speak", "Transcribe"),
-    "命令" to listOf("System-Shell", "WorkSpace-EnvirShell", "Session-Files"),
-    "子 AGENT" to listOf("sub_agent", "sub_agent_list", "sub_agent_read", "sub_agent_status"),
+    // 会话类（D652）：跨会话读 / 搬文件 + 子会话的消息与媒体，跟「派遣子助手」分开。
+    "会话" to listOf(
+        "Session-Files", "Session-Files-Access",
+        "sub_agent_list", "sub_agent_read", "sub_agent_status", "sub_agent_media",
+    ),
+    "命令" to listOf("System-Shell", "WorkSpace-EnvirShell"),
+    "子 AGENT" to listOf("sub_agent"),
 )
 
 internal fun toolGroups(names: List<String>): List<ToolGroup> {
@@ -55,6 +60,7 @@ internal fun toolDisplayName(name: String): String = when (name) {
     "search" -> "搜索内容"
     "edit_unit" -> "修改消息"
     "Session-Files" -> "读别的会话"
+    "Session-Files-Access" -> "访问其他会话文件"
     "Voice-Caps" -> "语音能力"
     "Speak" -> "文字转语音"
     "Transcribe" -> "语音转文字"
@@ -62,6 +68,7 @@ internal fun toolDisplayName(name: String): String = when (name) {
     "sub_agent_list" -> "列子会话消息"
     "sub_agent_read" -> "读子会话正文"
     "sub_agent_status" -> "查后台子助手状态"
+    "sub_agent_media" -> "管理子会话媒体"
     else -> name
 }
 

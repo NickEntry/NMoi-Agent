@@ -545,6 +545,8 @@ internal object TurnRepository {
                     .put("audio_limit", AppSettings.audioLimit(context))
                     .put("image_mode", AppSettings.imageMode(context))
                     .put("image_temp_limit", AppSettings.imageTempLimit(context))
+                    .put("media_total_mb", AppSettings.mediaTotalMb(context))
+                    .put("block_unrelated_sessions", AppSettings.blockUnrelatedSessions(context))
                     .also { row ->
                         maxTokens?.let { row.put("max_tokens", it) }
                         temperature?.let { row.put("temperature", it) }

@@ -647,6 +647,8 @@ impl ToolRegistry {
         // 别的会话的 `/tmp` 与 `/chat`（D295）：`Capability::CrossSessionRead` 门控，
         // 默认关——关着时**不声明**，模型连它会去试的机会都没有。
         registry.register(Box::new(SessionFilesTool));
+        // 跨会话文件访问（D652）：读 / 移动 / 复制（文件与目录都行），同一个能力位。
+        registry.register(Box::new(SessionFilesAccessTool));
         // 待办清单（D541）：不碰盘、不联网，任何策略下都声明。
         // 托管模式靠它判断"还有没有事没做完"，所以它必须在场。
         registry.register(Box::new(crate::todo_tool::TodoTool));
@@ -668,6 +670,7 @@ impl ToolRegistry {
         registry.register(Box::new(crate::subagent::SubAgentListTool));
         registry.register(Box::new(crate::subagent::SubAgentReadTool));
         registry.register(Box::new(crate::subagent::SubAgentStatusTool));
+        registry.register(Box::new(crate::subagent::SubAgentMediaTool));
         registry
     }
 
@@ -680,6 +683,8 @@ impl ToolRegistry {
         registry.register(Box::new(ListDirTool));
         registry.register(Box::new(FindFilesTool));
         registry.register(Box::new(SearchTool));
+        // 子 AGENT 自己管多媒体上下文（D652）：把子会话 `images/` 里的媒体拉进它的上下文。
+        registry.register(Box::new(crate::view_media::ViewMediaTool));
         registry
     }
 
@@ -1218,6 +1223,10 @@ impl Tool for SessionFilesTool {
                 "没有这个会话：{id} 可能已经被删了（找不到就不猜，宁可空着）。"
             ));
         }
+        // 2.5 范围（D652）：应用设置里开着「阻塞当前会话访问无关会话的文件」时只放行本会话与子 AGENT 会话。
+        if !index.allows(&id) {
+            return ToolOutcome::failed(SessionFilesAccessTool::blocked_message(&id));
+        }
         let Some(area) = SessionFilesTool::area_of(&raw_area) else {
             return ToolOutcome::failed(format!(
                 "`area` 只认 `tmp` 或 `chat`，收到的是 `{}`。",
@@ -1261,6 +1270,319 @@ impl Tool for SessionFilesTool {
             )),
         }
     }
+}
+
+/// 跨会话文件访问（D652）：读 / 移动 / 复制别的会话的 `tmp` / `chat` / `images`。
+///
+/// 与 `Session-Files` 的区别：那个只读，这个能搬东西（文件与目录都行），
+/// 而且两个方向都能搬——从别的会话搬进本会话，或者从本会话搬进别的会话。
+///
+/// 同一个能力位（`CrossSessionRead`）；「无关会话」由应用设置那一项拦
+/// （`SessionIndex::allows`，默认开 = 只允许本会话与子 AGENT 的会话）。
+pub struct SessionFilesAccessTool;
+
+impl SessionFilesAccessTool {
+    fn area_of(raw: &str) -> Option<&'static str> {
+        match raw.trim() {
+            "tmp" => Some("tmp"),
+            "chat" => Some("chat"),
+            "images" => Some("images"),
+            _ => None,
+        }
+    }
+
+    fn blocked_message(id: &str) -> String {
+        format!(
+            "当前会话不能访问会话 {id} 的文件：应用设置里开着「阻塞当前会话访问无关会话的文件」\
+             （只允许本会话与子 AGENT 的会话）。要访问它就先去 设置 → 应用设置 关掉那一项。"
+        )
+    }
+}
+
+impl Tool for SessionFilesAccessTool {
+    fn lane(&self) -> Lane {
+        Lane::Workspace
+    }
+
+    fn name(&self) -> &str {
+        "Session-Files-Access"
+    }
+
+    fn description(&self) -> &str {
+        concat!(
+            "访问**别的会话**的隔离目录：`tmp`（会话暂存）/ `chat`（会话目录）/ `images`（会话图片）。\n",
+            "action：list（默认，列目录）/ read（读一个文本文件，单次上限 256 KB）/\n",
+            "copy（复制）/ move（移动）。copy 与 move 对**文件与目录都行**（目录整棵搬）。\n",
+            "session_id 是源会话（用户从侧边栏长按会话 → 详细信息 → 长按「会话 ID」复制）；\n",
+            "不给 to_session_id 时目的地就是当前会话（把东西搬进来），给了就是搬去那个会话。\n",
+            "path 是相对 area 的路径；to_area 不给就与 area 相同，to_path 不给就与 path 相同。\n",
+            "目的地已存在时不覆盖，直接报错。\n",
+            "应用设置里开着「阻塞当前会话访问无关会话的文件」时，只能访问本会话与子 AGENT 的会话。"
+        )
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "session_id": { "type": "string", "description": "源会话 id" },
+                "area": {
+                    "type": "string",
+                    "description": "tmp（会话暂存）/ chat（会话目录）/ images（会话图片）"
+                },
+                "action": {
+                    "type": "string",
+                    "description": "list（默认）/ read / copy / move"
+                },
+                "path": {
+                    "type": "string",
+                    "description": "相对 area 的路径；list 留空 = 列这一层，copy/move 必填（文件或目录）"
+                },
+                "to_session_id": {
+                    "type": "string",
+                    "description": "目的地会话 id（不给 = 当前会话）"
+                },
+                "to_area": {
+                    "type": "string",
+                    "description": "目的地 area（不给 = 与 area 相同）"
+                },
+                "to_path": {
+                    "type": "string",
+                    "description": "目的地相对路径（不给 = 与 path 相同）"
+                }
+            },
+            "required": ["session_id", "area"]
+        })
+    }
+
+    fn capability(&self) -> Capability {
+        Capability::CrossSessionRead
+    }
+
+    fn invoke(&self, args: &Value, ctx: &ToolContext<'_>) -> ToolOutcome {
+        if let Err(reason) = ctx.policy.check(self.capability()) {
+            return ToolOutcome::denied(self.capability(), reason);
+        }
+        let Some(index) = ctx.sessions else {
+            return ToolOutcome::failed(
+                "这一轮读不了别的会话：跨会话访问没开，或者这个历史实现没有会话目录。",
+            );
+        };
+        let raw_id = match required_str(args, "session_id") {
+            Ok(id) => id,
+            Err(outcome) => return outcome,
+        };
+        let raw_area = match required_str(args, "area") {
+            Ok(area) => area,
+            Err(outcome) => return outcome,
+        };
+        let id = match raw_id.trim().parse::<SessionId>() {
+            Ok(id) => id.to_string(),
+            Err(_) => {
+                return ToolOutcome::failed(format!(
+                    "`session_id` 不是会话 id：{}。形如 \
+                     0199f0c3-1b2a-7c4d-8e5f-0a1b2c3d4e5f（36 位，带连字符）。",
+                    raw_id.trim()
+                ))
+            }
+        };
+        if !index.exists(&id) {
+            return ToolOutcome::failed(format!(
+                "没有这个会话：{id} 可能已经被删了（找不到就不猜，宁可空着）。"
+            ));
+        }
+        if !index.allows(&id) {
+            return ToolOutcome::failed(SessionFilesAccessTool::blocked_message(&id));
+        }
+        let Some(area) = SessionFilesAccessTool::area_of(&raw_area) else {
+            return ToolOutcome::failed(format!(
+                "`area` 只认 `tmp` / `chat` / `images`，收到的是 `{}`。",
+                raw_area.trim()
+            ));
+        };
+        let Some(base) = index.area_dir(&id, area) else {
+            return ToolOutcome::failed(format!("这个会话没有 `{area}` 目录。"));
+        };
+        let relative = optional_str(args, "path").unwrap_or_default();
+        let target = match join_area(&base, &relative) {
+            Ok(path) => path,
+            Err(message) => return ToolOutcome::failed(message),
+        };
+        let from = match ctx.call_session {
+            Some(current) if current == id => "这个会话自己".to_string(),
+            _ => format!(
+                "另一个助手「{}」",
+                index
+                    .title(&id)
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or("（没有标题）")
+            ),
+        };
+        let action = optional_str(args, "action").unwrap_or_else(|| "list".to_string());
+        match action.as_str() {
+            "list" => match list_area(&base, &target, &relative) {
+                Ok(text) => ToolOutcome::ok(format!("[来自{from} · {area}/{relative}]\n{text}")),
+                Err(message) => ToolOutcome::failed(message),
+            },
+            "read" => match read_area(&base, &target, &relative) {
+                Ok(text) => ToolOutcome::ok(format!("[来自{from} · {area}/{relative}]\n{text}")),
+                Err(message) => ToolOutcome::failed(message),
+            },
+            "copy" | "move" => {
+                if relative.is_empty() {
+                    return ToolOutcome::failed(
+                        "copy / move 要给 `path`（文件或目录的相对路径）；留空只能用来列目录。",
+                    );
+                }
+                let is_move = action == "move";
+                let dest_id = match optional_str(args, "to_session_id") {
+                    Some(raw) => match raw.trim().parse::<SessionId>() {
+                        Ok(session) => session.to_string(),
+                        Err(_) => {
+                            return ToolOutcome::failed(format!(
+                                "`to_session_id` 不是会话 id：{}",
+                                raw.trim()
+                            ))
+                        }
+                    },
+                    None => match ctx.call_session {
+                        Some(current) => current.to_string(),
+                        None => {
+                            return ToolOutcome::failed(
+                                "没给 `to_session_id`，也没有当前会话可当目的地。",
+                            )
+                        }
+                    },
+                };
+                if !index.exists(&dest_id) {
+                    return ToolOutcome::failed(format!("目的地会话不存在：{dest_id}"));
+                }
+                if !index.allows(&dest_id) {
+                    return ToolOutcome::failed(SessionFilesAccessTool::blocked_message(&dest_id));
+                }
+                let dest_area = match optional_str(args, "to_area") {
+                    Some(raw) => match SessionFilesAccessTool::area_of(&raw) {
+                        Some(found) => found,
+                        None => {
+                            return ToolOutcome::failed(format!(
+                                "`to_area` 只认 `tmp` / `chat` / `images`，收到的是 `{}`。",
+                                raw.trim()
+                            ))
+                        }
+                    },
+                    None => area,
+                };
+                let Some(dest_base) = index.area_dir(&dest_id, dest_area) else {
+                    return ToolOutcome::failed(format!("目的地会话没有 `{dest_area}` 目录。"));
+                };
+                let dest_rel = optional_str(args, "to_path").unwrap_or_else(|| relative.clone());
+                if dest_rel.is_empty() {
+                    return ToolOutcome::failed("`to_path` 不能是空的。");
+                }
+                let dest = match join_area(&dest_base, &dest_rel) {
+                    Ok(path) => path,
+                    Err(message) => return ToolOutcome::failed(message),
+                };
+                let meta = match std::fs::symlink_metadata(&target) {
+                    Ok(meta) => meta,
+                    Err(_) => {
+                        return ToolOutcome::failed(format!(
+                            "源不存在：{area}/{relative}（先用 action=list 看一眼这一层有什么）"
+                        ))
+                    }
+                };
+                if meta.file_type().is_symlink() {
+                    return ToolOutcome::failed(format!(
+                        "源 `{relative}` 是符号链接：不跟随符号链接搬东西。"
+                    ));
+                }
+                if let Err(message) = inside(&base, &target) {
+                    return ToolOutcome::failed(message);
+                }
+                if std::fs::symlink_metadata(&dest).is_ok() {
+                    return ToolOutcome::failed(format!(
+                        "目的地已存在：会话 {dest_id} 的 {dest_area}/{dest_rel}（不覆盖）。"
+                    ));
+                }
+                if meta.is_dir() && dest.starts_with(&target) {
+                    return ToolOutcome::failed("目的地不能在源目录里面。");
+                }
+                if let Some(parent) = dest.parent() {
+                    if let Err(error) = std::fs::create_dir_all(parent) {
+                        return ToolOutcome::failed(format!(
+                            "建不了目的地目录 {}：{error}",
+                            parent.display()
+                        ));
+                    }
+                }
+                let result = if is_move {
+                    match std::fs::rename(&target, &dest) {
+                        Ok(()) => Ok(()),
+                        Err(_) => copy_tree(&target, &dest).and_then(|()| remove_tree(&target)),
+                    }
+                } else {
+                    copy_tree(&target, &dest)
+                };
+                match result {
+                    Ok(()) => ToolOutcome::ok(format!(
+                        "已{}：{from} · {area}/{relative} → 会话 {dest_id} · {dest_area}/{dest_rel}",
+                        if is_move { "移动" } else { "复制" }
+                    )),
+                    Err(message) => ToolOutcome::failed(message),
+                }
+            }
+            other => ToolOutcome::failed(format!(
+                "`action` 只认 `list` / `read` / `copy` / `move`，收到的是 `{other}`。"
+            )),
+        }
+    }
+}
+
+/// 复制一棵树（文件或目录）；不跟随符号链接（遇到就拒）。
+fn copy_tree(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(src)
+        .map_err(|error| format!("读不到 {}：{error}", src.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("不跟随符号链接：{}", src.display()));
+    }
+    if meta.is_file() {
+        std::fs::copy(src, dst)
+            .map_err(|error| format!("复制失败 {} → {}：{error}", src.display(), dst.display()))?;
+        return Ok(());
+    }
+    if !meta.is_dir() {
+        return Err(format!("既不是文件也不是目录：{}", src.display()));
+    }
+    std::fs::create_dir_all(dst)
+        .map_err(|error| format!("建目录失败 {}：{error}", dst.display()))?;
+    let entries =
+        std::fs::read_dir(src).map_err(|error| format!("列不出 {}：{error}", src.display()))?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        copy_tree(&entry.path(), &dst.join(&name))?;
+    }
+    Ok(())
+}
+
+/// 删一棵树；不跟随符号链接（链接本身删掉，不碰它指向的东西）。
+fn remove_tree(path: &std::path::Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|error| format!("读不到 {}：{error}", path.display()))?;
+    if meta.file_type().is_symlink() || meta.is_file() {
+        std::fs::remove_file(path)
+            .map_err(|error| format!("删不掉 {}：{error}", path.display()))?;
+        return Ok(());
+    }
+    if meta.is_dir() {
+        let entries = std::fs::read_dir(path)
+            .map_err(|error| format!("列不出 {}：{error}", path.display()))?;
+        for entry in entries.flatten() {
+            remove_tree(&entry.path())?;
+        }
+        std::fs::remove_dir(path)
+            .map_err(|error| format!("删不掉目录 {}：{error}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// 按字面拼出一条落在 `base` 里的路径。`..`、绝对路径、盘符一律拒（先把错说清楚，
@@ -2997,6 +3319,7 @@ mod tests {
             "find_messages",
             "read_outputs",
             "Session-Files",
+            "Session-Files-Access",
             "Todo",
             "Watch",
             "Voice-Caps",
@@ -3010,6 +3333,7 @@ mod tests {
             "sub_agent_list",
             "sub_agent_read",
             "sub_agent_status",
+            "sub_agent_media",
         ];
         let mut got = names.clone();
         got.sort_unstable();
@@ -3374,5 +3698,89 @@ mod tests {
             .map(|spec| spec.name)
             .collect();
         assert!(names.contains(&"edit_unit".to_string()), "{names:?}");
+    }
+
+    /// 跨会话文件访问（D652）：目录整棵复制 / 移动，无关会话被设置拦住。
+    #[test]
+    fn session_files_access_copies_dirs_and_honours_the_unrelated_block() {
+        let (_work, workspace, _) = sandbox();
+        let store = tempfile::tempdir().unwrap();
+        let root = store.path().join("sessions");
+        let source = SessionId::new().to_string();
+        let dest = SessionId::new().to_string();
+        let folder = root.join(&source).join("tmp").join("folder");
+        fs::create_dir_all(folder.join("inner")).unwrap();
+        fs::write(folder.join("a.txt"), "hello").unwrap();
+        fs::write(folder.join("inner").join("b.txt"), "world").unwrap();
+        fs::create_dir_all(root.join(&dest).join("tmp")).unwrap();
+        let policy = AssistantPolicy::locked_down()
+            .with_binding(WorkspaceBinding::read_write("ws-1"))
+            .enable_cross_session(true);
+        let index = crate::session::SessionIndex::new(
+            root.clone(),
+            vec![
+                (source.clone(), String::new()),
+                (dest.clone(), String::new()),
+            ],
+        );
+        let registry = ToolRegistry::workspace_defaults();
+        let ctx = ToolContext::new(&policy, Some(&workspace)).with_sessions(Some(&index));
+        let copied = registry.invoke(
+            "Session-Files-Access",
+            &format!(
+                r#"{{"session_id":"{source}","area":"tmp","action":"copy","path":"folder","to_session_id":"{dest}","to_path":"moved"}}"#
+            ),
+            &ctx,
+        );
+        assert!(copied.is_ok(), "{}", copied.text());
+        assert_eq!(
+            fs::read_to_string(root.join(&dest).join("tmp").join("moved").join("a.txt")).unwrap(),
+            "hello"
+        );
+        assert_eq!(
+            fs::read_to_string(
+                root.join(&dest)
+                    .join("tmp")
+                    .join("moved")
+                    .join("inner")
+                    .join("b.txt")
+            )
+            .unwrap(),
+            "world"
+        );
+
+        // 移动整棵目录搬回去：源没了、目的有了。
+        let moved = registry.invoke(
+            "Session-Files-Access",
+            &format!(
+                r#"{{"session_id":"{dest}","area":"tmp","action":"move","path":"moved","to_session_id":"{source}","to_path":"back"}}"#
+            ),
+            &ctx,
+        );
+        assert!(moved.is_ok(), "{}", moved.text());
+        assert!(!root.join(&dest).join("tmp").join("moved").exists());
+        assert_eq!(
+            fs::read_to_string(root.join(&source).join("tmp").join("back").join("a.txt")).unwrap(),
+            "hello"
+        );
+
+        // 阻塞无关会话：范围里只有 source 自己。
+        let mut blocked = crate::session::SessionIndex::new(
+            root.clone(),
+            vec![
+                (source.clone(), String::new()),
+                (dest.clone(), String::new()),
+            ],
+        );
+        blocked.set_scope(&source, &[]);
+        blocked.set_block_unrelated(true);
+        let ctx2 = ToolContext::new(&policy, Some(&workspace)).with_sessions(Some(&blocked));
+        let denied = registry.invoke(
+            "Session-Files-Access",
+            &format!(r#"{{"session_id":"{dest}","area":"tmp","action":"list"}}"#),
+            &ctx2,
+        );
+        assert!(matches!(denied, ToolOutcome::Failed { .. }), "{denied:?}");
+        assert!(denied.text().contains("阻塞"), "{}", denied.text());
     }
 }

@@ -761,6 +761,9 @@ internal fun LiveReplyRow(
                 thinkingOpen = finishedThinkingOpen(index),
                 onToggleThinking = { onToggleFinishedThinking(index) },
                 onOpenCall = {},
+                // 跑完还没落库的那几条也要点得开（D652）：以前漏了这一行，正在生成时
+                // 已经完成的工具块点了没反应。
+                onOpenDone = onOpenDoneCall,
                 live = false,
             )
             if (done.text.isNotBlank()) {
@@ -2494,39 +2497,65 @@ internal fun DoneCallRow(
     onOpen: () -> Unit,
     press: MutableInteractionSource = remember { MutableInteractionSource() },
 ) {
-    Row(
+    val preview = remember(call.arguments) { toolArgumentPreview(call.arguments) }
+    val name = toolDisplayName(call.name)
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(interactionSource = press, indication = null, onClick = onOpen)
             .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = ActionIcons.Wrench,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(16.dp),
-        )
-        Text(
-            text = toolDisplayName(call.name),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(start = 8.dp),
-        )
-        if (call.summary.isNotEmpty()) {
-            // 跑完还没落库的这一行：摘要里的退出码非 0 也标红（与库里那份同一套判据）。
-            val exit = RE_EXIT_SUMMARY.find(call.summary)?.groupValues?.get(1)
-            val failed = !call.ok || (exit != null && exit != "0")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = toolIcon(call.name),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
             Text(
-                text = call.summary,
+                text = call.note.ifEmpty { name },
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(start = 8.dp),
+            )
+            if (call.summary.isNotEmpty()) {
+                // 跑完还没落库的这一行：摘要里的退出码非 0 也标红（与库里那份同一套判据）。
+                val exit = RE_EXIT_SUMMARY.find(call.summary)?.groupValues?.get(1)
+                val failed = !call.ok || (exit != null && exit != "0")
+                Text(
+                    text = call.summary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (failed) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+            Icon(
+                imageVector = ActionIcons.ChevronRight,
+                contentDescription = "查看工具调用详情",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 6.dp).size(16.dp),
+            )
+        }
+        val sub = if (call.note.isNotEmpty() && preview.isNotEmpty()) {
+            "$name · $preview"
+        } else {
+            preview
+        }
+        if (sub.isNotEmpty()) {
+            Text(
+                text = sub,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (failed) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 24.dp, top = 2.dp),
             )
         }
     }
@@ -2559,7 +2588,7 @@ internal fun RunningCallRow(
                 modifier = Modifier.size(16.dp),
             )
             Text(
-                text = toolDisplayName(call.name),
+                text = call.note.ifEmpty { toolDisplayName(call.name) },
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -2578,9 +2607,14 @@ internal fun RunningCallRow(
                 modifier = Modifier.padding(start = 6.dp).size(16.dp),
             )
         }
-        if (preview.isNotEmpty()) {
+        val sub = if (call.note.isNotEmpty() && preview.isNotEmpty()) {
+            "${toolDisplayName(call.name)} · $preview"
+        } else {
+            preview
+        }
+        if (sub.isNotEmpty()) {
             Text(
-                text = preview,
+                text = sub,
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp,
