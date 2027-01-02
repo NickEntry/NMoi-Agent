@@ -153,7 +153,7 @@ class TokenizerProfilesTest {
         // S3 剩处（D650）：actual 读到的字节数超没超上限。
         assertEquals(null, TokenizerProfiles.tooLarge(TokenizerProfiles.MAX_BYTES))
         val over = TokenizerProfiles.tooLarge(TokenizerProfiles.MAX_BYTES + 1)
-        assertTrue(over != null && over.contains("32 MB"), "超了要报上限：$over")
+        assertTrue("超了要报上限：$over", over != null && over.contains("32 MB"))
     }
 
     @Test

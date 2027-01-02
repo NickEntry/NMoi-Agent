@@ -69,7 +69,9 @@ fn turn_around_returns_the_whole_turn_and_reports_missing() {
         a1_c.as_ptr(),
     ));
     assert_eq!(around["found"], Value::Bool(true), "{around}");
-    assert_eq!(around["anchor"].as_str(), Some(a1.as_str()));
+    // `anchor` 是目标所在的**单元 id**（`u:<session>:<seq>`），不是消息 id。
+    let anchor = format!("u:{a1}");
+    assert_eq!(around["anchor"].as_str(), Some(anchor.as_str()));
     let items = around["items"].as_array().unwrap();
     let ids: Vec<&str> = items
         .iter()
