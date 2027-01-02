@@ -135,7 +135,8 @@ internal object RouteCodec {
             .put("markdown", route.doc.markdown)
     }
 
-    private fun decodeOne(row: JSONObject): Route? = when (row.optString("t")) {
+    private fun decodeOne(row: JSONObject): Route? {
+        return when (row.optString("t")) {
         "chat" -> {
             val title = row.string("title") ?: return null
             val session = row.nullableField("sessionId")
@@ -212,6 +213,7 @@ internal object RouteCodec {
         )
 
         else -> null
+        }
     }
 
     /**
